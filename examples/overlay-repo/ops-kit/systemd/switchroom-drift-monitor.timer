@@ -1,0 +1,11 @@
+# Example only: systemctl enable --now switchroom-drift-monitor.timer
+[Unit]
+Description=Switchroom agent drift monitor, every 5 minutes
+
+[Timer]
+OnBootSec=5m
+OnUnitActiveSec=5m
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
