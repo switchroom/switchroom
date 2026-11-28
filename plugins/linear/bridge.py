@@ -957,33 +957,104 @@ _CAPTURED_TAIL = re.compile(r"(?:\n\nThe pull request changed after the work fin
                             r"its latest commit [0-9a-f]{7,40}\.)?(?:\n\nPull request: \S+(?: \([a-z ,]+\))?"
                             r"(?:\nPull request: \S+(?: \([a-z ,]+\))?)*)?")
 _PR_PARTS = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+ACTIONS_APP_ID = 15368  # GitHub Actions, the only app whose required contexts the job list can confirm
+CHECKS_PASSING = ("success", "skipped", "neutral")
+def _page(reply: Any, key: str) -> list:
+    """Every row of a one-page GitHub list read, or ValueError when the page is not the whole list."""
+    rows = reply[key]
+    if not isinstance(rows, list) or len(rows) >= 100 or reply.get("total_count") != len(rows):
+        raise ValueError(f"incomplete {key} page")
+    return rows
+def required_contexts(repo: str, base: str, gh: Callable[..., Any]) -> dict[str, set] | None:
+    """Required check contexts on ``base`` with the app ids each may come from (None: any app).
+
+    Read from the branch rules and from classic branch protection; None when neither would say.
+    """
+    branch, found, known = urllib.parse.quote(base, safe=""), {}, False
+    try:
+        rules = gh(f"repos/{repo}/rules/branches/{branch}?per_page=100")
+        if not isinstance(rules, list) or len(rules) >= 100:
+            raise ValueError("incomplete rules page")
+        read = [(item["context"], item.get("integration_id")) for rule in rules
+                if rule.get("type") == "required_status_checks"
+                for item in rule["parameters"]["required_status_checks"]]
+        for context, app in read:  # merged only once the whole page parsed, never a partial set
+            found.setdefault(context, set()).add(app)
+        known = True
+    except (acceptance.Denied, acceptance.Unavailable, KeyError, TypeError, ValueError, AttributeError):
+        pass
+    try:
+        classic = gh(f"repos/{repo}/branches/{branch}/protection/required_status_checks")
+        checks = classic.get("checks")
+        if isinstance(checks, list) and checks:
+            read = [(item["context"], item.get("app_id")) for item in checks]
+        else:
+            read = [(context, None) for context in classic["contexts"]]
+        for context, app in read:
+            found.setdefault(context, set()).add(app)
+        known = True
+    except acceptance.Denied as exc:
+        known = known or exc.status == "404"  # the PR was readable, so 404 is an unprotected branch
+    except (acceptance.Unavailable, KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return found if known else None
 def pr_state(url: str, gh: Callable[..., Any] | None = None) -> str | None:
     """A PR's state for the closing note: merged, closed without merging, or open with its checks.
 
-    Best effort, one REST read plus one checks read; None when GitHub would not say. Reporting only:
-    native Done is Linear Done whatever this says (F28)."""
+    Best effort; None when GitHub would not say. Checks are read from GitHub Actions only (the
+    workflow runs and their latest-attempt jobs on the exact head), never check runs, which a
+    fine-grained token cannot be granted. When the base branch names required checks, each must be
+    a GitHub Actions job of that name; a required check Actions cannot confirm is never reported as
+    passed. Reporting only: native Done is Linear Done whatever this says (F28)."""
     link = _PR_PARTS.fullmatch(url or "")
     if not link:
         return None
     gh = gh or acceptance.gh_api
+    repo = link[1]
     try:
-        pr = gh(f"repos/{link[1]}/pulls/{int(link[2])}")
+        pr = gh(f"repos/{repo}/pulls/{int(link[2])}")
         if pr["state"] == "closed":
             return "merged" if pr.get("merged") is True else "closed without merging"
-        head = pr["head"]["sha"]
+        head, base = pr["head"]["sha"], pr["base"]["ref"]
+        if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head) or not isinstance(base, str):
+            return None
     except (acceptance.Denied, acceptance.Unavailable, KeyError, TypeError, ValueError):
         return None
     try:
-        runs = gh(f"repos/{link[1]}/commits/{head}/check-runs?per_page=100&filter=latest")["check_runs"]
+        runs = [run for run in _page(gh(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100"), "workflow_runs")
+                if run["head_sha"] == head]
+        if not runs:
+            return "open, no checks reported"
+        running = any(run["status"] != "completed" for run in runs)
+        required = required_contexts(repo, base, gh)
+        if not required:  # No required checks known: every Actions run on the head counts.
+            if running:
+                return "open, checks still running"
+            failed = any(run.get("conclusion") not in CHECKS_PASSING for run in runs)
+            return "open, a check failed" if failed else "open, checks passed"
+        if any(apps - {ACTIONS_APP_ID, None} for apps in required.values()):
+            return "open, a required check is outside github actions"
+        jobs = [job for run in runs for job in _page(gh(f"repos/{repo}/actions/runs/{int(run['id'])}/jobs?per_page=100"),
+                                                     "jobs") if job["head_sha"] == head]
     except (acceptance.Denied, acceptance.Unavailable, KeyError, TypeError, ValueError):
         return "open"
-    conclusions = [run.get("conclusion") for run in runs if isinstance(run, dict)]
-    if not conclusions:
-        return "open, no checks reported"
-    if any(run.get("status") != "completed" for run in runs if isinstance(run, dict)):
+    states = []
+    for context in sorted(required):
+        named = [job for job in jobs if job.get("name") == context]
+        if not named:
+            states.append("running" if running else "missing")
+            continue
+        job = max(named, key=lambda item: int(item["id"]))  # GitHub reports the newest job of a name
+        if job.get("status") != "completed":
+            states.append("running")
+        else:
+            states.append("passed" if job.get("conclusion") in CHECKS_PASSING else "failed")
+    if "running" in states:
         return "open, checks still running"
-    if any(value in ("failure", "timed_out", "cancelled", "action_required") for value in conclusions):
+    if "failed" in states:
         return "open, a check failed"
+    if "missing" in states:
+        return "open, a required check did not run"
     return "open, checks passed"
 def _pr_lines(evidence: list[str]) -> str:
     """One line per PR named as evidence, with its current state when GitHub says."""

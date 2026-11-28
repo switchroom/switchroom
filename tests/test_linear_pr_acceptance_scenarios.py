@@ -28,7 +28,7 @@ LEGACY_BODY = (f"The work finished, but its pull request could not be verified a
 
 
 class FakeGh:
-    """``gh api`` for one repository: the PR and its exact-head check runs."""
+    """``gh api`` for one repository: the PR and its exact-head Actions runs (no required checks)."""
 
     def __init__(self):
         self.calls = []
@@ -45,9 +45,10 @@ class FakeGh:
         if self.refused:
             raise subprocess.CalledProcessError(1, command, output="", stderr="gh: Forbidden (HTTP 403)")
         if endpoint == f"repos/{REPO}/pulls/7":
-            reply = {"state": self.pr_state, "merged": self.merged, "head": {"sha": SHA}}
-        elif endpoint.startswith(f"repos/{REPO}/commits/{SHA}/check-runs"):
-            reply = {"total_count": len(self.runs), "check_runs": self.runs}
+            reply = {"state": self.pr_state, "merged": self.merged, "head": {"sha": SHA}, "base": {"ref": "main"}}
+        elif endpoint.startswith(f"repos/{REPO}/actions/runs?head_sha={SHA}&"):
+            runs = [dict(run, id=index, head_sha=SHA) for index, run in enumerate(self.runs, start=1)]
+            reply = {"total_count": len(runs), "workflow_runs": runs}
         else:
             raise subprocess.CalledProcessError(1, command, output="", stderr="gh: Not Found (HTTP 404)")
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(reply), stderr="")

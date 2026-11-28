@@ -24,10 +24,10 @@ jobs:
     permissions:
       contents: read
       # Push: find the merged PR and its CI run to reuse an identical, proven tree. Pin-only PR:
-      # find the Agent repository's fleet-integration run of the pinned revision.
+      # find the Agent repository's fleet-integration run of the pinned revision. Both proofs are
+      # read from Actions job logs; nothing reads check runs.
       pull-requests: read
       actions: read
-      checks: read
     outputs:
       reused: ${{ steps.select.outputs.reused }}
       plan: ${{ steps.select.outputs.plan }}

@@ -368,8 +368,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('TESTED: ${{ github.sha }}', jobs['selection'])
         self.assertIn('scripts/run-runtime-leg.sh "$LANE" "$SHARD"', jobs['runtime'])
         self.assertNotIn('run-linear-', jobs['runtime'], 'runtime proofs live in run-runtime-leg.sh only')
-        for grant in ('contents: read', 'pull-requests: read', 'actions: read', 'checks: read'):
+        for grant in ('contents: read', 'pull-requests: read', 'actions: read'):
             self.assertIn(grant, jobs['selection'])
+        self.assertNotRegex(text, r'(?m)^\s+checks:', 'CI evidence is read through Actions, never check runs')
         self.assertIn("if: needs.selection.outputs.reused != 'true'", jobs['source-tests'])
 
     def test_runtime_matrix_is_the_shared_leg_list(self):
@@ -390,6 +391,13 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, (args, result.stderr))
 
 
+def job_log(*notes):
+    """An Actions job log as GitHub serves it: a note is a workflow command, a string a plain line."""
+    lines = [note if isinstance(note, str) else f'##[{note.get("annotation_level", "notice")}]{note["message"]}'
+             for note in notes]
+    return '\ufeff' + ''.join(f'2026-11-22T05:00:00.0000000Z {line}\r\n' for line in lines)
+
+
 def load_selector():
     spec = importlib.util.spec_from_file_location('source_ci_reuse', SCRIPT)
     assert spec is not None and spec.loader is not None
@@ -405,7 +413,7 @@ class PushReuseTests(unittest.TestCase):
     API_REPO = f'https://api.github.com/repos/{REPO}'
     RUNS = f'repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100'
     JOBS = f'repos/{REPO}/actions/runs/2/attempts/1/jobs?per_page=100'
-    NOTES = f'repos/{REPO}/check-runs/202/annotations?per_page=100'
+    NOTES = f'repos/{REPO}/actions/jobs/202/logs'
     MERGE = f'repos/{REPO}/git/commits/{TESTED}'
 
     def setUp(self):
@@ -452,9 +460,10 @@ class PushReuseTests(unittest.TestCase):
                 'jobs': [{'id': 202, 'name': 'source-checks', 'status': 'completed', 'conclusion': 'success',
                           'run_id': 2, 'run_attempt': 1, 'head_sha': self.HEAD,
                           'run_url': f'{self.API_REPO}/actions/runs/2',
-                          'check_run_url': f'{self.API_REPO}/check-runs/202'},
+                          'url': f'{self.API_REPO}/actions/jobs/202'},
                          {'name': 'runtime (input 1/3)', 'conclusion': 'success'}]},
-            self.NOTES: [{'title': 'unrelated notice'}, self.notice()],
+            self.NOTES: job_log('##[group]Run python3 scripts/source-ci.py gate', {'message': 'unrelated notice'},
+                                {'message': '{"other": 1}'}, self.notice(), '##[endgroup]'),
         }
         r.update(override)
         return r
@@ -557,7 +566,7 @@ class PushReuseTests(unittest.TestCase):
             'run_attempt': 2,
             'head_sha': self.BEFORE,
             'run_url': f'{self.API_REPO}/actions/runs/99',
-            'check_run_url': 'https://api.github.com/repos/other/repo/check-runs/202',
+            'url': 'https://api.github.com/repos/other/repo/actions/jobs/202',
         }
         for field, value in fields.items():
             for missing in (False, True):
@@ -574,7 +583,7 @@ class PushReuseTests(unittest.TestCase):
         for proof_change in ({'base': '0' * 40}, {'head': self.BEFORE}, {'tree': self.HEAD}, {'pr': '8'},
                              {'tested': ''}, {'repository': 'other/repo'}, {'run_id': '1'}, {'attempt': '2'}):
             with self.subTest(proof_change=proof_change):
-                self.assertIsNone(self.find(self.responses(**{self.NOTES: [self.notice(**proof_change)]}))[0])
+                self.assertIsNone(self.find(self.responses(**{self.NOTES: job_log(self.notice(**proof_change))}))[0])
         for plan in (dict(self.plan, tests=[]), dict(self.plan, linear=True, runtime=True)):
             with self.subTest(plan=plan):
                 self.assertIsNone(self.find(self.responses(), plan=plan)[0])
@@ -588,7 +597,7 @@ class PushReuseTests(unittest.TestCase):
                 self.assertIsNone(self.find(self.responses(**{self.MERGE: dict(merge, **change)}))[0])
         wrong = self.SHA
         responses = self.responses(**{
-            self.NOTES: [self.notice(tested=wrong)],
+            self.NOTES: job_log(self.notice(tested=wrong)),
             f'repos/{self.REPO}/git/commits/{wrong}': {
                 'sha': wrong, 'tree': {'sha': self.TREE}, 'parents': [{'sha': self.BEFORE}],
             },
@@ -600,10 +609,11 @@ class PushReuseTests(unittest.TestCase):
 
     def test_run_proof_must_be_a_single_complete_notice_on_the_green_attempt(self):
         valid = self.notice()
-        for notes in ([], [valid, valid], [valid] + [{'title': 'other'}] * 99, {'wrong': valid},
-                      [dict(valid, path='README.md')], [dict(valid, annotation_level='warning')],
-                      [dict(valid, message='x' * 1025)], [dict(valid, message='bad JSON')]):
-            with self.subTest(count=len(notes)):
+        for notes in (job_log(), job_log(valid, valid), {'wrong': valid}, None, valid['message'],
+                      job_log(dict(valid, annotation_level='warning')), job_log('echo ' + valid['message']),
+                      job_log(dict(valid, message=valid['message'][:-1] + ',"pad":"' + 'x' * 1024 + '"}')),
+                      job_log(dict(valid, message='bad JSON')), job_log(valid) + 'x' * (8 * 1024 * 1024)):
+            with self.subTest(notes=str(notes)[:80]):
                 self.assertIsNone(self.find(self.responses(**{self.NOTES: notes}))[0])
         responses = self.responses()
         responses[self.RUNS]['workflow_runs'][-1]['run_attempt'] = 2
@@ -742,11 +752,10 @@ class PinReuseTests(unittest.TestCase):
         r.update(override)
         return r
 
-    NOTES = 'repos/switchroom/hermes-agent/check-runs/900/annotations?per_page=100'
+    NOTES = 'repos/switchroom/hermes-agent/actions/jobs/900/logs'
 
     def note(self, result=None, **override):
-        n = {'title': 'fleet-integration-result', 'annotation_level': 'notice',
-             'message': json.dumps(self.result() if result is None else result)}
+        n = {'annotation_level': 'notice', 'message': json.dumps(self.result() if result is None else result)}
         n.update(override)
         return n
 
@@ -763,14 +772,14 @@ class PinReuseTests(unittest.TestCase):
             f'fleet leg ({self.module.leg_name(*leg)})' for leg in self.module.RUNTIME_LEGS]
         api_repo = f'https://api.github.com/repos/{self.AGENT}'
         jobs = [dict(id=job_id, name=name, status='completed', conclusion='success', run_id=50, run_attempt=1,
-                     head_sha=self.REV, run_url=f'{api_repo}/actions/runs/50', check_run_url=f'{api_repo}/check-runs/{job_id}')
+                     head_sha=self.REV, run_url=f'{api_repo}/actions/runs/50', url=f'{api_repo}/actions/jobs/{job_id}')
                 for job_id, name in enumerate(job_names, start=900)]
         r = {
             self.RUNS: self.run_page(self.run_entry(id=49, conclusion='failure', created_at='2026-11-22T04:00:00Z'),
                                      self.run_entry()),
             self.JOBS: self.jobs_page(*jobs),
             self.AGENT_COMMIT: {'sha': self.REV, 'tree': {'sha': self.AGENT_TREE}},
-            self.NOTES: [{'title': 'other', 'annotation_level': 'notice', 'message': 'x'}, self.note()],
+            self.NOTES: job_log({'message': 'x'}, {'message': '{"schema": "other"}'}, self.note()),
         }
         r.update(override)
         return r
@@ -778,7 +787,7 @@ class PinReuseTests(unittest.TestCase):
     def find(self, responses=None, result=None, base=None, tested=None):
         responses = self.responses() if responses is None else responses
         if result is not None:
-            responses = dict(responses, **{self.NOTES: [self.note(result)]})
+            responses = dict(responses, **{self.NOTES: job_log(self.note(result))})
         def api(path):
             if path not in responses:
                 raise subprocess.CalledProcessError(1, ['gh', 'api', path])
@@ -872,19 +881,21 @@ class PinReuseTests(unittest.TestCase):
             'stale attempt': {jobs: self.jobs_page(*good_jobs[:-1], dict(good_jobs[-1], run_attempt=2))},
             'other job revision': {jobs: self.jobs_page(*good_jobs[:-1], dict(good_jobs[-1], head_sha='d' * 40))},
             'other job run': {jobs: self.jobs_page(*good_jobs[:-1], dict(good_jobs[-1], run_id=49))},
-            'aggregate check belongs elsewhere': {jobs: self.jobs_page(
-                dict(good_jobs[0], check_run_url='https://api.github.com/repos/elsewhere/check-runs/900'), *good_jobs[1:])},
-            'duplicate check identity': {jobs: self.jobs_page(
-                *good_jobs[:-1], dict(good_jobs[-1], id=900, check_run_url=good_jobs[0]['check_run_url']))},
+            'aggregate job belongs elsewhere': {jobs: self.jobs_page(
+                dict(good_jobs[0], url='https://api.github.com/repos/elsewhere/actions/jobs/900'), *good_jobs[1:])},
+            'duplicate job identity': {jobs: self.jobs_page(
+                *good_jobs[:-1], dict(good_jobs[-1], id=900, url=good_jobs[0]['url']))},
             'missing Agent tree': {self.AGENT_COMMIT: {'sha': self.REV}},
             'wrong Agent tree': {self.AGENT_COMMIT: {'sha': self.REV, 'tree': {'sha': 'a' * 40}}},
-            'no record': {self.NOTES: []},
-            'annotation page full': {self.NOTES: [self.note()] + [{'title': 'unrelated'}] * 99},
-            'record not a notice': {self.NOTES: [self.note(annotation_level='warning')]},
-            'two records': {self.NOTES: [self.note(), self.note()]},
-            'record not json': {self.NOTES: [self.note(message='not json')]},
-            'record not an object': {self.NOTES: [self.note(message='[1]')]},
-            'annotations unreadable': {self.NOTES: None},
+            'no record': {self.NOTES: job_log()},
+            'log too large': {self.NOTES: job_log(self.note()) + 'x' * (8 * 1024 * 1024)},
+            'log not text': {self.NOTES: [self.note()]},
+            'record not a notice': {self.NOTES: job_log(self.note(annotation_level='warning'))},
+            'record only echoed': {self.NOTES: job_log('cat result.json', self.note()['message'])},
+            'two records': {self.NOTES: job_log(self.note(), self.note())},
+            'record not json': {self.NOTES: job_log(self.note(message='not json'))},
+            'record not an object': {self.NOTES: job_log(self.note(message='[1]'))},
+            'log unreadable': {self.NOTES: None},
             'api error': {runs: None},
         }
         for name, override in response_cases.items():
@@ -991,20 +1002,22 @@ class PinReuseTests(unittest.TestCase):
         self.assertNotEqual(tested, pushed)
         self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), tree)
 
-        # Only the transport is substituted. The CLI plans, gates and writes its real annotation.
+        # Only the transport is substituted. The CLI plans, gates and writes its real notice.
         self.write('bin/gh', '#!/usr/bin/env python3\nimport json, os, sys\n'
                    'with open(os.environ["ACTION_RESPONSES"]) as f: responses = json.load(f)\n'
                    'assert sys.argv[1] == "api"\n'
-                   'path = sys.argv[2]\n'
+                   'path = sys.argv[-1]\n'
+                   'assert sys.argv[2:] == (["--allow-escape-sequences", path] if path.endswith("/logs") else [path])\n'
                    'if path not in responses: sys.exit(1)\n'
-                   'print(json.dumps(responses[path]))\n')
+                   'reply = responses[path]\n'
+                   'sys.stdout.write(reply if isinstance(reply, str) else json.dumps(reply))\n')
         (self.root / 'bin' / 'gh').chmod(0o755)
         responses_path = self.root / 'action-responses.json'
         event_path = self.root / 'event.json'
         api_repo = f'https://api.github.com/repos/{self.REPO}'
         scoped_agent_result = self.result(switchroom_commit=self.base,
                                           switchroom_tree=self.git('rev-parse', f'{self.base}^{{tree}}'))
-        agent = self.responses(**{self.NOTES: [self.note(scoped_agent_result)]})
+        agent = self.responses(**{self.NOTES: job_log(self.note(scoped_agent_result))})
         executable = self.root / 'scripts' / 'source-ci.py'
         env = dict(os.environ, PATH=f'{self.root / "bin"}:{os.defpath}', ACTION_RESPONSES=str(responses_path),
                    GITHUB_API_URL='https://api.github.com')
@@ -1038,8 +1051,8 @@ class PinReuseTests(unittest.TestCase):
                                    '--needs', json.dumps(needs), '--record-pr-proof'],
                                   capture_output=True, text=True, env=gate_env)
             self.assertEqual(gate.returncode, 0, gate.stderr)
-            return {'title': 'source-ci-reuse-proof', 'path': 'scripts/source-ci.py', 'annotation_level': 'notice',
-                    'message': gate.stdout.split('title=source-ci-reuse-proof::')[1].strip()}
+            # The runner logs the workflow command as a notice line carrying only its message.
+            return job_log({'message': gate.stdout.split('title=source-ci-reuse-proof::')[1].strip()})
 
         note = emit(pr_plan)
         local_pr_plan, _ = select('pull_request', head, tested, {})
@@ -1047,7 +1060,7 @@ class PinReuseTests(unittest.TestCase):
         local_note = emit(local_pr_plan)
         self.git('checkout', '-q', 'main')
 
-        source_notes = f'repos/{self.REPO}/check-runs/901/annotations?per_page=100'
+        source_notes = f'repos/{self.REPO}/actions/jobs/901/logs'
         source_url = 'https://github.com/switchroom/switchroom/actions/runs/60'
         source = {
             f'repos/{self.REPO}/commits/{pushed}/pulls?per_page=100':
@@ -1065,8 +1078,8 @@ class PinReuseTests(unittest.TestCase):
             f'repos/{self.REPO}/actions/runs/60/attempts/1/jobs?per_page=100':
                 self.jobs_page(dict(id=901, name='source-checks', status='completed', conclusion='success',
                                     run_id=60, run_attempt=1, head_sha=head, run_url=f'{api_repo}/actions/runs/60',
-                                    check_run_url=f'{api_repo}/check-runs/901')),
-            source_notes: [note],
+                                    url=f'{api_repo}/actions/jobs/901')),
+            source_notes: note,
         }
         push, logs = select('push', pushed, pushed, {**source, **agent})
         self.assertEqual(push.get('reused_from'), source_url, logs)
@@ -1077,10 +1090,10 @@ class PinReuseTests(unittest.TestCase):
         old_jobs = new_agent.pop(self.JOBS)['jobs']
         new_agent[self.JOBS.replace('/attempts/1/', '/attempts/2/')] = self.jobs_page(
             *(dict(job, run_attempt=2) for job in old_jobs))
-        new_agent[self.NOTES] = [self.note(dict(scoped_agent_result, run_attempt=2))]
+        new_agent[self.NOTES] = job_log(self.note(dict(scoped_agent_result, run_attempt=2)))
         for reason, responses in {'Agent evidence missing': source, 'PR evidence missing': agent,
                                   'Agent attempt replaced': {**source, **new_agent},
-                                  'PR notice changed': {**source, **agent, source_notes: []}}.items():
+                                  'PR notice changed': {**source, **agent, source_notes: job_log()}}.items():
             with self.subTest(reason=reason):
                 full, _ = select('push', pushed, pushed, responses)
                 self.assertTrue(full['runtime_full'])
@@ -1088,7 +1101,7 @@ class PinReuseTests(unittest.TestCase):
                 self.assertEqual(full['tests'], pr_plan['tests'])
                 self.assertNotIn('reused_from', full)
 
-        local_push, logs = select('push', pushed, pushed, dict(source, **{source_notes: [local_note]}))
+        local_push, logs = select('push', pushed, pushed, dict(source, **{source_notes: local_note}))
         self.assertEqual(local_push.get('reused_from'), source_url, logs)
         self.assertNotIn('pin reuse:', logs)
 
