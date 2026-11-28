@@ -1,11 +1,14 @@
 """Subscription plans and per-task model roles in the starter overlay.
 
-Three plans can lead: the Claude plan (the agent's Claude Code login), the
-ChatGPT plan (Hermes' openai-codex provider) and the SuperGrok plan (Hermes'
-xai-oauth provider). `primary_plan` picks the main chat model's plan and
-`roles` picks the lead plan for every other task role. A plan is used only
-when its login exists and its provider is granted; there is no API-key path.
-See docs/choose-your-plans.md.
+Four plans can lead: the Claude plan (the agent's Claude Code login), the
+ChatGPT plan (Hermes' openai-codex provider), the SuperGrok plan (Hermes'
+xai-oauth provider) and the Nous Portal plan (Hermes' nous provider).
+`primary_plan` picks the main chat model's plan and `roles` picks the lead
+plan for every other task role. A plan is used only when its login exists and
+its provider is granted; there is no API-key path. A Nous login powers models
+only: the plan stays off unless the Nous Tool Gateway is unreachable for that
+agent. Opt-in key plans (coding plans, OpenRouter) come only from recipes;
+see test_recipes.py. See docs/choose-your-plans.md.
 """
 from __future__ import annotations
 
@@ -44,10 +47,12 @@ def _load(name: str, path: Path):
 
 fixture = _load("starter_overlay_fixture", ROOT / "tests" / "starter_overlay_fixture.py")
 
-CLAUDE_ENV = {"CLAUDE_CONFIG_DIR": "/opt/data/.claude-login-dir"}
-ALL_PLANS = ("chatgpt", "grok")
+# What the agent container sees: its Claude login directory and the starter
+# compose.yaml's Tool Gateway guard.
+CLAUDE_ENV = {"CLAUDE_CONFIG_DIR": "/opt/data/.claude-login-dir", **fixture.NOUS_GUARD_ENV}
+ALL_PLANS = ("chatgpt", "grok", "nous")
 CLAUDE_PROVIDERS = {"claude-subscription-directsdk-experimental", "claude-acp"}
-GRANTED = sorted(CLAUDE_PROVIDERS | {"openai-codex", "xai-oauth"})
+GRANTED = sorted(CLAUDE_PROVIDERS | {"openai-codex", "xai-oauth", "nous"})
 OTHER_ROLES = ("coding", "fast", "approvals", "compression")
 
 
@@ -63,7 +68,7 @@ def overlay_copy(tmp: str, agent_body: str = "values: {}\n", defaults_edit=None)
 
 
 def providers_in(config_text: str) -> set[str]:
-    return {p for p in ("openai-codex", "xai-oauth", *CLAUDE_PROVIDERS) if p in config_text}
+    return {p for p in ("openai-codex", "xai-oauth", "provider: nous", *CLAUDE_PROVIDERS) if p in config_text}
 
 
 @unittest.skipUnless(HAVE_YAML, "PyYAML is required for overlay YAML")
@@ -150,6 +155,68 @@ class SubscriptionPlanTests(unittest.TestCase):
         self.assertIn("API key for openai-codex", warning[0])
         self.assertNotIn("synthetic", "\n".join(raw))
 
+    # ------------------------------------------------------------ the Nous Portal plan
+
+    def test_nous_plan_needs_its_login_and_the_tool_gateway_guard(self) -> None:
+        config_dir = overlay_copy(self.tmp, "primary_plan: nous\nvalues: {}\n")
+        cases = {
+            "login and guard": (CLAUDE_ENV, {"plans": ("nous",)}, None),
+            "pooled login": (CLAUDE_ENV, {"pooled": ("nous",)}, None),
+            "no login": (CLAUDE_ENV, {}, "no Nous Portal login in /opt/data/auth.json; "
+                                         "run hermes auth add nous --type oauth"),
+            "only an API key": (CLAUDE_ENV, {"api_keys": ("nous",)}, "no Nous Portal login"),
+            "guard unset": (dict(CLAUDE_ENV, TOOL_GATEWAY_DOMAIN=""), {"plans": ("nous",)},
+                            "TOOL_GATEWAY_DOMAIN is not invalid, so a Nous login would also route tools "
+                            "to the Nous Tool Gateway"),
+            "guard pointing at the gateway": (dict(CLAUDE_ENV, TOOL_GATEWAY_DOMAIN="nousresearch.com"),
+                                              {"plans": ("nous",)}, "TOOL_GATEWAY_DOMAIN is not invalid"),
+            "a vendor gateway override": (dict(CLAUDE_ENV, FIRECRAWL_GATEWAY_URL="https://example.test"),
+                                          {"plans": ("nous",)}, "FIRECRAWL_GATEWAY_URL would route tools"),
+        }
+        for label, (env, logins, reason) in cases.items():
+            with self.subTest(case=label):
+                paths = self.container(label.replace(" ", "-"), env=env, **logins)
+                rendered = self.render(paths, env=env, config_dir=config_dir)
+                decision = rendered.plan_decisions["nous"]
+                if reason is None:
+                    self.assertTrue(decision.on, decision.reason)
+                    self.assertEqual((rendered.leaves["model.provider"], rendered.leaves["model.default"]),
+                                     ("nous", "z-ai/glm-5.3"))
+                    lines, problems, _ = self.diagnose(rendered.config, paths, env=env)
+                    self.assertEqual(problems, [])
+                    self.assertEqual(lines["model-roles.plan.nous"], "on")
+                    self.assertTrue(lines["model-roles.main"].startswith("on: nous nous/z-ai/glm-5.3, then claude "))
+                    continue
+                self.assertFalse(decision.on)
+                self.assertIn(reason, decision.reason)
+                self.assertNotIn("provider: nous", self.sd.dump_config(rendered))
+                self.assertEqual(rendered.leaves["model.provider"], "claude-subscription-directsdk-experimental")
+                lines, _, _ = self.diagnose(rendered.config, paths, env=env)
+                self.assertIn(reason, lines["model-roles.plan.nous"])
+
+    def test_a_nous_guest_identity_is_not_a_plan_login(self) -> None:
+        store = fixture.auth_store(("nous",), pooled=("nous",))
+        store["providers"]["nous"]["auth_method"] = "anonymous"
+        store["credential_pool"]["nous"][0]["auth_method"] = "anonymous"
+        paths = self.container("guest")
+        auth = Path(paths.root) / "opt/data/auth.json"
+        auth.write_text(json.dumps(store), encoding="utf-8")
+        self.assertFalse(self.sd.plan_login("nous", paths).oauth)
+        rendered = self.render(paths)
+        self.assertFalse(rendered.plan_decisions["nous"].on)
+        self.assertNotIn("provider: nous", self.sd.dump_config(rendered))
+
+    def test_starter_compose_sets_the_tool_gateway_guard_for_every_agent(self) -> None:
+        compose = yaml.safe_load((ROOT / "examples" / "overlay-repo" / "compose.yaml").read_text(encoding="utf-8"))
+        variable, value = self.sd.NOUS_GATEWAY_GUARD
+        self.assertEqual(compose["x-hermes-agent"]["environment"][variable], value)
+        for name, service in compose["services"].items():
+            if name.endswith("-skills-init"):
+                continue
+            with self.subTest(agent=name):
+                self.assertEqual(service["environment"][variable], value)
+                self.assertFalse([k for k in service["environment"] if k.endswith("_GATEWAY_URL")])
+
     # ------------------------------------------------- per-role routing and fallbacks
 
     def test_per_role_routing_renders_the_chosen_plan(self) -> None:
@@ -170,13 +237,15 @@ class SubscriptionPlanTests(unittest.TestCase):
         self.assertEqual(config["fallback_providers"], [
             {"provider": "claude-subscription-directsdk-experimental", "model": "opus"},
             {"provider": "claude-acp", "model": "sonnet"},
-            {"provider": "openai-codex", "model": "gpt-6-sol"}])
+            {"provider": "openai-codex", "model": "gpt-6-sol"},
+            {"provider": "nous", "model": "z-ai/glm-5.3"}])
         self.assertEqual(config["delegation"]["fallback_providers"], [
             {"provider": "claude-subscription-directsdk-experimental", "model": "opus"},
             {"provider": "claude-acp", "model": "sonnet"},
-            {"provider": "xai-oauth", "model": "grok-composer-2.5-fast"}])
+            {"provider": "xai-oauth", "model": "grok-composer-2.5-fast"},
+            {"provider": "nous", "model": "z-ai/glm-5.3"}])
         self.assertEqual([m["provider"] for m in config["auxiliary"]["title_generation"]["fallback_chain"]],
-                         ["claude-subscription-directsdk-experimental", "openai-codex"])
+                         ["claude-subscription-directsdk-experimental", "openai-codex", "nous"])
         self.assertEqual(config["_switchroom"]["role_plans"], {"main": "grok", "coding": "chatgpt", "fast": "grok",
                                                                "approvals": "chatgpt", "compression": "claude"})
         lines, problems, _ = self.diagnose(config, paths)
@@ -213,7 +282,8 @@ class SubscriptionPlanTests(unittest.TestCase):
         baseline = self.render(paths).leaves
         main_leaves = set(self.sd.ROLE_TARGETS["main"][0]) | {"_switchroom.primary_plan", "_switchroom.role_plans"}
         for plan, (provider, model) in (("chatgpt", ("openai-codex", "gpt-6-sol")),
-                                        ("grok", ("xai-oauth", "grok-4.6"))):
+                                        ("grok", ("xai-oauth", "grok-4.6")),
+                                        ("nous", ("nous", "z-ai/glm-5.3"))):
             with self.subTest(primary_plan=plan), tempfile.TemporaryDirectory() as tmp:
                 edit = lambda text, plan=plan: text.replace("    primary_plan: claude\n", f"    primary_plan: {plan}\n")
                 switched = self.render(paths, config_dir=overlay_copy(tmp, defaults_edit=edit)).leaves
@@ -259,10 +329,11 @@ class SubscriptionPlanTests(unittest.TestCase):
                                                              "openai-codex/gpt-6-sol needs the chatgpt plan"))
         self.assertTrue(lines["model-roles.coding"].startswith("off: "), lines["model-roles.coding"])
         # A role still led by a plan that is on stays on and names the dead fallbacks.
-        self.assertIn("(fallbacks on chatgpt, grok are off)", lines["model-roles.fast"])
+        self.assertIn("(fallbacks on chatgpt, grok, nous are off)", lines["model-roles.fast"])
         # Re-rendering without the login leaves no trace of either plan.
         rerendered = self.render(without, config_dir=config_dir)
-        self.assertEqual(providers_in(self.sd.dump_config(rerendered)) & {"openai-codex", "xai-oauth"}, set())
+        self.assertEqual(providers_in(self.sd.dump_config(rerendered)) & {"openai-codex", "xai-oauth", "provider: nous"},
+                         set())
 
     def test_turning_model_roles_off_renders_no_role(self) -> None:
         paths = self.container("all", plans=ALL_PLANS)
@@ -333,10 +404,13 @@ class SubscriptionPlanTests(unittest.TestCase):
     def test_docs_show_the_one_line_switch(self) -> None:
         guide = (ROOT / "docs" / "choose-your-plans.md").read_text(encoding="utf-8")
         self.assertIn("primary_plan: chatgpt", guide)
-        for plan in ("claude", "chatgpt", "grok"):
+        for plan in (*self.sd.PLANS, *self.sd.OPT_IN_PLANS):
             self.assertIn(f"`{plan}`", guide)
-        for provider in ("openai-codex", "xai-oauth"):
+        for provider in ("openai-codex", "xai-oauth", "nous"):
             self.assertIn(f"hermes auth add {provider} --type oauth", guide)
+        self.assertIn("TOOL_GATEWAY_DOMAIN", guide)
+        for recipe in ("coding-plans", "openrouter"):
+            self.assertIn(f"recipes: [{recipe}]", guide)
         defaults = (FLEET_CONFIG / "defaults.yaml").read_text(encoding="utf-8")
         self.assertIn("    primary_plan: claude\n", defaults)
 
@@ -384,14 +458,41 @@ for task in roles["auxiliary"]:
 for key in ("provider", "model", "fallback_providers"):
     if key not in DEFAULT_CONFIG["delegation"]:
         problems.append(f"delegation.{key} is not a Hermes setting")
+from hermes_cli.auth import _PROVIDER_ALIASES as RUNTIME_ALIASES
 for provider, model in roles["routes"]:
-    if normalize_provider(provider) != provider:
+    # Canonical for Hermes' runtime resolver (hermes_cli/auth.py): a registry id
+    # such as kimi-coding is what `hermes model` writes, even where the
+    # models.dev catalogue groups it under another name.
+    canonical = provider in PROVIDER_REGISTRY or normalize_provider(provider) == provider
+    if not canonical or RUNTIME_ALIASES.get(provider, provider) != provider:
         problems.append(f"{provider} is an alias, not a canonical provider id")
-    if provider in ("openai-codex", "xai-oauth"):
+    if provider in ("openai-codex", "xai-oauth", "nous"):
         if provider not in PROVIDER_REGISTRY or PROVIDER_REGISTRY[provider].auth_type == "api_key":
             problems.append(f"{provider} is not a Hermes OAuth provider")
+    if provider in roles["keys"]:
+        # The key variable and the base-URL variable the plan's check reads are
+        # the ones Hermes itself reads for that provider.
+        from providers import get_provider_profile
+        profile = get_provider_profile(provider)
+        entry = PROVIDER_REGISTRY.get(provider)
+        key, url_var = roles["keys"][provider]
+        if profile is None or profile.auth_type != "api_key" or key not in profile.env_vars:
+            problems.append(f"Hermes does not read {key} as the {provider} API key")
+        if url_var and (entry is None or entry.base_url_env_var != url_var):
+            problems.append(f"Hermes does not read {url_var} as the {provider} base URL")
+    if provider not in ("claude-subscription-directsdk-experimental", "claude-acp", "openrouter"):
         if model not in _PROVIDER_MODELS.get(provider, []):
             problems.append(f"{model} is not in Hermes' {provider} catalogue")
+# The Tool Gateway guard: with TOOL_GATEWAY_DOMAIN=invalid every managed tool
+# route Hermes builds names a host under the reserved .invalid domain.
+import os
+from urllib.parse import urlparse
+from tools.managed_tool_gateway import build_vendor_gateway_url
+os.environ["TOOL_GATEWAY_DOMAIN"] = "invalid"
+for vendor in ("firecrawl", "perplexity", "fal-queue", "openai-audio", "browser-use", "connector", "tool"):
+    host = urlparse(build_vendor_gateway_url(vendor)).hostname or ""
+    if not host.endswith(".invalid"):
+        problems.append(f"the {vendor} gateway resolves to {host} with the guard set")
 print(json.dumps(problems))
 """
 
@@ -409,27 +510,40 @@ class RenderedRolesPassHermesValidationTests(unittest.TestCase):
         core = _hermes_core()
         assert core is not None
         interpreter, pythonpath = core
-        for plan in self.sd.PLANS:
+        # Every plan the starter or a recipe can configure, each logged in.
+        keys = {plan: [spec[0], spec[1]] for plan, spec in self.sd.PLAN_KEYS.items()}
+        env = dict(CLAUDE_ENV, KIMI_API_KEY="k", KIMI_BASE_URL="https://api.kimi.com/coding", GLM_API_KEY="k",
+                   GLM_BASE_URL="https://api.z.ai/api/coding/paas/v4", ALIBABA_CODING_PLAN_API_KEY="k",
+                   OPENROUTER_API_KEY="k")
+        layered = fixture.layered(FLEET_CONFIG, ["coding-plans", "openrouter"])
+        for plan in (*self.sd.PLANS, *self.sd.OPT_IN_PLANS):
             with self.subTest(primary_plan=plan), tempfile.TemporaryDirectory() as tmp:
                 body = f"primary_plan: {plan}\nroles:\n" + "".join(f"  {r}: {plan}\n" for r in OTHER_ROLES)
-                root = fixture.full_container_root(Path(tmp), CLAUDE_ENV, plans=ALL_PLANS)
+                config_dir = Path(tmp) / "fleet-config"
+                shutil.copytree(layered, config_dir)
+                (config_dir / "agents" / "ops.yaml").write_text(
+                    "profile: ops\nrole: operator\napply_mode: merge\n" + body + "values: {}\n", encoding="utf-8")
+                root = fixture.full_container_root(Path(tmp), env, plans=ALL_PLANS)
                 paths = self.sd.ContainerPaths(root=root, hermes_home="/opt/data")
-                rendered = self.sd.render(overlay_copy(tmp, body + "values: {}\n"), "ops",
-                                          self.sd.env_names(CLAUDE_ENV), CONTRACT, environ=CLAUDE_ENV, paths=paths)
+                rendered = self.sd.render(config_dir, "ops", self.sd.env_names(env), CONTRACT, environ=env, paths=paths)
                 routes = sorted({(m["provider"], m["model"]) for role in self.sd.ROLES
                                  for m in self.sd.role_route(rendered.config, role)})
                 self.assertIn(("openai-codex", "gpt-6-sol"), routes)
                 self.assertIn(("xai-oauth", "grok-4.6"), routes)
+                self.assertIn(("nous", "z-ai/glm-5.3"), routes)
+                self.assertEqual(rendered.leaves["model.provider"], self.sd.PLAN_PROVIDERS[plan][0])
+                self.assertEqual(("openrouter" in {p for p, _ in routes}), plan == "openrouter")
                 home = Path(tmp) / "hermes-home"
                 home.mkdir()
-                env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "HERMES_HOME": str(home),
-                       "PYTHONPATH": pythonpath, "PYTHONNOUSERSITE": "1"}
+                probe_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "HERMES_HOME": str(home),
+                             "PYTHONPATH": pythonpath, "PYTHONNOUSERSITE": "1"}
                 result = subprocess.run([interpreter, "-c", HERMES_PROBE], input=json.dumps(
                     [rendered.config, {"auxiliary": sorted({t.split(".")[1] for r in self.sd.ROLES
                                                              for t, _, _ in self.sd.ROLE_TARGETS[r]
                                                              if t.startswith("auxiliary.")}),
-                                       "routes": routes}]),
-                    text=True, capture_output=True, check=False, timeout=180, env=env, cwd=tmp)
+                                       "routes": routes,
+                                       "keys": {self.sd.PLAN_PROVIDERS[p][0]: k for p, k in keys.items()}}]),
+                    text=True, capture_output=True, check=False, timeout=180, env=probe_env, cwd=tmp)
                 self.assertEqual(result.returncode, 0, result.stderr[-2000:])
                 self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), [])
 

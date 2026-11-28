@@ -11,7 +11,8 @@
     ],
     "starter_overlay_values": [
       "configured",
-      "not_configured"
+      "not_configured",
+      "opt_in"
     ],
     "billing_values": [
       "none",
@@ -218,8 +219,8 @@
       {
         "id": "web-search",
         "status": "planned",
-        "starter_overlay": "configured",
-        "summary": "Web search; the search-only Perplexity provider is used when its key exists.",
+        "starter_overlay": "opt_in",
+        "summary": "Web search through the search-only Perplexity provider. Opt-in: on only when the perplexity-search recipe is layered and its key exists.",
         "covers": [
           "web-provider",
           "perplexity-web-provider"
@@ -232,7 +233,8 @@
           "behaviour": "default_web_backend_and_report"
         },
         "billing": "operator_supplied_key",
-        "blocks_agent_start": false
+        "blocks_agent_start": false,
+        "recipe": "recipes/perplexity-search/"
       },
       {
         "id": "camoufox-browser",
@@ -373,6 +375,24 @@
         "covers": [],
         "reason": "publishes outside the agent's box",
         "recipe": "recipes/artifact-publishing/"
+      },
+      {
+        "id": "coding-plans",
+        "covers": [],
+        "reason": "coding-plan keys bill a separate subscription the principal chooses",
+        "recipe": "recipes/coding-plans/"
+      },
+      {
+        "id": "openrouter",
+        "covers": [],
+        "reason": "pay-per-token billing, never a plan login",
+        "recipe": "recipes/openrouter/"
+      },
+      {
+        "id": "perplexity-search",
+        "covers": [],
+        "reason": "an operator-supplied search key the principal chooses",
+        "recipe": "recipes/perplexity-search/"
       }
     ],
     "bundled_capabilities": [

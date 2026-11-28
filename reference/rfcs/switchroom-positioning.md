@@ -78,6 +78,8 @@ Later again on 2026-11-15 the human owner chose option 2 of the sub-line review 
 
 **Honest status that public copy must keep.** Model roles, DirectSDK and Claude ACP stay `planned` in [`contracts/plugins.json`](../../contracts/plugins.json) until a real boot proves them. DirectSDK is experimental by its author's label. Nothing may imply that Anthropic, OpenAI, xAI or Nous Research endorses Switchroom.
 
+**Amendment 2026-11-29 ([HF-866](https://linear.app/switchroom-ai/issue/HF-866/model-plans-nous-portal-as-a-4th-default-plan-opt-in-coding-plans), decided by the principal).** Nous Portal is the fourth starter plan. The sub-line becomes "Runs on the Claude, ChatGPT, SuperGrok or Nous Portal plan you already pay for, and lets you switch models as the lead changes." Proof 3 names the four plans and adds that coding plans and OpenRouter are opt-in, one line each; OpenRouter is pay per token and never a fallback. The quota claim and the rule that a plan without a real login stays off are unchanged.
+
 **Consequences.** Commits us to: the site and README leading with the multi-plan sub-line and proof 3 as above. [vision.md](../vision.md) and [product-spec.md](../product-spec.md) still quote the earlier sub-line and "Claude-first" framing; they are human-owned anchors and are updated by the owner, not by this record. Gives up: a single-lab pitch. Blind spots: whether adopters hold more than one plan is unmeasured, and the ChatGPT and SuperGrok paths are unproven on a real boot.
 
 ## Consequences

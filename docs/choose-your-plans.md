@@ -1,18 +1,55 @@
 # Choose your plans
 
 Switchroom runs your agents on the AI subscriptions you already pay for. The
-starter overlay knows three plans:
+starter overlay knows four plans:
 
 | Plan | Hermes provider | Login, inside the agent container |
 | --- | --- | --- |
 | `claude` | `claude-subscription-directsdk-experimental` and `claude-acp` | Claude Code login in `CLAUDE_CONFIG_DIR` (`claude login`) |
 | `chatgpt` | `openai-codex` | `hermes auth add openai-codex --type oauth` |
 | `grok` | `xai-oauth` (SuperGrok) | `hermes auth add xai-oauth --type oauth` |
+| `nous` | `nous` (Nous Portal) | `hermes auth add nous --type oauth` (a device code you approve in the browser) |
 
 `hermes model` and picking the plan does the same login. Hermes keeps the
-ChatGPT and SuperGrok logins in its own `auth.json` under `HERMES_HOME`.
+ChatGPT, SuperGrok and Nous Portal logins in its own `auth.json` under
+`HERMES_HOME`, one per agent: log each agent in on its own, never copy an
+`auth.json` or a Claude login between agents. Hermes' anonymous Nous guest
+identity is not a plan login.
 
-A plan is used only when **both** hold:
+**Nous Portal powers models only.** A Nous login also entitles Hermes' Nous
+Tool Gateway, and Hermes sends a tool nobody configured in the agent's own
+`config.yaml` (image and video generation, web search, browser, speech) to
+it. The managed file cannot pin those, so the starter `compose.yaml` sets
+`TOOL_GATEWAY_DOMAIN: invalid` for every agent: Hermes builds every gateway
+address from that domain, and `invalid` never resolves, so nothing reaches
+the gateway. The `nous` plan stays off, with the reason, when an agent lacks
+that setting or sets any `<VENDOR>_GATEWAY_URL`. With the gateway off, give
+an agent that leads on Nous its own web search (the
+[Perplexity recipe](../recipes/perplexity-search/) or a backend in its own
+values); otherwise Hermes may pick the gateway for web search and the call
+fails rather than silently using it.
+
+### Opt-in plans
+
+Coding plans and OpenRouter are not in the starter. Each is one line in
+`fleet-config/defaults.yaml` ([recipes](../recipes/README.md)), and each is a
+key you set in that agent's env file, held to the same rule: no key, the
+plan stays off.
+
+| Plan | Recipe | Hermes provider | Key |
+| --- | --- | --- | --- |
+| `kimi` | `recipes: [coding-plans]` | `kimi-coding` | `KIMI_API_KEY`, with `KIMI_BASE_URL` on the Kimi Code endpoint |
+| `glm` | `recipes: [coding-plans]` | `zai` | `GLM_API_KEY`, with `GLM_BASE_URL` on the GLM Coding Plan endpoint |
+| `alibaba` | `recipes: [coding-plans]` | `alibaba-coding-plan` | `ALIBABA_CODING_PLAN_API_KEY` |
+| `openrouter` | `recipes: [openrouter]` | `openrouter` | `OPENROUTER_API_KEY` |
+
+A coding-plan key bills its plan only on the plan's own endpoint, so the
+renderer refuses a Kimi or GLM base URL that points anywhere else.
+OpenRouter is pay per token: it leads only a role you name it for and is
+never another plan's fallback. Gemini and GitHub Copilot are not offered:
+Hermes has no subscription login for either.
+
+A starter plan is used only when **both** hold:
 
 1. its provider is in `granted_providers` in `fleet-config/defaults.yaml`
    (an agent file may narrow that list, never widen it), and
@@ -21,9 +58,9 @@ A plan is used only when **both** hold:
    plan stays off.
 
 A plan without both is left out of every role. Nothing is half on, and there
-is no API-key fallback: an API key stored for `openai-codex` or `xai-oauth`
-is never counted as a plan login, and the setup check warns if one sits
-next to a plan login, because Hermes could bill that key instead.
+is no API-key fallback: an API key stored for `openai-codex`, `xai-oauth` or
+`nous` is never counted as a plan login, and the setup check warns if one
+sits next to a plan login, because Hermes could bill that key instead.
 
 ## Switch the lead plan
 
@@ -31,7 +68,7 @@ The lead plan picks the main chat model. One line in
 `fleet-config/defaults.yaml`, under `model-roles`:
 
 ```yaml
-    primary_plan: chatgpt   # claude, chatgpt or grok
+    primary_plan: chatgpt   # claude, chatgpt, grok or nous (or an opt-in plan)
 ```
 
 or for one agent only, one line in `fleet-config/agents/<name>.yaml`:
@@ -74,7 +111,8 @@ change that one line.
 A role uses its lead plan's models first, then the models of the other plans
 in the order `plans` lists them, skipping every plan that is not granted or
 not logged in. With only one plan logged in, every role uses that plan and
-has no cross-plan fallback.
+has no cross-plan fallback. A recipe's plans come after the starter's.
+OpenRouter is the exception: it is only ever a lead, never a fallback.
 
 ## Check what is on
 

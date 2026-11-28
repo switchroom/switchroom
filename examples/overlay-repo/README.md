@@ -51,7 +51,7 @@ the reviewed set from `contracts/plugins.json`:
 | `linear` | Linear plugin with a token file, bound to the app's user and workspace IDs ([Linear setup](../../docs/linear-setup.md) steps 4 and 5) | `LINEAR_TOKEN_FILE`, `LINEAR_VIEWER_ID` or `LINEAR_ORGANIZATION_ID` unset, or the token file missing or not checked |
 | `voice` | Kokoro voice replies. The CPU server has no transcription; the GPU sidecar adds it ([docs/sidecars.md](../../docs/sidecars.md)) | `HERMES_KOKORO_SIDECAR_URL` or `HERMES_KOKORO_SIDECAR_TOKEN` unset, or the sidecar does not answer or was not checked: text-only, no hosted speech |
 | `honcho-memory` | `memory.provider: honcho` | `HONCHO_BASE_URL` unset |
-| `web-search` | Perplexity search | `PERPLEXITY_API_KEY` unset |
+| `web-search` | Perplexity search, opt-in: only with `recipes: [perplexity-search]` ([recipe](../../recipes/perplexity-search/)) | the recipe is not layered, or `PERPLEXITY_API_KEY` unset |
 | `quota` | the quota plugin, pinned in `vendor.lock.json` | never (not fetched: absent and reported) |
 | `session-reset-policy` | `session_reset` idle after 240 minutes, through the pinned `hermes-session-reset-policy` plugin | never (not fetched: absent and reported) |
 | `security-guidance` | the `security-guidance` plugin in the Hermes image | never |
@@ -62,7 +62,11 @@ A default whose variable is not set is rendered off, so the agent still
 starts. `granted_providers` in `defaults.yaml` lists the model providers you
 granted; no model role uses anything else. An agent file may narrow that
 list, never widen it. `primary_plan` picks the plan for the main model; see
-[Choose your plans](../../docs/choose-your-plans.md).
+[Choose your plans](../../docs/choose-your-plans.md). The starter grants four
+subscription plans: Claude, ChatGPT, SuperGrok and Nous Portal, each on the
+agent's own login. Coding plans, OpenRouter and Perplexity search are opt-in:
+one name each under `recipes:` in `defaults.yaml`
+([recipes](../../recipes/README.md)).
 
 Notes on the newer defaults:
 
@@ -115,6 +119,9 @@ Notes on the newer defaults:
   prints a `warning:` line. The model has no tool for either command. The
   plugin is mounted from `vendor/`, so if that was never fetched it is
   absent and the setup check reports it.
+- **Nous Portal.** Models only. `compose.yaml` sets
+  `TOOL_GATEWAY_DOMAIN: invalid` for every agent so a Nous login never routes
+  a tool to the Nous Tool Gateway; the `nous` plan stays off without it.
 - **Coding CLIs.** The image already installs them. The overlay declares the
   expected set under `_switchroom`, a top-level key Hermes ignores, so the
   setup check can report each login.
@@ -219,6 +226,7 @@ LINEAR_ORGANIZATION_ID=replace-with-organization.id
 HERMES_KOKORO_SIDECAR_URL=http://voice:8880/v1
 HERMES_KOKORO_SIDECAR_TOKEN=replace-me
 HONCHO_BASE_URL=http://honcho:8000
+# Only with recipes: [perplexity-search] in defaults.yaml.
 PERPLEXITY_API_KEY=replace-me
 EOF
 
