@@ -24,13 +24,18 @@ from typing import Any, Callable, Iterable, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "contracts" / "plugins.json"
+# Opt-in config recipes: recipes/<id>/fleet-config.yaml in this Fleet checkout
+# (vendor/hermes-fleet in an overlay, pinned to the image's own revision).
+RECIPES = ROOT / "recipes"
+RECIPE_FILE = "fleet-config.yaml"
+RECIPE_KEYS = {"granted_providers", "plans", "defaults"}
 MAX_INPUT_BYTES = 1024 * 1024
 
 SCHEMA_TYPES = {"str", "bool", "int", "bool|str", "list[str]", "list[provider]", "dict"}
 # ``dict[T]`` or ``dict[T|null]``: a mapping, nested to any depth, whose every leaf value is a T.
 # ``|null`` also lets a leaf value be an explicit null ("no value for this").
 TYPED_DICT = re.compile(r"dict\[(str|bool|int|bool\|str)(\|null)?\]")
-DEFAULTS_DOC_KEYS = {"values", "granted_providers", "defaults", "remove_leaves"}
+DEFAULTS_DOC_KEYS = {"values", "granted_providers", "defaults", "remove_leaves", "recipes"}
 DEFAULT_ENTRY_KEYS = {"values", "off_values", "requires_env", "plugins", "model", "primary_plan", "roles", "plans"}
 AGENT_REQUIRED_KEYS = {"profile", "role", "apply_mode", "values"}
 AGENT_OPTIONAL_KEYS = {"defaults", "granted_providers", "primary_plan", "roles", "preserve_runtime_leaves"}
@@ -110,7 +115,8 @@ LOGIN_PROBES: dict[str, tuple[str, str, str, str]] = {
 LOGIN_EMPTY = {"linear": "the file named by LINEAR_TOKEN_FILE is empty"}
 LOGIN_TOO_LARGE = {"linear": "the file named by LINEAR_TOKEN_FILE is too large to be a token"}
 # Variables a plan needs before its login is looked at (plans are not
-# contract defaults, so they are not in REQUIREMENTS).
+# contract defaults, so they are not in REQUIREMENTS). API-key plans add their
+# key variables from PLAN_KEYS below.
 PLAN_REQUIREMENTS: dict[str, tuple[str, ...]] = {"model-roles.plan.claude": ("CLAUDE_CONFIG_DIR",)}
 
 
@@ -134,18 +140,69 @@ NO_MODEL_PROVIDER = "no granted model provider is available; Hermes keeps its ow
 # `hermes auth add <provider> --type oauth` (or `hermes model`); Hermes keeps
 # that login in HERMES_HOME/auth.json. Neither has an API-key path here.
 MODEL_ROLES = "model-roles"
-PLANS = ("claude", "chatgpt", "grok")
+# The starter plans. Nous Portal is Hermes core's own device-code OAuth
+# provider, logged in the same way; a Nous login powers models only, never the
+# Nous Tool Gateway (NOUS_GATEWAY_GUARD below).
+PLANS = ("claude", "chatgpt", "grok", "nous")
+# Opt-in plans: the starter never configures them. A recipe adds them
+# (recipes/coding-plans/, recipes/openrouter/); each is a key the operator
+# sets, held to the same rule: no key, the plan stays off.
+OPT_IN_PLANS = ("kimi", "glm", "alibaba", "openrouter")
+ALL_PLANS = PLANS + OPT_IN_PLANS
 PLAN_PROVIDERS: dict[str, tuple[str, ...]] = {
     "claude": (DIRECTSDK_PROVIDER, "claude-acp"),
     "chatgpt": ("openai-codex",),
     "grok": ("xai-oauth",),
+    "nous": ("nous",),
+    "kimi": ("kimi-coding",),
+    "glm": ("zai",),
+    "alibaba": ("alibaba-coding-plan",),
+    "openrouter": ("openrouter",),
 }
 PROVIDER_PLAN = {provider: plan for plan, providers in PLAN_PROVIDERS.items() for provider in providers}
 # Plans whose login is a Hermes OAuth record: plan -> (provider, what it is).
 PLAN_LOGINS: dict[str, tuple[str, str]] = {
     "chatgpt": ("openai-codex", "ChatGPT login"),
     "grok": ("xai-oauth", "SuperGrok login"),
+    "nous": ("nous", "Nous Portal login"),
 }
+# Plans whose login is a key the operator sets: plan -> (key variable, the
+# base-URL variable or None, the plan endpoints it may name, whether it must
+# be set, what the key is). A coding-plan key only bills the plan on the
+# plan's own endpoint, so Kimi and GLM must name it (Hermes would otherwise
+# send a platform key to the metered API); Alibaba's provider already defaults
+# to it, so its variable may stay unset but may not point anywhere else. A URL
+# is not a secret; it is the one value read, like the voice sidecar's.
+PLAN_KEYS: dict[str, tuple[str, str | None, tuple[str, ...], bool, str]] = {
+    "kimi": ("KIMI_API_KEY", "KIMI_BASE_URL",
+             ("https://api.kimi.com/coding", "https://api.kimi.com/coding/v1"), True, "Kimi Code plan key"),
+    "glm": ("GLM_API_KEY", "GLM_BASE_URL",
+            ("https://api.z.ai/api/coding/paas/v4", "https://open.bigmodel.cn/api/coding/paas/v4"), True,
+            "GLM Coding Plan key"),
+    "alibaba": ("ALIBABA_CODING_PLAN_API_KEY", "ALIBABA_CODING_PLAN_BASE_URL",
+                ("https://coding-intl.dashscope.aliyuncs.com/v1", "https://coding.dashscope.aliyuncs.com/v1"), False,
+                "Alibaba Coding Plan key"),
+    "openrouter": ("OPENROUTER_API_KEY", None, (), False, "OpenRouter key"),
+}
+PLAN_REQUIREMENTS.update({f"{MODEL_ROLES}.plan.{plan}": (key,) for plan, (key, *_rest) in PLAN_KEYS.items()})
+# Pay-per-token plans: used only for a role that names them as its lead plan,
+# never as another plan's fallback.
+METERED_PLANS = frozenset({"openrouter"})
+# Hermes routes the vision side task on its own (not a role); see render().
+VISION_PROVIDER_LEAF = "auxiliary.vision.provider"
+# A Nous login also entitles Hermes' managed Tool Gateway, and Hermes routes a
+# tool category nobody configured in the agent's own config.yaml to it
+# (image and video generation, web search and extract, browser, speech). The
+# managed file cannot pin those choices: Hermes reads them only from the
+# agent's own config.yaml. Every gateway origin is built from
+# TOOL_GATEWAY_DOMAIN unless a <VENDOR>_GATEWAY_URL overrides it, so the
+# starter sets the reserved, never-resolving domain `invalid` for every agent
+# (compose.yaml) and the Nous plan stays off without it.
+NOUS_GATEWAY_GUARD = ("TOOL_GATEWAY_DOMAIN", "invalid")
+GATEWAY_URL_VAR = re.compile(r"[A-Z0-9_]+_GATEWAY_URL")
+NOT_TOOL_GATEWAY_URLS = frozenset({"HERMES_TUI_GATEWAY_URL"})
+# Hermes' anonymous Nous identity (hermes_cli/anon_auth.py) is not a plan login.
+NOUS_GUEST_METHOD = "anonymous"
 AUTH_STORE = "auth.json"
 # Task roles and the Hermes settings each one drives: (provider, model,
 # fallback chain) per target. `main` is the chat model; `coding` is delegated
@@ -166,6 +223,9 @@ ROLE_LEAVES = frozenset(leaf for targets in ROLE_TARGETS.values() for target in 
 # this role" from "this agent turned model roles off". Hermes ignores it.
 PRIMARY_PLAN_LEAF = "_switchroom.primary_plan"
 ROLE_PLANS_LEAF = "_switchroom.role_plans"
+# The opt-in recipes this config was rendered with, so the setup check can tell
+# "opt-in, not layered" from "layered, but its key is missing". Hermes ignores it.
+RECIPES_LEAF = "_switchroom.recipes"
 NO_ROLE_MODEL = "no granted plan with a login has a model for this role; Hermes uses its own setting"
 # Where the shared skill pack is mounted. Hermes searches HERMES_HOME/skills
 # recursively and reads skills.external_dirs only from the agent's own
@@ -528,12 +588,70 @@ def load_schema(config_dir: Path) -> dict[str, str]:
     return dict(leaves)
 
 
-def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[dict[str, Any]]) -> dict[str, Any]:
+def opt_in_defaults(contract: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Reviewed defaults the starter leaves off until a recipe layers them: id -> recipe id."""
+    return {str(e["id"]): str(e.get("recipe", "")).strip("/").split("/")[-1]
+            for e in contract if e.get("starter_overlay") == "opt_in"}
+
+
+def apply_recipes(doc: dict[str, Any], contract: list[dict[str, Any]], recipes_dir: Path = RECIPES) -> list[str]:
+    """Layer each opt-in recipe ``defaults.yaml`` names under ``recipes:`` onto ``doc``, in place.
+
+    A recipe is ``recipes/<id>/fleet-config.yaml`` in this Fleet checkout. It may
+    grant providers, add opt-in plans under model-roles, and add the reviewed
+    opt-in defaults it owns. It never replaces what defaults.yaml already says:
+    a plan or default defined twice is an error, not an override. The merged
+    document then goes through every check a hand-written defaults.yaml does.
+    """
+    names = _str_list(doc.get("recipes", []), "defaults.yaml recipes", PROFILE_NAME)
+    owners = opt_in_defaults(contract)
+    for name in names:
+        label = f"recipes/{name}/{RECIPE_FILE}"
+        path = recipes_dir / name / RECIPE_FILE
+        if not path.is_file():
+            raise DefaultsError(f"defaults.yaml recipes: {name!r} is not a config recipe (no {label})")
+        recipe = load_yaml(path, label)
+        if not set(recipe) <= RECIPE_KEYS or not recipe:
+            raise DefaultsError(f"{label}: may only set {', '.join(sorted(RECIPE_KEYS))}")
+        granted = _str_list(recipe.get("granted_providers", []), f"{label} granted_providers")
+        plans = recipe.get("plans", {}) or {}
+        entries = recipe.get("defaults", {}) or {}
+        if not isinstance(plans, dict) or not isinstance(entries, dict):
+            raise DefaultsError(f"{label}: plans and defaults must be mappings")
+        recipe_providers = {p for plan in plans for p in PLAN_PROVIDERS.get(plan, ())}
+        if not set(granted) <= recipe_providers:
+            raise DefaultsError(f"{label} granted_providers: may only grant the providers of the plans it adds")
+        doc["granted_providers"] = list(dict.fromkeys([*(doc.get("granted_providers") or []), *granted]))
+        if plans:
+            roles = (doc.get("defaults") or {}).get(MODEL_ROLES)
+            if not isinstance(roles, dict) or not isinstance(roles.get("plans"), dict):
+                raise DefaultsError(f"{label}: adds plans, which needs {MODEL_ROLES} in defaults.yaml")
+            for plan, table in plans.items():
+                if plan not in OPT_IN_PLANS:
+                    raise DefaultsError(f"{label} plans: {plan!r} is not an opt-in plan ({', '.join(OPT_IN_PLANS)})")
+                if plan in roles["plans"]:
+                    raise DefaultsError(f"{label} plans: {plan} is already configured in defaults.yaml")
+                roles["plans"][plan] = table
+        for default_id, entry in entries.items():
+            if owners.get(default_id) != name:
+                raise DefaultsError(f"{label} defaults: {default_id!r} is not an opt-in default this recipe owns")
+            defaults = doc.setdefault("defaults", {})
+            if defaults is None or default_id in defaults:
+                raise DefaultsError(f"{label} defaults: {default_id} is already configured in defaults.yaml")
+            defaults[default_id] = entry
+    return names
+
+
+def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[dict[str, Any]],
+                  recipes_dir: Path = RECIPES) -> dict[str, Any]:
     doc = load_yaml(config_dir / "defaults.yaml", "defaults.yaml")
     if "profile" in doc:
         raise DefaultsError("defaults.yaml: must not set profile")
     if not set(doc) <= DEFAULTS_DOC_KEYS:
         raise DefaultsError(f"defaults.yaml: unknown keys {sorted(set(doc) - DEFAULTS_DOC_KEYS)}")
+    recipes = apply_recipes(doc, contract, recipes_dir)
+    if recipes and RECIPES_LEAF not in schema:
+        raise DefaultsError(f"schema.yaml: recipes need {RECIPES_LEAF} in managed_leaves")
     shared = _validate_leaves(doc.get("values"), schema, "defaults.yaml values")
     if _env_refs(shared):
         raise DefaultsError("defaults.yaml values: shared leaves must not reference environment variables")
@@ -597,7 +715,7 @@ def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[di
                                         f"{item['provider']} needs the {owner} default")
     if CONNECT_PROVIDES_LEAF in shared or SECRETS_SOURCE_LEAF in shared:
         raise DefaultsError(f"defaults.yaml values: {CONNECT_DEFAULT} owns the secret-source leaves")
-    for reserved in sorted(ROLE_LEAVES | {"plugins.enabled", PRIMARY_PLAN_LEAF, ROLE_PLANS_LEAF}):
+    for reserved in sorted(ROLE_LEAVES | {"plugins.enabled", PRIMARY_PLAN_LEAF, ROLE_PLANS_LEAF, RECIPES_LEAF}):
         if reserved in owned:
             raise DefaultsError(f"defaults.yaml: {reserved} is built by the renderer; do not set it here "
                                 "(set it in an agent's own values; routing leaves need model-roles off for that agent)")
@@ -615,7 +733,7 @@ def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[di
         if manual_delete_allowed(_unflatten(leaves)):
             raise DefaultsError(f"defaults.yaml {label}: {DISK_CLEANUP_MANUAL_DELETE} may only be set "
                                 "in one agent's own file")
-    return {"values": shared, "granted_providers": granted, "remove_leaves": removed,
+    return {"values": shared, "granted_providers": granted, "remove_leaves": removed, "recipes": recipes,
             "defaults": dict(sorted(parsed.items(), key=lambda item: order[item[0]]))}
 
 
@@ -651,7 +769,7 @@ def _parse_model_routing(entry: Mapping[str, Any], label: str, schema: Mapping[s
         raise DefaultsError(f"{label}.plans: must map a plan to its models per role")
     plans: dict[str, dict[str, list[dict[str, str]]]] = {}
     for plan, table in plans_raw.items():
-        plan = _plan_name(plan, f"{label}.plans", PLANS)
+        plan = _plan_name(plan, f"{label}.plans", ALL_PLANS)
         if not isinstance(table, dict) or not table:
             raise DefaultsError(f"{label}.plans.{plan}: must map a role to a list of models")
         plans[plan] = {}
@@ -713,6 +831,8 @@ def load_agent(config_dir: Path, agent: str, schema: Mapping[str, str], defaults
     # While model roles are on, a role's Hermes leaves come only from the
     # routing, so an agent value cannot slip an ungranted model past it. An
     # agent that turns model-roles off chooses its own models in values.
+    if RECIPES_LEAF in values:
+        raise DefaultsError(f"{source} values: {RECIPES_LEAF} is built by the renderer from defaults.yaml recipes")
     owned_by_roles = {PRIMARY_PLAN_LEAF, ROLE_PLANS_LEAF} | (ROLE_LEAVES if opt.get(MODEL_ROLES) is not False else set())
     if any(leaf in values for leaf in owned_by_roles):
         raise DefaultsError(f"{source} values: model roles are routed with primary_plan and roles, "
@@ -845,14 +965,16 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
                     return Decision(True)
                 reasons = [decisions[o].reason for o in owners if o in decisions]
                 return Decision(False, reasons[0] if reasons else "no Claude default is configured")
-            provider, _ = PLAN_LOGINS[plan]
+            provider = PLAN_PROVIDERS[plan][0]
             if plan not in routing["plans"]:
                 return Decision(False, "no models are configured for this plan")
             if provider not in granted:
                 return Decision(False, f"provider {provider} is not granted")
             return readiness(plan_id(plan), names, environ=environ, paths=paths)
 
-        plan_decisions = {plan: plan_decision(plan) for plan in PLANS}
+        # Every starter plan gets a line; an opt-in plan only once a recipe configured it.
+        plan_decisions = {plan: plan_decision(plan) for plan in ALL_PLANS
+                          if plan in PLANS or plan in routing["plans"]}
 
         def usable(item: Mapping[str, str]) -> bool:
             """A model is used only when its provider is granted and its plan's login is on."""
@@ -871,7 +993,9 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
         for role in ROLES:
             # The role's lead plan first, then every other configured plan in
             # the order defaults.yaml lists them; only usable models survive.
-            order = [lead[role]] + [plan for plan in routing["plans"] if plan != lead[role]]
+            # A pay-per-token plan is never another plan's fallback.
+            order = [lead[role]] + [plan for plan in routing["plans"]
+                                    if plan != lead[role] and plan not in METERED_PLANS]
             chain = [dict(item, plan=plan) for plan in order
                      for item in routing["plans"][plan].get(role, []) if usable(item)]
             if opted_out:
@@ -889,6 +1013,16 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
                     leaves[fallback_leaf] = [dict(m) for m in route[1:]]
                     provenance[fallback_leaf] = source
             role_decisions[role] = Decision(True, detail=route_text(chain))
+        # Hermes' vision task is not a role: on `auto` it tries the main model,
+        # then OpenRouter whenever an OpenRouter key exists. With the metered
+        # plan on but not leading the main role, pin vision to the main model so
+        # it never falls through to OpenRouter (an agent may set it in values).
+        if not opted_out and role_decisions["main"].on and lead["main"] not in METERED_PLANS and any(
+                plan_decisions.get(plan, Decision(False)).on for plan in METERED_PLANS):
+            if VISION_PROVIDER_LEAF not in schema:
+                raise DefaultsError(f"schema.yaml: the openrouter plan needs {VISION_PROVIDER_LEAF} in managed_leaves")
+            leaves[VISION_PROVIDER_LEAF] = "main"
+            provenance[VISION_PROVIDER_LEAF] = source
         if not opted_out:
             leaves[PRIMARY_PLAN_LEAF] = lead["main"]
             leaves[ROLE_PLANS_LEAF] = {role: lead[role] for role in ROLES}
@@ -907,6 +1041,9 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
     if plugins:
         leaves["plugins.enabled"] = plugins
         provenance["plugins.enabled"] = "defaults.yaml defaults"
+    if defaults["recipes"]:
+        leaves[RECIPES_LEAF] = list(defaults["recipes"])
+        provenance[RECIPES_LEAF] = "defaults.yaml recipes"
     for path, value in spec["values"].items():
         leaves[path] = copy.deepcopy(value)
         provenance[path] = spec["source"]
@@ -1312,7 +1449,10 @@ def plan_login(provider: str, paths: ContainerPaths) -> PlanLogin:
     found = PlanLogin()
     providers = store.get("providers")
     state = providers.get(provider) if isinstance(providers, dict) else None
-    if isinstance(state, dict) and _token_pair(state.get("tokens")):
+    # Nous keeps its tokens flat in the provider state (hermes_cli/auth.py); its
+    # anonymous guest identity is not a plan login.
+    if isinstance(state, dict) and state.get("auth_method") != NOUS_GUEST_METHOD and (
+            _token_pair(state.get("tokens")) or (provider == "nous" and _token_pair(state))):
         found.oauth = True
     pool = store.get("credential_pool")
     entries = pool.get(provider) if isinstance(pool, dict) else None
@@ -1320,6 +1460,8 @@ def plan_login(provider: str, paths: ContainerPaths) -> PlanLogin:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("auth_type") or "api_key")
+        if item.get("auth_method") == NOUS_GUEST_METHOD:
+            continue
         if kind == "oauth" and _token_pair(item):
             found.oauth = True
         elif kind != "oauth" and isinstance(item.get("access_token"), str) and item["access_token"].strip():
@@ -1365,6 +1507,32 @@ def _cli_login(cli: str, environ: Mapping[str, str], paths: ContainerPaths) -> b
     return target.is_file()
 
 
+def plan_key_problem(plan: str, environ: Mapping[str, str]) -> str | None:
+    """Why a key plan's endpoint is not the plan's own (its key variable is checked by name)."""
+    _, url_var, allowed, required, _ = PLAN_KEYS[plan]
+    if url_var is None:
+        return None
+    url = str(environ.get(url_var, "")).strip().rstrip("/")
+    if not url and not required:
+        return None
+    if url not in {a.rstrip("/") for a in allowed}:
+        return (f"{url_var} must name the plan endpoint ({' or '.join(allowed)}); "
+                "any other endpoint bills the provider's metered API")
+    return None
+
+
+def nous_gateway_problem(names: Iterable[str], environ: Mapping[str, str]) -> str | None:
+    """Why a Nous login would also turn on the Nous Tool Gateway, or None when it cannot."""
+    variable, value = NOUS_GATEWAY_GUARD
+    if str(environ.get(variable, "")).strip().strip("/").lower() != value:
+        return (f"{variable} is not {value}, so a Nous login would also route tools to the Nous Tool Gateway; "
+                f"set {variable}={value} for this agent (the starter compose.yaml does)")
+    overrides = sorted(n for n in names if GATEWAY_URL_VAR.fullmatch(n) and n not in NOT_TOOL_GATEWAY_URLS)
+    if overrides:
+        return f"{', '.join(overrides)} would route tools to a Nous Tool Gateway; unset it for this agent"
+    return None
+
+
 def readiness(default_id: str, names: Iterable[str], *, environ: Mapping[str, str] | None = None,
               paths: ContainerPaths | None = None, requires: Iterable[str] | None = None,
               connect_provides: Iterable[str] = (), coding_clis: Iterable[str] = (),
@@ -1404,7 +1572,12 @@ def readiness(default_id: str, names: Iterable[str], *, environ: Mapping[str, st
         ask = paths.voice_probe or probe_voice_sidecar
         if problem := ask(str(environ.get(VOICE_URL_VAR, ""))):
             return Decision(False, problem)
+    plan = next((p for p in PLAN_KEYS if plan_id(p) == default_id), None)
+    if plan is not None and (problem := plan_key_problem(plan, environ)):
+        return Decision(False, problem)
     plan = next((p for p in PLAN_LOGINS if plan_id(p) == default_id), None)
+    if plan == "nous" and (problem := nous_gateway_problem(names, environ)):
+        return Decision(False, problem)
     if plan is not None:
         provider, what = PLAN_LOGINS[plan]
         if paths is None:
@@ -1469,7 +1642,7 @@ def _plan_and_role_lines(config: Mapping[str, Any], environ: Mapping[str, str], 
     plans: dict[str, Decision] = {}
     lines: list[str] = []
     warnings: list[str] = []
-    for plan in PLANS:
+    for plan in [p for p in ALL_PLANS if p in PLANS or p in used]:
         ready = readiness(plan_id(plan), names, environ=environ, paths=evidence)
         if plan == "claude" and ready.on:
             # The two Claude defaults gate the Claude providers; both off is the plan off.
@@ -1541,12 +1714,21 @@ def diagnose(config: Mapping[str, Any], environ: Mapping[str, str], contract_pat
     entries = load_contract(contract_path)
     decisions: dict[str, Decision] = {}
     extras: dict[str, list[str]] = {}
+    layered = _get(config, RECIPES_LEAF)
+    layered = set(layered) if isinstance(layered, list) else set()
+    opt_in = opt_in_defaults(entries)
+
+    def not_layered(default_id: str, state: bool | None) -> bool:
+        """An opt-in default whose recipe this config was not rendered with, and that is not on by hand."""
+        return default_id in opt_in and opt_in[default_id] not in layered and not state
+
     for entry in entries:
         default_id = entry["id"]
         state = configured_on(default_id, config)
         behaviour = (entry.get("degrade") or {}).get("behaviour", "disable_and_report")
         degrade = DEGRADE_TEXT.get(behaviour, "disabled")
-        if entry.get("starter_overlay") != "configured" or state is None or default_id == "model-roles":
+        if (entry.get("starter_overlay") not in ("configured", "opt_in") or state is None
+                or default_id == "model-roles" or not_layered(default_id, state)):
             continue
         extra: list[str] = []
         prepared = ready(default_id, names)
@@ -1574,8 +1756,12 @@ def diagnose(config: Mapping[str, Any], environ: Mapping[str, str], contract_pat
     for entry in entries:
         default_id = entry["id"]
         state = configured_on(default_id, config)
-        if entry.get("starter_overlay") != "configured" or state is None:
+        if entry.get("starter_overlay") not in ("configured", "opt_in") or state is None:
             lines.append(Decision(False, "not configured by the starter overlay yet").line(default_id))
+            continue
+        if not_layered(default_id, state):
+            lines.append(Decision(False, f"opt-in; add {opt_in[default_id]} to recipes in defaults.yaml "
+                                         f"(recipes/{opt_in[default_id]}/)").line(default_id))
             continue
         if default_id == MODEL_ROLES:
             behaviour = (entry.get("degrade") or {}).get("behaviour", "disable_and_report")

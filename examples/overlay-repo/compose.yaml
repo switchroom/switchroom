@@ -9,6 +9,11 @@ x-hermes-agent: &hermes-agent
     HERMES_UID: ${HERMES_UID:-1000}
     HERMES_GID: ${HERMES_GID:-1000}
     TZ: UTC
+    # A Nous Portal login powers models only. Hermes builds every Nous Tool
+    # Gateway address from this domain, and `invalid` never resolves, so no
+    # tool is routed through the gateway. The nous plan stays off without it
+    # (docs/choose-your-plans.md).
+    TOOL_GATEWAY_DOMAIN: invalid
   command: ["gateway", "run"]
 
 # Read-only mounts for the starter defaults. Sources come from vendor/, which

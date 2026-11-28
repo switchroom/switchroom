@@ -1,9 +1,15 @@
-"""Opt-in recipes: gated A2A and reviewed artifact publishing.
+"""Opt-in recipes: gated A2A, reviewed artifact publishing, coding plans,
+OpenRouter and Perplexity search.
 
-Each recipe is a Compose fragment layered over the starter overlay. These
-tests hold the isolation rules from docs/sidecars.md for every fragment, keep
-each recipe off unless its fragment is layered, and exercise the artifact
-origin's review gate directly.
+Gated A2A and artifact publishing are Compose fragments layered over the
+starter overlay. These tests hold the isolation rules from docs/sidecars.md
+for every fragment, keep each recipe off unless its fragment is layered, and
+exercise the artifact origin's review gate directly.
+
+Coding plans, OpenRouter and Perplexity search are config recipes: one name
+under `recipes:` in the overlay's defaults.yaml layers their
+recipes/<id>/fleet-config.yaml. ConfigRecipeTests renders the starter with
+each one, alone and together, and holds their billing rules.
 """
 from __future__ import annotations
 
@@ -34,6 +40,8 @@ FRAGMENTS = {
     "agent-to-agent": RECIPES / "a2a" / "compose.a2a.yaml",
     "artifact-publishing": ARTIFACT / "compose.artifact-publishing.yaml",
 }
+CONFIG_RECIPES = {name: RECIPES / name / "fleet-config.yaml" for name in ("coding-plans", "openrouter", "perplexity-search")}
+STARTER = OVERLAY / "fleet-config"
 # Which starter agents each recipe may touch. Everyone else stays unchanged.
 OPTED_IN = {"agent-to-agent": {"ops", "worker"}, "artifact-publishing": {"ops"}}
 UUID_A = "1b4e28ba-2fa1-4d2b-883f-0016d3cca427"
@@ -67,18 +75,19 @@ def _networks(service: dict) -> set[str]:
 class RecipeContractTests(unittest.TestCase):
     def test_every_opt_in_entry_names_a_recipe_with_docs_and_a_fragment(self) -> None:
         opt_in = json.loads(CONTRACT.read_text(encoding="utf-8"))["public_base"]["opt_in"]
-        self.assertEqual({o["id"] for o in opt_in}, set(FRAGMENTS))
+        self.assertEqual({o["id"] for o in opt_in}, set(FRAGMENTS) | set(CONFIG_RECIPES))
         for entry in opt_in:
             with self.subTest(recipe=entry["id"]):
                 recipe = ROOT / entry["recipe"]
+                fragment = FRAGMENTS.get(entry["id"]) or CONFIG_RECIPES[entry["id"]]
                 self.assertTrue((recipe / "README.md").is_file())
-                self.assertEqual(FRAGMENTS[entry["id"]].parent, recipe.resolve())
-                self.assertTrue(FRAGMENTS[entry["id"]].is_file())
+                self.assertEqual(fragment.parent, recipe.resolve())
+                self.assertTrue(fragment.is_file())
 
     def test_recipes_are_not_defaults(self) -> None:
         base = json.loads(CONTRACT.read_text(encoding="utf-8"))["public_base"]
         defaults = {d["id"] for d in base["default_set"]}
-        self.assertFalse(defaults & set(FRAGMENTS))
+        self.assertFalse(defaults & (set(FRAGMENTS) | set(CONFIG_RECIPES)))
         for entry in base["opt_in"]:
             self.assertNotIn("status", entry)
 
@@ -429,6 +438,201 @@ class ArtifactOriginTests(unittest.TestCase):
         url = f"http://127.0.0.1:{server.server_address[1]}/artifact/{UUID_A}/"
         self.assertEqual(self.verify.verify(url, "0" * 64), "failed: HTTP 302, expected exactly 200")
 
+
+
+# Synthetic keys and the plan endpoints the coding-plans recipe requires.
+CODING_ENV = {
+    "KIMI_API_KEY": "synthetic-kimi-SECRET", "KIMI_BASE_URL": "https://api.kimi.com/coding",
+    "GLM_API_KEY": "synthetic-glm-SECRET", "GLM_BASE_URL": "https://api.z.ai/api/coding/paas/v4",
+    "ALIBABA_CODING_PLAN_API_KEY": "synthetic-alibaba-SECRET",
+}
+OPENROUTER_ENV = {"OPENROUTER_API_KEY": "synthetic-openrouter-SECRET"}
+PERPLEXITY_ENV = {"PERPLEXITY_API_KEY": "synthetic-pplx-SECRET"}
+CLAUDE_ENV = {"CLAUDE_CONFIG_DIR": "/opt/data/.claude-login-dir"}
+OPT_IN_PROVIDERS = {"kimi-coding", "zai", "alibaba-coding-plan", "openrouter"}
+
+
+@unittest.skipUnless(HAVE_YAML, "PyYAML is not installed")
+class ConfigRecipeTests(unittest.TestCase):
+    """One line under recipes: turns an opt-in recipe on; nothing else does."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.sd = _module("switchroom_defaults", ROOT / "scripts" / "switchroom_defaults.py")
+        cls.fx = _module("starter_overlay_fixture", ROOT / "tests" / "starter_overlay_fixture.py")
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def render(self, recipes=(), env: dict | None = None, agent_body: str = "values: {}\n", claude: bool = True,
+               config_dir: Path | None = None):
+        env = dict(CLAUDE_ENV if claude else {}, **(env or {}))
+        config_dir = config_dir or (self.fx.layered(STARTER, list(recipes)) if recipes else STARTER)
+        if agent_body != "values: {}\n":
+            copy = self.tmp / f"agent-{len(list(self.tmp.iterdir()))}"
+            shutil.copytree(config_dir, copy)
+            (copy / "agents" / "ops.yaml").write_text(
+                "profile: ops\nrole: operator\napply_mode: merge\n" + agent_body, encoding="utf-8")
+            config_dir = copy
+        root = self.fx.full_container_root(self.tmp / f"root-{len(list(self.tmp.iterdir()))}", env,
+                                           claude_login=claude)
+        paths = self.sd.ContainerPaths(root=root, hermes_home="/opt/data", voice_probe=self.fx.healthy_voice)
+        rendered = self.sd.render(config_dir, "ops", self.sd.env_names(env), CONTRACT, environ=env, paths=paths)
+        return rendered, env, paths
+
+    def providers(self, rendered) -> set[str]:
+        return set(self.sd.rendered_role_providers(rendered.config))
+
+    def test_the_starter_layers_no_recipe(self) -> None:
+        doc = self.sd.load_yaml(STARTER / "defaults.yaml")
+        self.assertEqual(doc["recipes"], [])
+        self.assertFalse(set(doc["granted_providers"]) & OPT_IN_PROVIDERS)
+        self.assertNotIn("web-search", doc["defaults"])
+        rendered, env, _ = self.render(env=dict(CODING_ENV, **OPENROUTER_ENV, **PERPLEXITY_ENV))
+        # Every key set, yet nothing opt-in is used: the recipe line is the only switch.
+        self.assertFalse(self.providers(rendered) & OPT_IN_PROVIDERS)
+        self.assertNotIn("web-perplexity", rendered.leaves["plugins.enabled"])
+        self.assertNotIn("web.search_backend", rendered.leaves)
+        self.assertNotIn("_switchroom.recipes", rendered.leaves)
+        self.assertEqual(set(rendered.plan_decisions), set(self.sd.PLANS))
+
+    def test_each_recipe_alone_and_all_together_render(self) -> None:
+        env = dict(CODING_ENV, **OPENROUTER_ENV, **PERPLEXITY_ENV)
+        for recipes in (["coding-plans"], ["openrouter"], ["perplexity-search"],
+                        ["coding-plans", "openrouter", "perplexity-search"]):
+            with self.subTest(recipes=recipes):
+                rendered, _, paths = self.render(recipes, env)
+                self.assertEqual(rendered.leaves["_switchroom.recipes"], recipes)
+                lines, problems = self.sd.diagnose(rendered.config, env, CONTRACT, check_files=True, paths=paths)
+                self.assertEqual(problems, [])
+                # Claude still leads: the starter's routing is unchanged by a recipe.
+                self.assertEqual(rendered.leaves["model.provider"], "claude-subscription-directsdk-experimental")
+                if "coding-plans" in recipes:
+                    for plan in ("kimi", "glm", "alibaba"):
+                        self.assertTrue(rendered.plan_decisions[plan].on, rendered.plan_decisions[plan].reason)
+                    # A coding plan with its key is a fallback like any subscription plan.
+                    self.assertIn("kimi-coding", self.providers(rendered))
+                if "openrouter" in recipes:
+                    self.assertTrue(rendered.plan_decisions["openrouter"].on)
+                    # Pay per token: never a fallback for a role another plan leads.
+                    self.assertNotIn("openrouter", self.providers(rendered))
+                web = "web-search: on" in lines
+                self.assertEqual(web, "perplexity-search" in recipes, lines)
+                self.assertEqual(rendered.leaves.get("web.search_backend") == "perplexity", web)
+                blob = self.sd.dump_config(rendered)
+                for value in env.values():
+                    if "SECRET" in value:
+                        self.assertNotIn(value, blob)
+
+    def test_coding_plans_need_their_key_and_the_plan_endpoint(self) -> None:
+        cases = {
+            "no keys": ({}, {"kimi": "KIMI_API_KEY not set", "glm": "GLM_API_KEY not set",
+                             "alibaba": "ALIBABA_CODING_PLAN_API_KEY not set"}),
+            "metered endpoints": (dict(CODING_ENV, KIMI_BASE_URL="https://api.moonshot.ai/v1",
+                                       GLM_BASE_URL="https://api.z.ai/api/paas/v4",
+                                       ALIBABA_CODING_PLAN_BASE_URL="https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+                                  {p: "must name the plan endpoint" for p in ("kimi", "glm", "alibaba")}),
+            "endpoint unset": ({k: v for k, v in CODING_ENV.items() if not k.endswith("_BASE_URL")},
+                               {"kimi": "KIMI_BASE_URL must name", "glm": "GLM_BASE_URL must name"}),
+        }
+        for label, (env, off) in cases.items():
+            with self.subTest(case=label):
+                rendered, _, _ = self.render(["coding-plans"], env, claude=False)
+                for plan, reason in off.items():
+                    self.assertFalse(rendered.plan_decisions[plan].on, plan)
+                    self.assertIn(reason, rendered.plan_decisions[plan].reason)
+                off_providers = {self.sd.PLAN_PROVIDERS[p][0] for p in off}
+                self.assertFalse(self.providers(rendered) & off_providers)
+        # The Alibaba plan's own default endpoint needs no variable.
+        rendered, _, _ = self.render(["coding-plans"], {"ALIBABA_CODING_PLAN_API_KEY": "k"}, claude=False)
+        self.assertTrue(rendered.plan_decisions["alibaba"].on)
+        self.assertEqual(rendered.leaves["model.provider"], "alibaba-coding-plan")
+
+    def test_openrouter_leads_only_the_roles_that_name_it(self) -> None:
+        rendered, _, _ = self.render(["openrouter"], OPENROUTER_ENV,
+                                     agent_body="roles:\n  coding: openrouter\nvalues: {}\n")
+        self.assertEqual(rendered.leaves["delegation.provider"], "openrouter")
+        self.assertEqual(rendered.leaves["model.provider"], "claude-subscription-directsdk-experimental")
+        main_chain = [m["provider"] for m in self.sd.role_route(rendered.config, "main")]
+        self.assertNotIn("openrouter", main_chain)
+        # Hermes' vision side task on `auto` falls through to OpenRouter when its
+        # key exists; with OpenRouter on but not leading main, it is pinned to main.
+        self.assertEqual(rendered.leaves["auxiliary.vision.provider"], "main")
+        # OpenRouter leading main: vision follows main on Hermes' own auto.
+        rendered, _, _ = self.render(["openrouter"], OPENROUTER_ENV, agent_body="primary_plan: openrouter\nvalues: {}\n")
+        self.assertEqual(rendered.leaves["model.provider"], "openrouter")
+        self.assertNotIn("auxiliary.vision.provider", rendered.leaves)
+        # Without the recipe, or without its key, vision is left to Hermes.
+        for recipes, env in (((), OPENROUTER_ENV), (["openrouter"], {}), (["coding-plans"], CODING_ENV)):
+            with self.subTest(recipes=recipes, key=bool(env)):
+                rendered, _, _ = self.render(recipes, env)
+                self.assertNotIn("auxiliary.vision.provider", rendered.leaves)
+        # With no subscription plan logged in, OpenRouter still is nobody's fallback.
+        rendered, _, _ = self.render(["openrouter"], OPENROUTER_ENV, claude=False)
+        self.assertNotIn("openrouter", self.providers(rendered))
+        self.assertFalse(rendered.decisions["model-roles"].on)
+        # Named as lead but without its key: the role uses the other plans, never OpenRouter.
+        rendered, _, _ = self.render(["openrouter"], {}, agent_body="primary_plan: openrouter\nvalues: {}\n")
+        self.assertFalse(rendered.plan_decisions["openrouter"].on)
+        self.assertIn("OPENROUTER_API_KEY not set", rendered.plan_decisions["openrouter"].reason)
+        self.assertNotIn("openrouter", self.providers(rendered))
+
+    def test_opt_in_plans_need_their_recipe(self) -> None:
+        for body, message in (("primary_plan: kimi\nvalues: {}\n", "must be one of"),
+                              ("roles:\n  coding: openrouter\nvalues: {}\n", "must be one of")):
+            with self.subTest(body=body), self.assertRaisesRegex(self.sd.DefaultsError, message):
+                self.render(agent_body=body)
+
+    def test_recipe_errors_are_refused(self) -> None:
+        recipes = self.tmp / "recipes"
+        (recipes / "evil").mkdir(parents=True)
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))["public_base"]["default_set"]
+        cases = {
+            "unknown recipe": (["nope"], None, "not a config recipe"),
+            "a compose recipe": (["a2a"], None, "not a config recipe"),
+            "a starter plan": (["evil"], "plans:\n  chatgpt: {main: [{provider: openai-codex, model: x}]}\n",
+                               "not an opt-in plan"),
+            "a foreign grant": (["evil"], "granted_providers: [anthropic]\nplans:\n"
+                                "  openrouter: {main: [{provider: openrouter, model: x}]}\n",
+                                "may only grant the providers of the plans it adds"),
+            "a default it does not own": (["evil"], "defaults:\n  voice: {requires_env: [X]}\n",
+                                          "not an opt-in default this recipe owns"),
+            "an unknown key": (["evil"], "values:\n  terminal.cwd: /tmp\n", "may only set"),
+        }
+        for label, (names, body, message) in cases.items():
+            with self.subTest(case=label):
+                if body is not None:
+                    (recipes / "evil" / "fleet-config.yaml").write_text(body, encoding="utf-8")
+                doc = {"recipes": names, "granted_providers": [], "defaults": {"model-roles": {"plans": {}}}}
+                source = recipes if names == ["evil"] else ROOT / "recipes"
+                with self.assertRaisesRegex(self.sd.DefaultsError, message):
+                    self.sd.apply_recipes(doc, contract, source)
+        # Layering a recipe twice, or over a plan defaults.yaml already has, is not an override.
+        doc = {"recipes": ["openrouter"], "defaults": {"model-roles": {"plans": {"openrouter": {}}}}}
+        with self.assertRaisesRegex(self.sd.DefaultsError, "already configured"):
+            self.sd.apply_recipes(doc, contract)
+        doc = {"recipes": ["perplexity-search"], "defaults": {"web-search": {}}}
+        with self.assertRaisesRegex(self.sd.DefaultsError, "already configured"):
+            self.sd.apply_recipes(doc, contract)
+
+    def test_an_agent_turns_a_layered_default_off_in_one_line(self) -> None:
+        rendered, env, paths = self.render(["perplexity-search"], PERPLEXITY_ENV,
+                                           agent_body="defaults:\n  web-search: false\nvalues: {}\n")
+        self.assertFalse(rendered.decisions["web-search"].on)
+        self.assertNotIn("web-perplexity", rendered.leaves["plugins.enabled"])
+        lines, _ = self.sd.diagnose(rendered.config, env, CONTRACT, check_files=True, paths=paths)
+        self.assertIn("web-search: off: turned off in this agent's config", lines)
+
+    def test_each_recipe_has_docs_that_name_its_one_line_switch(self) -> None:
+        guide = (RECIPES / "README.md").read_text(encoding="utf-8")
+        for name, path in CONFIG_RECIPES.items():
+            with self.subTest(recipe=name):
+                readme = (path.parent / "README.md").read_text(encoding="utf-8")
+                self.assertIn(f"recipes: [{name}]", readme)
+                self.assertIn(f"recipes: [{name}]", path.read_text(encoding="utf-8"))
+                self.assertIn(f"recipes: [{name}]", guide)
 
 if __name__ == "__main__":
     unittest.main()

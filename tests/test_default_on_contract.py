@@ -34,7 +34,7 @@ REVIEWED_DEFAULTS = [
     "disk-cleanup",
     "shared-skill-pack",
 ]
-REVIEWED_OPT_IN = ["agent-to-agent", "artifact-publishing"]
+REVIEWED_OPT_IN = ["agent-to-agent", "artifact-publishing", "coding-plans", "openrouter", "perplexity-search"]
 # Components a reviewed default covers. Everything else must stay off.
 DEFAULT_COMPONENTS = {
     "claude-subscription-directsdk-provider",

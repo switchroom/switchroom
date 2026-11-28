@@ -12,6 +12,7 @@ managed_leaves:
   _switchroom.coding_clis: list[str]
   _switchroom.connect_provides: list[str]
   _switchroom.primary_plan: str
+  _switchroom.recipes: list[str]
   _switchroom.role_plans: dict
   _switchroom.secrets_source: str
   _switchroom.skill_pack: str
@@ -37,6 +38,7 @@ managed_leaves:
   auxiliary.title_generation.fallback_chain: list[provider]
   auxiliary.title_generation.model: str
   auxiliary.title_generation.provider: str
+  auxiliary.vision.provider: str
   delegation.fallback_providers: list[provider]
   delegation.model: str
   delegation.provider: str

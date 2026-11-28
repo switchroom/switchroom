@@ -10,7 +10,11 @@ for a voice sidecar that answers.
 """
 from __future__ import annotations
 
+import atexit
 import json
+import re
+import shutil
+import tempfile
 from pathlib import Path
 
 HERMES_HOME = "/opt/data"
@@ -20,8 +24,25 @@ PLUGINS = (("opt/hermes/plugins", "security-guidance"), ("opt/hermes/plugins", "
 # The shape Claude Code writes on login; the values are placeholders.
 CLAUDE_LOGIN = {"claudeAiOauth": {"accessToken": "synthetic-access", "refreshToken": "synthetic-refresh",
                                   "expiresAt": 0, "scopes": ["user:inference"]}}
-# Hermes core's subscription providers (hermes_cli/auth_codex.py, auth_xai.py).
-PLAN_PROVIDERS = {"chatgpt": "openai-codex", "grok": "xai-oauth"}
+# Hermes core's subscription providers (hermes_cli/auth_codex.py, auth_xai.py, auth.py).
+PLAN_PROVIDERS = {"chatgpt": "openai-codex", "grok": "xai-oauth", "nous": "nous"}
+# What the starter compose.yaml sets for every agent so a Nous login never
+# reaches the Nous Tool Gateway; the nous plan stays off without it.
+NOUS_GUARD_ENV = {"TOOL_GATEWAY_DOMAIN": "invalid"}
+
+
+def layered(fleet_config: Path, recipes) -> Path:
+    """A throwaway copy of an overlay fleet-config/ with ``recipes:`` set, as an
+    operator turns opt-in recipes on with one line. Removed at interpreter exit."""
+    base = Path(tempfile.mkdtemp(prefix="starter-recipes-"))
+    atexit.register(shutil.rmtree, base, True)
+    target = base / "fleet-config"
+    shutil.copytree(fleet_config, target)
+    path = target / "defaults.yaml"
+    text, count = re.subn(r"(?m)^recipes: \[\]$", f"recipes: [{', '.join(recipes)}]", path.read_text(encoding="utf-8"))
+    assert count == 1, "the starter defaults.yaml must carry one `recipes: []` line"
+    path.write_text(text, encoding="utf-8")
+    return target
 
 
 def auth_store(plans=(), *, pooled=(), api_keys=()) -> dict:
@@ -30,6 +51,12 @@ def auth_store(plans=(), *, pooled=(), api_keys=()) -> dict:
     ``api_keys`` an API-key pool entry, which is never a plan login."""
     store: dict = {"version": 1, "providers": {}, "credential_pool": {}}
     for plan in plans:
+        if plan == "nous":
+            # Nous keeps its tokens flat in the provider state (hermes_cli/auth.py).
+            store["providers"]["nous"] = {
+                "access_token": "synthetic-nous-access", "refresh_token": "synthetic-nous-refresh",
+                "obtained_at": "2026-01-01T00:00:00Z", "expires_in": 3600, "auth_type": "oauth_device_code"}
+            continue
         store["providers"][PLAN_PROVIDERS[plan]] = {
             "tokens": {"access_token": f"synthetic-{plan}-access", "refresh_token": f"synthetic-{plan}-refresh"},
             "last_refresh": "2026-01-01T00:00:00Z", "auth_mode": "chatgpt" if plan == "chatgpt" else "oauth_device_code"}
