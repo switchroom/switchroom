@@ -1,14 +1,15 @@
 # Host monitors
 
-Three small host tools watch the agents from outside their containers:
+Four small host tools watch the agents from outside their containers:
 
 | Tool | Watches | Default action |
 | --- | --- | --- |
 | `scripts/switchroom-ownership-audit.py` | owner and permissions of each agent's directories | report |
 | `scripts/switchroom-memory-alert.py` | sustained host memory pressure, container task limits | report |
 | `scripts/switchroom-storage-monitor.py` | disk use per agent and of the filesystems under them | report |
+| `scripts/switchroom-drift-monitor.py` | running image vs its Compose pin; read-only config stamp vs image schema | report |
 
-All three are **off by default** and **report-only**. Nothing in the image or
+All four are **off by default** and **report-only**. Nothing in the image or
 the starter overlay runs them: you install them on the Docker host, copy the
 example config, set `"enabled": true` for the ones you want, and enable a timer
 or a cron line. None of them restarts, kills, deletes or reconfigures anything.
@@ -23,7 +24,7 @@ read agent volumes owned by the container user, so they usually run as root.
 
 ## Config
 
-One JSON file for all three, for example `/etc/switchroom/monitors.json`.
+One JSON file for all four, for example `/etc/switchroom/monitors.json`.
 Start from [`examples/overlay-repo/ops-kit/monitors.json`](../examples/overlay-repo/ops-kit/monitors.json),
 which ships with every monitor disabled and paths for the starter overlay's
 named volumes.
@@ -37,7 +38,8 @@ named volumes.
   "alert": {"sink": "stdout"},
   "ownership": {"enabled": false},
   "memory": {"enabled": false},
-  "storage": {"enabled": false}
+  "storage": {"enabled": false},
+  "drift": {"enabled": false}
 }
 ```
 
@@ -169,13 +171,47 @@ All warnings go out as one message. The full JSON report goes to stdout and to
 `--report`. Exit `0` means the scan completed, with or without warnings; `1`
 means a root was missing, unreadable or timed out, or delivery failed.
 
+## Drift monitor
+
+Run `check` every few minutes. For each agent it inspects the running
+container (named after the agent, or `agents.<name>.container`) and raises two
+conditions:
+
+- **image drift**: the container runs a different image than its Compose
+  service declares now. The Compose file and service come from the container's
+  own Compose labels, and the declared image is resolved with
+  `docker image inspect`, so nothing is pulled. It means a pin moved and the
+  container was never recreated, or a rollout stopped half way.
+- **config stamp**: the config at `config_path` is bind-mounted read-only and
+  its top-level `_config_version` is lower than the config schema of the image
+  the agent runs. Boot cannot migrate a read-only file. The schema is read in
+  a throwaway container of the same image with no network, a read-only root,
+  `--pull never` and no capabilities; the agent's own container is never
+  entered.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `sustain_seconds` | 1800 | how long a condition must hold before its alert |
+| `config_path` | `/opt/data/config.yaml` | the config path inside the container |
+| `image_python` | `/opt/hermes/.venv/bin/python` | interpreter used for the schema probe |
+| `image_pythonpath` | `/opt/hermes` | `PYTHONPATH` for the schema probe |
+| `docker_timeout_seconds` | 60 | bound on each `docker` call |
+| `state_dir` | `/var/lib/switchroom-monitors/drift` | small state file (`0600`) |
+
+Each condition alerts once per episode; a different value (a new pin, a new
+schema) starts a new episode. When an alerted condition clears it sends one
+"recovered" note. A stopped agent or a container without Compose labels is
+listed under `skipped`. A condition it cannot read (Docker down, a config with
+no single top-level stamp) keeps its last state and the run exits `1`.
+`status` prints what it sees without alerting or writing state.
+
 ## Install (host, root)
 
 ```bash
 sudo install -d -m 0755 /opt/switchroom/scripts
 sudo install -m 0644 scripts/switchroom_alerts.py /opt/switchroom/scripts/
 sudo install -m 0755 scripts/switchroom-ownership-audit.py scripts/switchroom-memory-alert.py \
-  scripts/switchroom-storage-monitor.py /opt/switchroom/scripts/
+  scripts/switchroom-storage-monitor.py scripts/switchroom-drift-monitor.py /opt/switchroom/scripts/
 sudo install -d -m 0700 /etc/switchroom /var/lib/switchroom-monitors
 sudo install -m 0600 examples/overlay-repo/ops-kit/monitors.json /etc/switchroom/monitors.json
 # Edit agents and paths, choose the sink, then set "enabled": true per monitor.
@@ -183,7 +219,7 @@ sudo python3 -I /opt/switchroom/scripts/switchroom-memory-alert.py status --conf
 sudo python3 -I /opt/switchroom/scripts/switchroom-storage-monitor.py check --config /etc/switchroom/monitors.json --sink stdout
 ```
 
-`switchroom_alerts.py` must sit next to the three scripts; they load it from
+`switchroom_alerts.py` must sit next to the four scripts; they load it from
 their own directory, which works with `python3 -I`.
 
 Example units are in [`examples/overlay-repo/ops-kit/systemd/`](../examples/overlay-repo/ops-kit/systemd/):
@@ -195,6 +231,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now switchroom-memory-alert.timer       # every minute
 sudo systemctl enable --now switchroom-ownership-audit.timer    # daily, audit only
 sudo systemctl enable --now switchroom-storage-monitor.timer    # daily
+sudo systemctl enable --now switchroom-drift-monitor.timer      # every 5 minutes
 ```
 
 For a webhook sink, put `SWITCHROOM_ALERT_WEBHOOK_URL=...` in a root-only
@@ -204,6 +241,7 @@ Without systemd, use [`examples/overlay-repo/ops-kit/crontab.example`](../exampl
 ## What they do not do
 
 - They do not fix anything, except ownership repair when you run it with `--apply`.
+  The drift monitor never recreates, pulls or re-stamps; it only says so.
 - They do not judge whether an agent works; that is the gateway's health check.
 - They do not watch other hosts, or the agents' own view from inside the container.
 - The memory alert does not account for cgroup v1 hosts beyond `MemAvailable` and PSI.

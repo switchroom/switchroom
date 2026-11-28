@@ -56,5 +56,11 @@
     },
     "scan_timeout_seconds": 600,
     "dormant_agents": []
+  },
+  "drift": {
+    "enabled": false,
+    "sustain_seconds": 1800,
+    "config_path": "/opt/data/config.yaml",
+    "state_dir": "/var/lib/switchroom-monitors/drift"
   }
 }

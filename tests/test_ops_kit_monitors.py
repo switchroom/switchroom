@@ -1,4 +1,4 @@
-"""Host monitors: ownership audit/repair, memory pressure alert, storage monitor, alert sink.
+"""Host monitors: ownership audit/repair, memory pressure alert, storage monitor, drift monitor, alert sink.
 
 Everything runs on synthetic directories under a temp dir. Nothing touches the
 host's own agents, and no test needs root: owner repairs are recorded through a
@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -36,6 +37,7 @@ alerts = _load("switchroom_alerts", "switchroom_alerts.py")
 own = _load("switchroom_ownership_audit", "switchroom-ownership-audit.py")
 mem = _load("switchroom_memory_alert", "switchroom-memory-alert.py")
 sto = _load("switchroom_storage_monitor", "switchroom-storage-monitor.py")
+drift = _load("switchroom_drift_monitor", "switchroom-drift-monitor.py")
 
 UID, GID = os.getuid(), os.getgid()
 OTHER = UID + 4242  # an owner the synthetic files do not have
@@ -108,7 +110,7 @@ class SinkTests(unittest.TestCase):
 
     def test_no_monitor_hard_codes_a_chat_service(self) -> None:
         for name in ("switchroom_alerts.py", "switchroom-ownership-audit.py", "switchroom-memory-alert.py",
-                     "switchroom-storage-monitor.py"):
+                     "switchroom-storage-monitor.py", "switchroom-drift-monitor.py"):
             text = (SCRIPTS / name).read_text(encoding="utf-8").lower()
             for service in ("api.telegram", "hooks.slack", "discord.com/api", "chat_id", "bot_token"):
                 with self.subTest(script=name, service=service):
@@ -468,17 +470,208 @@ class StorageMonitorTests(unittest.TestCase):
                 self.assertNotIn(forbidden, names)
 
 
+OLD = "sha256:" + "a" * 64
+NEW = "sha256:" + "b" * 64
+
+
+class FakeDocker:
+    """Answers the few docker calls the drift monitor makes; records every argv."""
+
+    def __init__(self, base: Path) -> None:
+        self.base = base
+        self.calls: list[list[str]] = []
+        self.containers: dict[str, dict] = {}
+        self.declared: dict[str, str] = {}
+        self.images = {"img:old": OLD, "img:new": NEW}
+        self.schema = {OLD: 7, NEW: 9}
+        self.fail: set[str] = set()
+
+    def add(self, name: str, image: str, service: str, *, running: bool = True, config: Path | None = None,
+            rw: bool = False) -> None:
+        mounts = [{"Type": "bind", "Source": str(config), "Destination": "/opt/data/config.yaml", "RW": rw}] if config else []
+        self.containers[name] = {"Image": image, "State": {"Running": running}, "Mounts": mounts,
+                                 "Config": {"Labels": {drift.COMPOSE_FILES: str(self.base / "compose.yaml"),
+                                                       drift.COMPOSE_DIR: str(self.base),
+                                                       drift.COMPOSE_SERVICE: service}}}
+
+    def __call__(self, argv: list[str], timeout: float) -> str:
+        self.calls.append(list(argv))
+        if argv[0] in self.fail:
+            raise drift.Unknown(f"docker {argv[0]} exited 1: boom")
+        if argv[:2] == ["container", "inspect"]:
+            if argv[2] not in self.containers:
+                raise drift.Unknown("docker container exited 1: Error: No such container: " + argv[2])
+            return json.dumps([self.containers[argv[2]]])
+        if argv[0] == "compose":
+            return json.dumps({"services": {k: {"image": v} for k, v in self.declared.items()}})
+        if argv[:2] == ["image", "inspect"]:
+            if argv[-1] not in self.images:
+                raise drift.Unknown("docker image exited 1: Error: No such image: " + argv[-1])
+            return self.images[argv[-1]] + "\n"
+        if argv[0] == "run":
+            image = argv[argv.index("--entrypoint") + 2]
+            return f"{self.schema[image]}\n"
+        raise AssertionError(argv)
+
+
+class DriftMonitorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.cfgfile = self.base / "ops-config.yaml"
+        self.cfgfile.write_text("model: x\n_config_version: 7\nnested:\n  _config_version: 99\n")
+        self.docker = FakeDocker(self.base)
+        self.docker.add("ops", OLD, "ops", config=self.cfgfile)
+        self.docker.add("worker", OLD, "worker", config=self.base / "worker-config.yaml", rw=True)
+        self.docker.declared = {"ops": "img:old", "worker": "img:old"}
+        self.config = {"agents": {"ops": {"roots": {"state": str(self.base)}},
+                                  "worker": {"roots": {"state": str(self.base)}},
+                                  "idle": {"roots": {"state": str(self.base)}}},
+                       "drift": {"enabled": True, "state_dir": str(self.base / "state"), "sustain_seconds": 600}}
+        self.path = self.base / "monitors.json"
+        self.path.write_text(json.dumps(self.config))
+        self.clock = [1000.0]
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_check(self, sink=None) -> tuple[int, dict, list]:
+        sink = sink or alerts.Sink("stdout", stream=io.StringIO())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = drift.main(["check", "--config", str(self.path)], run=self.docker, now=lambda: self.clock[0], sink=sink)
+        return rc, json.loads(out.getvalue()), sink.sent
+
+    def test_clean_fleet_is_evaluated_and_silent(self) -> None:
+        rc, result, sent = self.run_check()
+        self.assertEqual(rc, 0)
+        self.assertEqual(result["evaluated"], ["image:ops", "image:worker", "stamp:ops"])
+        self.assertEqual(result["active"], [])
+        self.assertEqual(result["skipped"], {"idle": "not running"})
+        self.assertEqual(sent, [])
+
+    def test_image_drift_alerts_once_after_sustain_then_recovers(self) -> None:
+        self.docker.declared["ops"] = "img:new"
+        self.assertEqual(self.run_check()[2], [])  # new episode: the clock starts
+        self.clock[0] += 599
+        self.assertEqual(self.run_check()[2], [])
+        self.clock[0] += 2
+        rc, result, sent = self.run_check()
+        self.assertEqual((rc, result["alerted"]), (0, ["image:ops"]))
+        self.assertIn("ops runs image aaaaaaaaaaaa", sent[0]["text"])
+        self.assertIn("img:new", sent[0]["text"])
+        self.clock[0] += 3600
+        self.assertEqual(self.run_check()[2], [])  # one alert per episode
+        self.docker.containers["ops"]["Image"] = NEW
+        rc, result, sent = self.run_check()
+        self.assertEqual(result["recovered"], ["image:ops"])
+        self.assertEqual(sent[0]["kind"], "drift-recovered")
+        self.assertEqual(self.run_check()[2], [])
+
+    def test_a_new_value_starts_a_new_episode(self) -> None:
+        self.docker.declared["ops"] = "img:new"
+        self.run_check()
+        self.clock[0] += 300
+        self.docker.declared["ops"] = "img:missing"  # declared image not pulled here: drift, never a pull
+        self.run_check()
+        self.clock[0] += 400
+        self.assertEqual(self.run_check()[2], [])  # 400s into the new episode
+        self.clock[0] += 300
+        sent = self.run_check()[2]
+        self.assertIn("is not on this host", sent[0]["text"])
+        self.assertFalse(any(c[0] == "pull" for c in self.docker.calls))
+
+    def test_read_only_config_behind_its_image_schema(self) -> None:
+        self.docker.containers["ops"]["Image"] = NEW
+        self.docker.declared["ops"] = "img:new"
+        self.config["drift"]["sustain_seconds"] = 1
+        self.path.write_text(json.dumps(self.config))
+        self.run_check()
+        self.clock[0] += 5
+        rc, result, sent = self.run_check()
+        self.assertEqual(result["active"], ["stamp:ops"])
+        self.assertIn("_config_version 7, behind its image's schema 9", sent[0]["text"])
+        probe = next(c for c in self.docker.calls if c[0] == "run")
+        for flag in ("--rm", "--read-only", "--pull", "never", "--network", "none", "--cap-drop", "ALL"):
+            self.assertIn(flag, probe)
+        self.assertEqual(probe[probe.index("--entrypoint") + 2], NEW)  # the exact image the agent runs
+        self.assertFalse(any(c[0] == "exec" for c in self.docker.calls))  # the live agent is never entered
+        # The writable config migrates itself at boot and is never stamped.
+        self.assertNotIn("stamp:worker", result["evaluated"])
+
+    def test_unreadable_condition_keeps_its_state_and_exits_one(self) -> None:
+        self.docker.declared["ops"] = "img:new"
+        self.run_check()
+        since = json.loads((self.base / "state" / "state.json").read_text())["image:ops"]["since"]
+        self.docker.fail.add("compose")
+        self.clock[0] += 900
+        rc, result, sent = self.run_check()
+        self.assertEqual(rc, 1)
+        self.assertIn("image:ops", result["unknown"])
+        self.assertEqual(sent, [])
+        state = json.loads((self.base / "state" / "state.json").read_text())
+        self.assertEqual(state["image:ops"]["since"], since)  # neither cleared nor restarted
+        self.docker.fail.clear()
+        self.assertEqual(self.run_check()[1]["alerted"], ["image:ops"])
+
+    def test_a_config_without_one_top_level_stamp_is_unknown(self) -> None:
+        self.cfgfile.write_text("model: x\n")
+        rc, result, _ = self.run_check()
+        self.assertEqual(rc, 1)
+        self.assertIn("stamp:ops", result["unknown"])
+
+    def test_failed_delivery_retries_next_run(self) -> None:
+        self.docker.declared["ops"] = "img:new"
+        self.config["drift"]["sustain_seconds"] = 1
+        self.path.write_text(json.dumps(self.config))
+        self.run_check()
+        self.clock[0] += 5
+        broken = alerts.Sink("webhook", environ={})
+        rc, result, _ = self.run_check(sink=broken)
+        self.assertEqual((rc, result["delivery_failed"]), (1, True))
+        self.clock[0] += 5
+        self.assertEqual(self.run_check()[1]["alerted"], ["image:ops"])
+
+    def test_disabled_by_default_and_rejects_unknown_settings(self) -> None:
+        self.config["drift"].pop("enabled")
+        self.path.write_text(json.dumps(self.config))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(drift.main(["check", "--config", str(self.path)], run=self.docker), 3)
+        self.assertEqual(self.docker.calls, [])
+        self.config["drift"]["recreate"] = True
+        self.path.write_text(json.dumps(self.config))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(drift.main(["check", "--config", str(self.path)], run=self.docker), 2)
+        self.config["drift"].pop("recreate")
+        self.config["agents"]["ops"]["container"] = "bad name; rm"
+        self.path.write_text(json.dumps(self.config))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(drift.main(["check", "--config", str(self.path)], run=self.docker), 2)
+
+    def test_report_only_by_construction(self) -> None:
+        text = (SCRIPTS / "switchroom-drift-monitor.py").read_text(encoding="utf-8")
+        verbs = set(re.findall(r'\["(container|compose|image|run|exec|pull|stop|restart|rm|kill|up|start|create)"', text))
+        self.assertEqual(verbs, {"container", "compose", "image", "run"})
+        names = _calls(SCRIPTS / "switchroom-drift-monitor.py")
+        for forbidden in ("os.kill", "os.system", "os.unlink", "os.remove", "shutil.rmtree", "chown", "chmod",
+                          "shell"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, names)
+
+
 class OpsKitExampleTests(unittest.TestCase):
     def test_every_monitor_ships_disabled_with_a_stdout_sink(self) -> None:
         config = json.loads((KIT / "monitors.json").read_text(encoding="utf-8"))
         self.assertEqual(config["alert"]["sink"], "stdout")
-        for name in ("ownership", "memory", "storage"):
+        for name in ("ownership", "memory", "storage", "drift"):
             with self.subTest(monitor=name):
                 self.assertIs(config[name]["enabled"], False)
         # The example config is valid for every monitor.
         own.settings(config)
         mem.settings(config)
         sto.settings(config, alerts.agents(config))
+        drift.settings(config)
+        drift.containers(config)
 
     def test_example_timers_only_audit_and_never_repair(self) -> None:
         units = "\n".join(p.read_text(encoding="utf-8") for p in (KIT / "systemd").iterdir())
@@ -486,12 +679,12 @@ class OpsKitExampleTests(unittest.TestCase):
         self.assertNotIn(" repair", units)
         self.assertNotIn("--apply", units)
         for script in ("switchroom-ownership-audit.py audit", "switchroom-memory-alert.py check",
-                       "switchroom-storage-monitor.py check"):
+                       "switchroom-storage-monitor.py check", "switchroom-drift-monitor.py check"):
             self.assertIn(script, units)
 
     def test_starter_overlay_compose_does_not_run_the_monitors(self) -> None:
         compose = (ROOT / "examples" / "overlay-repo" / "compose.yaml").read_text(encoding="utf-8")
-        for name in ("ownership-audit", "memory-alert", "storage-monitor", "ops-kit"):
+        for name in ("ownership-audit", "memory-alert", "storage-monitor", "drift-monitor", "ops-kit"):
             self.assertNotIn(name, compose)
 
 

@@ -1,0 +1,13 @@
+# Example only. One drift check: running image vs Compose pin, read-only config stamp vs image schema.
+# Report-only: it never recreates, pulls, restarts or edits anything.
+[Unit]
+Description=Switchroom agent drift monitor (report-only)
+Documentation=https://github.com/switchroom/switchroom/blob/main/docs/monitors.md
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/switchroom/scripts/switchroom-drift-monitor.py check --config /etc/switchroom/monitors.json
+# For a webhook sink, put SWITCHROOM_ALERT_WEBHOOK_URL=... in a root-only file:
+# EnvironmentFile=/etc/switchroom/monitors.env
+UMask=0077
