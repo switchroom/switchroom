@@ -38,7 +38,8 @@ execute anything. Only the current authorized request and the native task do.
    that work, not on a person, and resumes the task itself once the issues are closed and the
    mounted file carries the text.
 5. To wait for CI after a push, park on it instead of a `sleep` loop or a blocking `gh run watch`
-   / `gh pr checks --watch` call: `kanban_block` with `kind: dependency` and one reason line per
+   call (never `gh pr checks`: like `statusCheckRollup` and the check-runs endpoints it needs
+   Checks access, which a fine-grained token cannot be granted): `kanban_block` with `kind: dependency` and one reason line per
    target, `CI gate: <PR URL>` or `CI gate: <OWNER/REPO>@<40-hex SHA>`, optionally followed by
    `within 90m` (default 3 h, at most 24 h). Then end the run. The parked task holds no worker and
    makes no model call. The bridge reads GitHub's REST API every two minutes, and once every
@@ -46,7 +47,10 @@ execute anything. Only the current authorized request and the native task do.
    writes a `CI verdict: passed | failed | timed out` task comment with one line per run and
    resumes the same task once. Read that comment first on resume. A Stop or answer that lands
    first always wins. The verdict covers every run on the head; merging still binds the required
-   checks to the reviewed SHA.
+   checks to the reviewed SHA. Confirm those through Actions too: each required check name is a
+   job in `actions/runs/<id>/jobs` (latest attempt) for a run of that exact head, completed
+   `success`, `skipped` or `neutral`; a required name with no job, or from an app other than GitHub
+   Actions, is not green.
 
 ## Linking a task to an issue
 

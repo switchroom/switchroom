@@ -102,7 +102,6 @@ AGENT_REPOSITORY = 'switchroom/hermes-agent'
 FLEET_WORKFLOW = 'fleet-integration.yml'
 FLEET_WORKFLOW_PATH = '.github/workflows/' + FLEET_WORKFLOW
 FLEET_PASS_JOB = 'Fleet integration pass'
-FLEET_ARTIFACT = 'fleet-integration-result'
 FLEET_SCHEMA = 'fleet-integration/v1'
 
 
@@ -312,7 +311,36 @@ def emit_pr_proof(plan):
 
 def gh_api(path):
     # Leave time within the selection job for the normal plan after a slow lookup.
+    if path.endswith('/logs'):  # An Actions job log is plain text; gh refuses its colour codes unless allowed.
+        return subprocess.check_output(['gh', 'api', '--allow-escape-sequences', path], text=True,
+                                       encoding='utf-8', errors='replace', stderr=subprocess.PIPE, timeout=20)
     return json.loads(subprocess.check_output(['gh', 'api', path], text=True, stderr=subprocess.PIPE, timeout=20))
+
+
+NOTICE_LINE = re.compile(r'^\S+ ##\[notice\](.*)$', re.M)
+MAX_JOB_LOG = 8 * 1024 * 1024
+
+
+def job_records(api, repository, job_id, accept):
+    """JSON objects `accept` recognises among the `::notice` lines one Actions job logged.
+
+    The Actions job log is the record transport: a fine-grained token cannot be granted Checks
+    access, so nothing here reads check runs or their annotations. A notice keeps only its message
+    in the log, so the caller's `accept` identifies a record by its content. Raises on an
+    unreadable log.
+    """
+    text = api(f'repos/{repository}/actions/jobs/{job_id}/logs')
+    if not isinstance(text, str) or len(text) > MAX_JOB_LOG:
+        raise ValueError('unreadable GitHub Actions job log')
+    records = []
+    for match in NOTICE_LINE.finditer(text.lstrip('\ufeff').replace('\r\n', '\n')):
+        try:
+            record = json.loads(match[1])
+        except ValueError:
+            continue
+        if isinstance(record, dict) and accept(record):
+            records.append((match[1], record))
+    return records
 
 
 def git_out(repo, *args):
@@ -328,14 +356,14 @@ def complete_action_page(response, field):
 
 
 def action_job_matches(job, repository, head, run_id, attempt):
-    check_id = job['id']
+    job_id = job['id']
     api_repo = f'{os.environ.get("GITHUB_API_URL", "https://api.github.com")}/repos/{repository}'
-    return (type(check_id) is int and check_id > 0
+    return (type(job_id) is int and job_id > 0
             and type(job['run_id']) is int and job['run_id'] == run_id
             and type(job['run_attempt']) is int and job['run_attempt'] == attempt
             and job['head_sha'] == head
             and job['run_url'] == f'{api_repo}/actions/runs/{run_id}'
-            and job['check_run_url'] == f'{api_repo}/check-runs/{check_id}')
+            and job['url'] == f'{api_repo}/actions/jobs/{job_id}')
 
 
 def find_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m, file=sys.stderr), *,
@@ -445,20 +473,15 @@ def find_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m,
         if not action_job_matches(job, repository, head, run_id, attempt):
             log('reuse: source-checks job does not match the PR run and attempt')
             return None
-        check_id = job['id']
-        annotations = api(f'repos/{repository}/check-runs/{check_id}/annotations?per_page=100')
-        if not isinstance(annotations, list) or len(annotations) >= 100:
-            log(f'reuse: cannot read every source-checks annotation of {run.get("html_url")}')
-            return None
-        proofs = [note for note in annotations if note.get('title') == PROOF_TITLE]
-        if len(proofs) != 1 or proofs[0].get('annotation_level') != 'notice' or proofs[0].get('path') != PROOF_PATH:
+        # The proof is the one notice emit_pr_proof printed in that job's own Actions log.
+        proofs = job_records(api, repository, job['id'], lambda record: 'coverage' in record)
+        if len(proofs) != 1:
             log(f'reuse: no single source proof for {run.get("html_url")}')
             return None
-        message = proofs[0]['message']
-        if not isinstance(message, str) or len(message) > 1024:
+        message, proof = proofs[0]
+        if len(message) > 1024:
             log(f'reuse: invalid source proof in {run.get("html_url")}')
             return None
-        proof = json.loads(message)
         tested = proof['tested']
         identity = dict(repository=repository, pr=str(pr['number']), base=before, head=head,
                         tested=tested, tree=trees[0], run_id=str(run_id), attempt=str(attempt))
@@ -498,7 +521,7 @@ def find_pin_reuse(repo, repository, base, tested, agent_repository=AGENT_REPOSI
     tested differs from base only in pin files; the newest fleet-integration run (that workflow
     file, push event, main branch of the Agent repository itself, newest attempt) for exactly the
     pinned revision completed green with its aggregate and every RUNTIME_LEGS leg job green; its
-    one result record (a notice annotation on the aggregate's check run, mirroring the
+    one result record (a notice in the aggregate job's Actions log, mirroring the
     `fleet-integration-result` artifact) names that run, that revision, this repository, and every leg a success;
     and the switchroom commit it ran is in this history with the recorded tree, and that tree is
     the base tree, or an ancestor of base whose diff to base, apart from an edit to the existing
@@ -555,24 +578,20 @@ def find_pin_reuse(repo, repository, base, tested, agent_repository=AGENT_REPOSI
                 return None
             proofs[name] = found[0]['id']
         if len(set(proofs.values())) != len(proofs):
-            log(f'pin reuse: jobs in {url} share a check-run ID')
+            log(f'pin reuse: jobs in {url} share a job ID')
             return None
-        # The pass job also publishes its result record as one notice annotation on its own check
-        # run. Annotations of a public repository read with any token; another repository's
-        # artifact downloads do not accept this repository's workflow token.
-        check_id = proofs[FLEET_PASS_JOB]
-        annotations = api(f'repos/{agent_repository}/check-runs/{check_id}/annotations?per_page=100')
-        if not isinstance(annotations, list) or len(annotations) >= 100:
-            raise ValueError('incomplete fleet integration annotation page')
-        notes = [note for note in annotations if note.get('title') == FLEET_ARTIFACT]
-        if len(notes) != 1 or notes[0].get('annotation_level') != 'notice':
+        # The pass job also prints its result record (mirroring the fleet-integration-result
+        # artifact) as one notice in its own Actions job log. Another repository's artifact
+        # downloads do not accept this repository's workflow token; an unreadable log runs everything.
+        notes = job_records(api, agent_repository, proofs[FLEET_PASS_JOB],
+                            lambda record: record.get('schema') == FLEET_SCHEMA)
+        if len(notes) != 1:
             log(f'pin reuse: {url} has no single result record')
             return None
-        message = notes[0]['message']
-        if not isinstance(message, str) or len(message) > 65536:
+        message, result = notes[0]
+        if len(message) > 65536:
             raise ValueError('invalid fleet integration result record')
-        result = json.loads(message)
-        if not isinstance(result, dict) or not all(type(result.get(key)) is int for key in ('run_id', 'run_attempt')):
+        if not all(type(result.get(key)) is int for key in ('run_id', 'run_attempt')):
             raise ValueError('fleet result lacks exact run identity')
         agent = api(f'repos/{agent_repository}/git/commits/{revision}')
         agent_tree = agent['tree']['sha']
