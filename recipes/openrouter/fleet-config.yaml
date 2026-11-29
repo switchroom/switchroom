@@ -1,0 +1,20 @@
+# Opt-in recipe: OpenRouter. Turn it on with one line in your overlay's
+# fleet-config/defaults.yaml:
+#
+#   recipes: [openrouter]
+#
+# OpenRouter is pay per token, not a subscription plan. So it is never a
+# fallback: a role uses it only when you name it as that role's lead plan
+# (primary_plan: openrouter, or roles: {coding: openrouter}), and no other
+# plan's role ever falls back to it. Set OPENROUTER_API_KEY in the agent's own
+# env file (or 1Password); without it the plan stays off.
+granted_providers:
+  - openrouter
+
+plans:
+  openrouter:
+    main: [{provider: openrouter, model: z-ai/glm-5.3}]
+    coding: [{provider: openrouter, model: z-ai/glm-5.3}]
+    fast: [{provider: openrouter, model: z-ai/glm-5.3-flash}]
+    approvals: [{provider: openrouter, model: z-ai/glm-5.3-flash}]
+    compression: [{provider: openrouter, model: z-ai/glm-5.3-flash}]

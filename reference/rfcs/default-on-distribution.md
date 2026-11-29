@@ -57,6 +57,8 @@ Amendment 2026-11-21 (HF-773, decided by the principal): Camoufox inside the age
 
 Follow-on (HF-773, same decision): with Take over on the agent's own Bot Desktop, the sidecar-era browser handoff (Camofox sidecar image, its handoff plugin and recipe) is retired rather than kept opt-in. A2A and artifact publishing remain the opt-in recipes.
 
+Amendment 2026-11-29 ([HF-866](https://linear.app/switchroom-ai/issue/HF-866/model-plans-nous-portal-as-a-4th-default-plan-opt-in-coding-plans), decided by the principal): Perplexity web search moves from the starter to an opt-in config recipe (`recipes/perplexity-search/`), because its key bills a separate account the principal chooses; the `web-search` row above is now `opt_in` in `contracts/plugins.json`. Coding plans (Kimi Code, GLM Coding Plan, Alibaba Coding Plan) and OpenRouter are opt-in config recipes too, never starter plans; OpenRouter bills per token, so it is never a fallback. Nous Portal joins Claude, ChatGPT and SuperGrok as a starter subscription plan, on the agent's own Nous login, for models only: the starter keeps the Nous Tool Gateway unreachable. Gemini and GitHub Copilot are not offered.
+
 ### Honest status
 
 - **Nothing is on by default yet.** Every default is `planned` until the starter overlay actually enables it. Only then may it be marked `shipped`. In this decision, nothing is `shipped`.

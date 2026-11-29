@@ -1,8 +1,35 @@
 # Opt-in recipes
 
-Two pieces stay out of the reviewed default set because each reaches outside
-an agent's own box: another agent's trust, and a publication target
+These stay out of the starter because each reaches outside an agent's own
+box or bills something the principal must choose: another agent's trust, a
+publication target, a separate plan or a pay-per-token key
 ([decision record](../reference/rfcs/default-on-distribution.md#opt-in-not-default)).
+Without the recipe nothing changes.
+
+## Config recipes
+
+One name in the overlay's `fleet-config/defaults.yaml` layers the recipe's
+`fleet-config.yaml` when you render; nothing else is needed:
+
+```yaml
+recipes: [coding-plans, openrouter, perplexity-search]   # any of them, or []
+```
+
+| Recipe | One line | Adds |
+| --- | --- | --- |
+| [Coding plans](coding-plans/) | `recipes: [coding-plans]` | Kimi Code, GLM Coding Plan and Alibaba Coding Plan as model plans, each on with its own key |
+| [OpenRouter](openrouter/) | `recipes: [openrouter]` | OpenRouter as a pay-per-token plan, used only for the roles that name it, never a fallback |
+| [Perplexity search](perplexity-search/) | `recipes: [perplexity-search]` | the `web-search` default: Perplexity search with your key |
+
+The renderer reads them from `vendor/hermes-fleet/recipes/`, the Fleet
+checkout pinned to the image's own revision. A recipe may grant only the
+providers of the plans it adds and may add only the opt-in default it owns
+(`contracts/plugins.json`); it never overrides what `defaults.yaml` already
+says. `tests/test_recipes.py` renders the starter with each one and all
+together. How plans and roles work: [Choose your plans](../docs/choose-your-plans.md).
+
+## Compose recipes
+
 Each is a Compose fragment you layer over the starter overlay
 (`examples/overlay-repo/`). Without the fragment nothing changes.
 

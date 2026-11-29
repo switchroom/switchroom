@@ -566,8 +566,8 @@ class RendererDoctorAgreementTests(unittest.TestCase):
 
     def test_connect_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            config_dir = Path(tmp) / "fleet-config"
-            shutil.copytree(FLEET_CONFIG, config_dir)
+            # Perplexity search is opt-in: layer its recipe, then let Connect supply the key.
+            config_dir = fixture.layered(FLEET_CONFIG, ["perplexity-search"])
             path = config_dir / "defaults.yaml"
             path.write_text(path.read_text(encoding="utf-8").replace(
                 "_switchroom.connect_provides: []", "_switchroom.connect_provides: [PERPLEXITY_API_KEY]"),

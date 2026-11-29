@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
-FLEET_CONFIG = ROOT / "examples" / "overlay-repo" / "fleet-config"
+STARTER = ROOT / "examples" / "overlay-repo" / "fleet-config"
 CONTRACT = ROOT / "contracts" / "plugins.json"
 RENDER = SCRIPTS / "render-overlay-config.py"
 DOCTOR = SCRIPTS / "switchroom-doctor.py"
@@ -50,6 +50,11 @@ def _fixture():
 
 
 fixture = _fixture()
+# Every reviewed default these tests exercise: the starter plus the one opt-in
+# recipe that adds a reviewed default (Perplexity web search). The starter on
+# its own, and each recipe, are covered in test_starter_overlay_plans.py and
+# test_recipes.py.
+FLEET_CONFIG = fixture.layered(STARTER, ["perplexity-search"])
 
 
 def full_paths(sd, tmp, env: dict, **kwargs):
@@ -313,6 +318,7 @@ class StarterOverlayRenderTests(unittest.TestCase):
 
     def test_overlay_requirements_match_the_doctor_table(self) -> None:
         doc = self.sd.load_yaml(FLEET_CONFIG / "defaults.yaml")
+        self.sd.apply_recipes(doc, contract_defaults())
         declared = {d: tuple(e.get("requires_env", [])) for d, e in doc["defaults"].items()}
         self.assertEqual(declared, self.sd.REQUIREMENTS)
         # Each plan's models use only that plan's providers; the Claude plan's
@@ -592,12 +598,24 @@ class StarterOverlayContractTests(unittest.TestCase):
 
     def test_starter_overlay_field_matches_what_the_overlay_renders(self) -> None:
         base = json.loads(CONTRACT.read_text(encoding="utf-8"))["public_base"]
-        self.assertEqual(base["starter_overlay_values"], ["configured", "not_configured"])
-        declared = {d["id"] for d in base["default_set"] if d["starter_overlay"] == "configured"}
+        self.assertEqual(base["starter_overlay_values"], ["configured", "not_configured", "opt_in"])
+        configured = {d["id"] for d in base["default_set"] if d["starter_overlay"] == "configured"}
+        opt_in = {d["id"]: d["recipe"] for d in base["default_set"] if d["starter_overlay"] == "opt_in"}
+        self.assertEqual(opt_in, {"web-search": "recipes/perplexity-search/"})
         for entry in base["default_set"]:
             self.assertIn(entry["starter_overlay"], base["starter_overlay_values"])
-        overlay = set(self.sd.load_yaml(FLEET_CONFIG / "defaults.yaml")["defaults"])
-        self.assertEqual(declared, overlay)
+        # The starter configures exactly the configured defaults; an opt-in one
+        # comes only from its recipe, and the setup check says how to layer it.
+        self.assertEqual(set(self.sd.load_yaml(STARTER / "defaults.yaml")["defaults"]), configured)
+        with tempfile.TemporaryDirectory() as tmp:
+            starter = self.sd.render(STARTER, "ops", self.sd.env_names(FULL_ENV), CONTRACT, environ=FULL_ENV,
+                                     paths=full_paths(self.sd, tmp, FULL_ENV))
+        self.assertEqual({d for d, x in starter.decisions.items() if x.on}, configured)
+        self.assertIs(self.sd.configured_on("web-search", starter.config), False)
+        lines, _ = self.sd.diagnose(starter.config, FULL_ENV, CONTRACT)
+        self.assertIn("web-search: off: opt-in; add perplexity-search to recipes in defaults.yaml "
+                      "(recipes/perplexity-search/)", lines)
+        declared = configured | set(opt_in)
         with tempfile.TemporaryDirectory() as tmp:
             rendered = self.sd.render(FLEET_CONFIG, "ops", self.sd.env_names(FULL_ENV), CONTRACT, environ=FULL_ENV,
                                       paths=full_paths(self.sd, tmp, FULL_ENV))

@@ -1,0 +1,45 @@
+# Opt-in recipe: coding plans. Turn it on with one line in your overlay's
+# fleet-config/defaults.yaml:
+#
+#   recipes: [coding-plans]
+#
+# It grants three coding-plan providers and adds one plan for each under
+# model-roles. Each plan is a key you buy and set in the agent's own env file
+# (or 1Password); a plan without its key stays off and nothing routes to it.
+# A coding-plan key bills its plan only on the plan's own endpoint, so Kimi and
+# GLM also need their base-URL variable set to that endpoint; the setup check
+# refuses any other. Nothing here leads a role: route one with primary_plan or
+# roles (docs/choose-your-plans.md). Once a key is set, its plan joins the other
+# roles' fallback chains like any plan.
+granted_providers:
+  - kimi-coding
+  - zai
+  - alibaba-coding-plan
+
+plans:
+  # Kimi Code: KIMI_API_KEY (an sk-kimi- key) and
+  # KIMI_BASE_URL=https://api.kimi.com/coding
+  kimi:
+    main: [{provider: kimi-coding, model: kimi-for-coding}]
+    coding: [{provider: kimi-coding, model: kimi-for-coding}]
+    fast: [{provider: kimi-coding, model: kimi-for-coding-highspeed}]
+    approvals: [{provider: kimi-coding, model: kimi-for-coding-highspeed}]
+    compression: [{provider: kimi-coding, model: kimi-for-coding-highspeed}]
+  # GLM Coding Plan (Z.ai): GLM_API_KEY and
+  # GLM_BASE_URL=https://api.z.ai/api/coding/paas/v4
+  # (https://open.bigmodel.cn/api/coding/paas/v4 for the China plan)
+  glm:
+    main: [{provider: zai, model: glm-5.3}]
+    coding: [{provider: zai, model: glm-5.3}]
+    fast: [{provider: zai, model: glm-5.3-flash}]
+    approvals: [{provider: zai, model: glm-5.3-flash}]
+    compression: [{provider: zai, model: glm-5.3-flash}]
+  # Alibaba Cloud Coding Plan: ALIBABA_CODING_PLAN_API_KEY. The provider's
+  # default endpoint is the plan's; ALIBABA_CODING_PLAN_BASE_URL, if set, must
+  # be https://coding-intl.dashscope.aliyuncs.com/v1 or the China endpoint.
+  alibaba:
+    main: [{provider: alibaba-coding-plan, model: qwen3.7-plus}]
+    coding: [{provider: alibaba-coding-plan, model: qwen3-coder-plus}]
+    fast: [{provider: alibaba-coding-plan, model: qwen3-coder-next}]
+    approvals: [{provider: alibaba-coding-plan, model: qwen3-coder-next}]
+    compression: [{provider: alibaba-coding-plan, model: qwen3.7-plus}]
