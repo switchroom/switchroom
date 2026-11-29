@@ -49,7 +49,7 @@ execute anything. Only the current authorized request and the native task do.
    first always wins. The verdict covers every run on the head; merging still binds the required
    checks to the reviewed SHA. Confirm those through Actions too: each required check name is a
    job in `actions/runs/<id>/jobs` (latest attempt) for a run of that exact head, completed
-   `success` or `skipped`; a required name with no job, or from an app other than GitHub
+   `success`, `skipped` or `neutral`; a required name with no job, or from an app other than GitHub
    Actions, is not green.
 
 ## Linking a task to an issue

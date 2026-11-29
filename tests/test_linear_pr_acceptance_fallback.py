@@ -77,7 +77,8 @@ class FakeGitHub:
             return {"total_count": len(runs), "workflow_runs": runs}
         for index, run in enumerate(self.runs, start=1):
             if endpoint == f"repos/{REPO}/actions/runs/{index}/jobs?per_page=100":
-                jobs = [dict({"head_sha": SHA}, id=index * 100 + n, **job) for n, job in enumerate(run.get("jobs", []))]
+                jobs = [{key: value for key, value in {"head_sha": SHA, "id": index * 100 + n, **job}.items()
+                         if value is not DROP} for n, job in enumerate(run.get("jobs", []))]
                 return {"total_count": len(jobs), "jobs": jobs}
         if endpoint == f"repos/{REPO}/rules/branches/main?per_page=100":
             if self.rules is None:
@@ -90,6 +91,9 @@ class FakeGitHub:
             return {"contexts": [name for name, _app in self.classic],
                     "checks": [{"context": name, "app_id": app} for name, app in self.classic]}
         raise AssertionError(endpoint)
+
+
+DROP = object()  # a job field GitHub left out
 
 
 def job(name, status="completed", conclusion="success"):
@@ -157,6 +161,11 @@ class PrStateTests(unittest.TestCase):
         refused_jobs = FakeGitHub(runs=[{"status": "completed", "conclusion": "success", "jobs": [job("ci")]}],
                                   classic=[("ci", ACTIONS)], refuse=[f"repos/{REPO}/actions/runs/1/jobs"])
         self.assertEqual(bridge.pr_state(URL, gh=refused_jobs), "open")
+        # A malformed job reply reports only "open"; it never raises into the Done closeout.
+        for bad in ({"id": None}, {"id": DROP}, {"id": "x"}, {"status": DROP}, {"conclusion": DROP}, {"name": DROP}):
+            malformed = FakeGitHub(runs=[{"status": "completed", "conclusion": "success", "jobs": [dict(job("ci"), **bad)]}],
+                                   classic=[("ci", ACTIONS)])
+            self.assertEqual(bridge.pr_state(URL, gh=malformed), "open", bad)
 
     def test_an_unreadable_pr_or_a_non_pr_link_says_nothing(self):
         self.assertIsNone(bridge.pr_state(URL, gh=FakeGitHub(refuse=["repos/"])))

@@ -1036,19 +1036,19 @@ def pr_state(url: str, gh: Callable[..., Any] | None = None) -> str | None:
             return "open, a required check is outside github actions"
         jobs = [job for run in runs for job in _page(gh(f"repos/{repo}/actions/runs/{int(run['id'])}/jobs?per_page=100"),
                                                      "jobs") if job["head_sha"] == head]
+        states = []
+        for context in sorted(required):
+            named = [job for job in jobs if job["name"] == context]
+            if not named:
+                states.append("running" if running else "missing")
+                continue
+            job = max(named, key=lambda item: int(item["id"]))  # GitHub reports the newest job of a name
+            if job["status"] != "completed":
+                states.append("running")
+            else:
+                states.append("passed" if job["conclusion"] in CHECKS_PASSING else "failed")
     except (acceptance.Denied, acceptance.Unavailable, KeyError, TypeError, ValueError):
-        return "open"
-    states = []
-    for context in sorted(required):
-        named = [job for job in jobs if job.get("name") == context]
-        if not named:
-            states.append("running" if running else "missing")
-            continue
-        job = max(named, key=lambda item: int(item["id"]))  # GitHub reports the newest job of a name
-        if job.get("status") != "completed":
-            states.append("running")
-        else:
-            states.append("passed" if job.get("conclusion") in CHECKS_PASSING else "failed")
+        return "open"  # An unreadable or malformed Actions reply never escapes into the closeout.
     if "running" in states:
         return "open, checks still running"
     if "failed" in states:
