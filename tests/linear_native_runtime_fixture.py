@@ -108,6 +108,10 @@ class NativeRuntimeFixture(unittest.IsolatedAsyncioTestCase):
             return False, None
         runner._hm_post_admission_consume = no_consume
         runner._is_session_running = lambda route: True
+        # Core's /mute gate (gateway.slash_commands), absent before it shipped; drops nothing while no chat is muted.
+        from gateway.slash_commands import GatewaySlashCommandsMixin
+        if hasattr(GatewaySlashCommandsMixin, "_mute_drops"):
+            runner._mute_drops = MethodType(GatewaySlashCommandsMixin._mute_drops, runner)
 
         async def busy_callback(event, *args):
             return True
