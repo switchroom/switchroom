@@ -53,6 +53,7 @@ class FleetImageReleaseTests(unittest.TestCase):
         workflow = WORKFLOW.read_text()
         self.assertEqual(workflow.count('assert acp_review.assert_reviewed_claude_code_version() == os.environ["EXPECTED_CLAUDE_CODE_VERSION"]'), 2)
         self.assertEqual(workflow.count('assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False'), 2)
+        self.assertEqual(workflow.count('assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True'), 2)
 
     def test_release_files_exist(self) -> None:
         for path in (

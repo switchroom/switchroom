@@ -75,6 +75,17 @@ compaction only arms in a long-lived adapter process; the provider spawns one
 adapter per turn and closes it, so it never fires here. Both preflight and publication verify the provider's exact
 executable and SDK declaration hashes, not only package version strings.
 
+ACP `0.113.0` starts Remote Control with a session when Claude Code's resolver
+asks for it (explicit `remoteControlAtStartup`, else the org policy default, else
+a server-side rollout). Remote Control would let claude.ai or the Claude app
+steer a Hermes turn outside the gateway, so the provider passes
+`remoteControlAtStartup: false` and `disableRemoteControl: true` as session flag
+settings, which override the profile's user settings. The same release lets the
+adapter serve `/plugin` itself. It only matches a single prompt block that starts
+with `/plugin`, `/plugins` or `/marketplace`; the provider always prefixes the
+transcript with a role label, so neither `/plugin` nor `/remote-control` is
+reachable from Hermes chat.
+
 The optional Claude ACP provider declares the `opus[1m]` context window as
 1,000,000 tokens through Agent's `ProviderProfile.get_model_context_length`
 hook. Other logical handles fall back to Agent metadata. Explicit user context

@@ -167,6 +167,10 @@ class ConnectorHydrationTests(unittest.TestCase):
             options = client.claude_code_session_options({"probe_tool"}, tmp)
         self.assertEqual(options["tools"], {"type": "preset", "preset": "claude_code"})
         self.assertIs(options["allowDangerouslySkipPermissions"], False)
+        # ACP 0.113 auto-starts Remote Control when Claude Code asks; keep it off.
+        self.assertIs(options["settings"]["remoteControlAtStartup"], False)
+        self.assertIs(options["settings"]["disableRemoteControl"], True)
+        self.assertIs(options["settings"]["disableAllHooks"], True)
         denied = options["disallowedTools"]
         expected_native = {
             "Agent", "AppifactRepl", "Artifact", "AskUserQuestion", "Bash", "ClaudeDesign",

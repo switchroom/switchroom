@@ -364,6 +364,7 @@ jobs:
           spec.loader.exec_module(acp_review)
           assert acp_review.assert_reviewed_claude_code_version() == os.environ["EXPECTED_CLAUDE_CODE_VERSION"]
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
+          assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
           docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
           docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
@@ -945,6 +946,7 @@ jobs:
           spec.loader.exec_module(acp_review)
           assert acp_review.assert_reviewed_claude_code_version() == os.environ["EXPECTED_CLAUDE_CODE_VERSION"]
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
+          assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
           docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
           docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
