@@ -32,7 +32,7 @@ env:
   BUILDCACHE_REF: ghcr.io/switchroom/switchroom:buildcache
   ONEPASSWORD_CLI_IMAGE: docker.io/1password/op@sha256:b0d7eebcb09bdc9d5862af91533e1851c968d4f969270c906f5da8c574f87e93
   CLAUDE_CODE_VERSION: "2.1.326"
-  CLAUDE_AGENT_ACP_VERSION: "0.112.0"
+  CLAUDE_AGENT_ACP_VERSION: "0.113.0"
   CODEX_VERSION: "0.172.0"
   GROK_VERSION: "1.0.92"
   CLAUDE_ACP_PLUGIN_SOURCE: https://github.com/mvdbastos/hermes-acp-agents
@@ -364,6 +364,7 @@ jobs:
           spec.loader.exec_module(acp_review)
           assert acp_review.assert_reviewed_claude_code_version() == os.environ["EXPECTED_CLAUDE_CODE_VERSION"]
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
+          assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
           docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
           docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
@@ -945,6 +946,7 @@ jobs:
           spec.loader.exec_module(acp_review)
           assert acp_review.assert_reviewed_claude_code_version() == os.environ["EXPECTED_CLAUDE_CODE_VERSION"]
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
+          assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
           docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
           docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py

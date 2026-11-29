@@ -535,7 +535,14 @@ def claude_code_session_options(
         "allowDangerouslySkipPermissions": False,
         "disallowedTools": [*_NATIVE_TOOL_DENY, *connector_deny],
         "settingSources": ["user"],
-        "settings": {"disableAllHooks": True},
+        # Remote Control would let claude.ai or the Claude app steer a Hermes turn
+        # outside the gateway. ACP >=0.113 starts it with the session when Claude
+        # Code's resolver says so, which can be a server-side rollout. Pin it off.
+        "settings": {
+            "disableAllHooks": True,
+            "remoteControlAtStartup": False,
+            "disableRemoteControl": True,
+        },
     }
 
 
