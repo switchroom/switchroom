@@ -51,11 +51,11 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.326 (stable channel). Opus 5.5 remains the existing opus / opus[1m] slot.
+# Reviewed 2.1.330 (stable channel). Opus 5.5 remains the existing opus / opus[1m] slot.
 # The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
-_REVIEWED_CLAUDE_CODE_VERSION = "2.1.326"
-_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37"
-_REVIEWED_SDK_TOOLS_SHA256 = "35fc52c913355aa14b2b94c59129bb34bfe83e1e30920c4e78d3199e86c75b8d"
+_REVIEWED_CLAUDE_CODE_VERSION = "2.1.330"
+_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "f390eaa0814e6a1bff74cbb47acb74cb9c89d30ced809fe0af5af00c7bfe8ebb"
+_REVIEWED_SDK_TOOLS_SHA256 = "e547a65c012d3450e4d6b9783e8753f0c421557d89357b535e0e6372e4827cac"
 _DISCOVERY_TOOLS = ("ToolSearch",)
 # Claude.ai cloud connectors only hydrate when the full Claude Code preset is
 # selected. Deny every native tool in the reviewed, pinned Claude Code release;
@@ -159,6 +159,26 @@ _NATIVE_TOOL_DENY = (
     "PauseGoal",
     "RunModFsRange",
     "WorkspaceDiffForRemote",
+    # Session-host handler names first present in the 2.1.330 executable (not in the SDK
+    # tool-input union; SDK diff adds only field docs). Denied defensively, not approved.
+    "SearchWeb",
+    "OpenConnectorRequest",
+    "CloseConnectorRequest",
+    "ReadConnectorAnswer",
+    "OfferAccountContent",
+    "PutAccountContent",
+    "RunModOp",
+    "RunModSessionOp",
+    "RunModRowSave",
+    "StartModStream",
+    "FollowModStream",
+    "ReadModAncestors",
+    "ListDiskMods",
+    "ListMachinePluginMcpServers",
+    "RelayMachinePluginMcpMessage",
+    "ResolvePluginMcpServer",
+    "LinkPluginModule",
+    "CheckPlainCall",
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
 _CONNECTOR_WILDCARD = "mcp__claude_ai_*"
