@@ -29,6 +29,11 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 try:
+    from .process_tree import no_window_kwargs
+except ImportError:
+    from process_tree import no_window_kwargs
+
+try:
     from . import extra_usage
     from .admission import Admission
     from .model_catalog import MODEL_METADATA, PICKER_ROUTES, native_model
@@ -91,7 +96,7 @@ def _cli_version(exe, env):
     if key not in _cli_versions:
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=5, env=env).stdout
+                                 errors="replace", timeout=5, env=env, **no_window_kwargs()).stdout
         except (OSError, subprocess.SubprocessError):
             return None  # not cached: a transient failure is asked again next time
         match = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
@@ -124,6 +129,8 @@ def _resolve(command, env):
 # The plugin's settings live at plugins.entries.<manifest name>.settings in the active profile's
 # config.yaml (plugin.yaml `config_schema`; Desktop → Capabilities → Plugins, or `hermes config set`).
 PLUGIN_ID = "claude-subscription-directsdk-experimental"
+POOL_OUT_HINT = (f"Every Claude login in this profile's pool is rate-limited or signed out (`hermes auth list "
+                 f"{PLUGIN_ID}`), and Hermes does not fall back to another account.")
 TELEMETRY_SETTING = "claude_code_telemetry"
 CONFIG_DIR_SETTING = "claude_config_dir"
 # The install owner's switch (#481): on, a served profile with no Claude login of its own is refused instead of
@@ -158,11 +165,71 @@ BACKEND_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE
 # is inherited here too. Claude Code would sign in with it and bill API usage instead of the
 # subscription, so no child of this plugin receives one.
 API_CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY")
+# A secret source's bootstrap token (`secrets.onepassword` reads `OP_SERVICE_ACCOUNT_TOKEN`, `secrets.bitwarden`
+# `BWS_ACCESS_TOKEN`) unlocks every other secret in the vault. Core keeps it out of every child it spawns
+# (Tier 1 in `tools/environments/local_env_policy.py`); this plugin builds its child env from `os.environ`
+# itself, so it drops the same names. Claude Code never reads them. The names stay listed for a core
+# without the secret-source registry.
+SECRET_SOURCE_BOOTSTRAP_ENV = ("OP_SERVICE_ACCOUNT_TOKEN", "BWS_ACCESS_TOKEN")
+
+
+def secret_source_bootstrap_env():
+    """Every registered secret source's bootstrap env name, read from core per call like core's own scrub."""
+    names = set(SECRET_SOURCE_BOOTSTRAP_ENV)
+    try:
+        from agent.secret_sources.registry import list_sources
+        names.update(name for source in list_sources() if (name := source.token_env({})))
+    except ImportError:  # an older core without the registry keeps the static names
+        pass
+    return names
 
 
 def drop_api_credentials(env):
-    for key in API_CREDENTIAL_ENV:
+    """Drop, in place, what Claude Code must not inherit from Hermes: API keys and secret-source bootstrap tokens."""
+    for key in (*API_CREDENTIAL_ENV, *secret_source_bootstrap_env()):
         env.pop(key, None)
+    return env
+
+
+_scrub_unavailable_logged = False
+
+
+def scrub_hermes_internal_env(env, keep=()):
+    """Strip the credential names a Hermes subprocess never carries (#514).
+
+    Hermes loads the launch profile's ``.env`` into ``os.environ``, and a multiplexed gateway serves
+    every profile from that one process, so any other credential in it - a custom endpoint's
+    ``key_env``, ``HERMES_CUSTOM_*``/``HERMES_PROVIDER_*`` keys, ``GATEWAY_RELAY_*`` auth, Tier-1
+    infrastructure and other-provider credentials - would reach every child this plugin spawns.
+    The child needs none of it: its login, PATH/HOME, proxy and CA settings and the plugin's own
+    flags all pass. The rules are core's spawn policy (``tools/environments/local_env_policy.py``);
+    on a core without that module the environment passes unchanged. ``keep`` names (case-folded)
+    survive the scrub: the setup probe's ``_first_party`` gate reads the inherited backend
+    overrides off the child, so a probe keeps those and the relay replaces the base URL.
+    """
+    try:
+        from tools.environments.local_env_policy import (
+            _ALWAYS_STRIP_FOLDED, _HERMES_PROVIDER_ENV_FORCE_PREFIX, _home_declared_key_env,
+            _is_hermes_internal_secret, _is_provider_env_blocklisted, _registry_adapter_secret_env)
+    except ImportError as error:
+        # These names are core internals, not the plugin API: a core rename must not turn the scrub off unseen.
+        global _scrub_unavailable_logged
+        if not _scrub_unavailable_logged:
+            _scrub_unavailable_logged = True
+            _logger.warning("claude-subscription-directsdk: Hermes' child-env policy is unavailable (%s); Claude Code "
+                            "children inherit Hermes' environment unscrubbed", error)
+        return env
+    kept = frozenset(name.upper() for name in keep)
+    registered = _registry_adapter_secret_env() | _home_declared_key_env()
+    for key in list(env):
+        upper = key.upper()
+        if upper in kept:
+            continue
+        if (upper in _ALWAYS_STRIP_FOLDED
+                or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
+                or _is_hermes_internal_secret(key)
+                or _is_provider_env_blocklisted(key, registered)):
+            del env[key]
     return env
 
 
@@ -237,6 +304,67 @@ OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 # Per-profile secrets a child may carry: the login, and gateway auth headers native sends upstream.
 PROFILE_SECRETS = (OAUTH_TOKEN_ENV, "ANTHROPIC_CUSTOM_HEADERS")
 _CONFIG_DIR_ENV = ("CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR", "CLAUDE_CONFIG_DIR")
+# A Hermes credential-pool row (`hermes auth add`, #441) names one Claude login: a `claude setup-token` token, or
+# this prefix + a config directory logged in with `CLAUDE_CONFIG_DIR=<dir> claude auth login`. Core hands the row
+# the pool is on to every client it builds for this provider as `api_key`; any other value is core's placeholder.
+CONFIG_DIR_KEY_PREFIX = "claude-config-dir:"
+TOKEN_KEY_PREFIX = "sk-ant-"
+
+
+def pool_login(api_key):
+    """``("token", value)`` or ``("config_dir", path)`` for a pooled login, else None (no pool row)."""
+    if not isinstance(api_key, str):
+        return None
+    if api_key.startswith(CONFIG_DIR_KEY_PREFIX) and api_key[len(CONFIG_DIR_KEY_PREFIX):].strip():
+        return "config_dir", api_key[len(CONFIG_DIR_KEY_PREFIX):].strip()
+    return ("token", api_key.strip()) if api_key.strip().startswith(TOKEN_KEY_PREFIX) else None
+
+
+def current_pool_login():
+    """The pooled login this profile's pool is on, for spawns core hands no key (setup probes, ``/usage``).
+    None on a core without the external-process pool seam, or with no pool. A pool whose every login is benched or
+    signed out raises ClaudeCodeLoggedOut: the profile's default login is another account (or none), so a probe
+    there would report someone else's plan."""
+    try:
+        from agent.credential_pool_plugin import external_process_pool_key
+    except ImportError:
+        return None
+    login = pool_login(external_process_pool_key(PLUGIN_ID))
+    if login is None:
+        from agent.credential_pool import load_pool
+        pool = load_pool(PLUGIN_ID)
+        if any(pool_login(entry.access_token) for entry in pool.entries()):
+            back = pool.next_available_at()
+            when = time.strftime(" The next one is back at %H:%M.", time.localtime(back)) if back else ""
+            raise ClaudeCodeLoggedOut(POOL_OUT_HINT + when)
+    return login
+
+
+def apply_pool_login(env, login):
+    """Give a child ``env`` (in place) exactly the pooled ``login``, the way the README's precedence reads: a token row
+    drops every config directory and a directory row drops every token. The row is the profile's own login (pools are
+    per profile), so ``isolate_profile_logins`` has nothing to refuse; gateway headers stay the profile's own only."""
+    kind, value = login
+    env.pop(OAUTH_TOKEN_ENV, None)
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if kind == "token":
+        env[OAUTH_TOKEN_ENV] = value
+    else:
+        _select_config_dir(env, value)
+    get_secret, routed = _secret_scope()
+    headers = _scoped(get_secret, "ANTHROPIC_CUSTOM_HEADERS") if get_secret else None
+    if headers:
+        env["ANTHROPIC_CUSTOM_HEADERS"] = headers
+    elif routed:
+        env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
+    return env
+
+
+def apply_login(env, login=None):
+    """The child's login: the pooled ``login`` (else the pool's current row) when there is one, else the profile's
+    single login (``apply_profile_credential``)."""
+    login = login or current_pool_login()
+    return apply_pool_login(env, login) if login else apply_profile_credential(env)
 
 
 def _secret_scope():
@@ -350,6 +478,9 @@ def _scoped(get_secret, name):
 class ClaudeCodeLoggedOut(RuntimeError):
     """Claude Code refused before any upstream request because it has no usable login where Hermes runs it."""
     status_code = 401
+    # Core reads the reason from ``body``: a terminal one takes a pooled login out of rotation (`hermes auth list`
+    # shows it signed out) instead of benching it for an hour and failing it again (#37).
+    body = {"type": "invalid_token"}
 
 
 PROFILE_LOGIN_HINT = (f"This profile has no Claude login of its own, and this Hermes install is set to isolate profile "
@@ -424,12 +555,16 @@ def apply_traffic_policy(env, telemetry=None):
     return env
 
 
-def _child_env(env, *, flag_fetch=False):
+def _child_env(env, *, flag_fetch=False, login=None):
     """The env for a setup probe. ``flag_fetch`` lifts the quiet flags that block the CLI's feature-flag
-    and usage fetches (``FLAG_FETCH_BLOCKERS``), except one the user exported in ``env``."""
+    and usage fetches (``FLAG_FETCH_BLOCKERS``), except one the user exported in ``env``. ``login`` is the pooled
+    login core handed the caller (else the pool's current row, else the profile's single login)."""
     child = drop_api_credentials(dict(env))
+    # A setup probe child drops the rest of Hermes' internal credential names too (#514), except the
+    # backend overrides: _first_party reads them off the child to keep the probe behind the relay.
+    scrub_hermes_internal_env(child, keep=BACKEND_OVERRIDES + BACKEND_SWITCHES)
     apply_config_dir(child)
-    apply_profile_credential(child)
+    apply_login(child, login)
     reap_orphaned_refresh_lock(child)
     apply_traffic_policy(child)
     if flag_fetch:
@@ -552,24 +687,38 @@ def setup_status(command=None, env=None, timeout=20):
         resolve_upstream()  # an unusable gateway setting fails setup, and an opted-in one logs where the login goes
     except (UnscopedSecretError, ClaudeCodeLoggedOut, ClaudeUpstreamConfigError) as error:
         return {"available": True, "logged_in": False, "plan": "", "detail": str(error), "login_command": login_command}
-    try:
-        run = subprocess.run(resolved + ["auth", "status"], env=child, stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-        auth = json.loads(run.stdout) if run.stdout.strip().startswith("{") else {}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        auth = {}
-    logged_in = auth.get("loggedIn") is True
-    plan = str(auth.get("subscriptionType") or "")
+    logged_in, plan, metered = subscription_verdict(read_auth_status(resolved, child, timeout) or {})
     detail = "" if logged_in else LOGIN_HINT
-    # loggedIn is also true for a Console API key or a cloud backend; requests would then bill API usage.
-    provider = str(auth.get("apiProvider") or "firstParty")
-    metered = _METERED_AUTH.get(auth.get("authMethod")) or (f"the {provider} backend" if provider != "firstParty" else None)
-    if logged_in and metered:
+    if metered:
         # No login_command: Hermes setup would run `claude auth login` and print only "Login failed" when an
         # environment switch keeps the metered backend, so setup shows the whole instruction instead.
-        logged_in, detail, login_command = False, METERED_HINT.format(metered), None
+        detail, login_command = METERED_HINT.format(metered), None
     return {"available": True, "logged_in": logged_in, "plan": _plan_label(plan), "detail": detail,
             "login_command": login_command}
+
+
+def read_auth_status(resolved, child, timeout):
+    """Claude Code's offline ``auth status`` answer for the login in ``child``, or None when it could not be read
+    (the CLI failed to start, timed out, or printed something other than its JSON)."""
+    try:
+        run = subprocess.run(resolved + ["auth", "status"], env=child, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                             **no_window_kwargs())
+        auth = json.loads(run.stdout) if run.stdout.strip().startswith("{") else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return auth if isinstance(auth, dict) else None
+
+
+def subscription_verdict(auth):
+    """``(subscription_login, plan, metered)`` for an ``auth status`` answer. ``loggedIn`` is also true for a Console
+    API key or a cloud backend, whose requests bill API usage: ``metered`` names that login, and it is no
+    subscription login."""
+    logged_in = auth.get("loggedIn") is True
+    provider = str(auth.get("apiProvider") or "firstParty")
+    metered = _METERED_AUTH.get(auth.get("authMethod")) or (f"the {provider} backend" if provider != "firstParty" else None)
+    metered = metered if logged_in else None
+    return logged_in and not metered, str(auth.get("subscriptionType") or ""), metered
 
 
 def _first_party(env):
@@ -687,7 +836,7 @@ def discover_models(command=None, env=None, timeout=40):
     return list(routes.values())
 
 
-def fetch_usage(command=None, env=None, timeout=8):
+def fetch_usage(command=None, env=None, timeout=8, login=None):
     """``(rate_limits, None)`` from Claude Code's own ``get_usage`` control request, else ``(None, reason)``.
 
     The CLI fetches the plan limits with the login it already holds, so the plugin never reads or
@@ -700,7 +849,7 @@ def fetch_usage(command=None, env=None, timeout=8):
     if resolved is None:
         return None, INSTALL_HINT
     try:
-        child = _child_env(env)
+        child = _child_env(env, login=login)
         upstream = resolve_upstream()
     except (UnscopedSecretError, ClaudeCodeLoggedOut, ClaudeUpstreamConfigError) as error:
         return None, str(error)

@@ -16,12 +16,14 @@ try:
     # and a lazy relative import inside a method then fails as "No module named 'directsdk'".
     from . import directsdk as _directsdk
     from . import directsdk_setup as _directsdk_setup
+    from . import login_pool as _login_pool
 except ImportError:
     from model_catalog import ALIASES, MODEL_METADATA, MODEL_CAPABILITIES, PICKER_ROUTES, native_model
     from directsdk_setup import INSTALL_HINT, _resolve
     from extra_usage import usage_percent as _percent
     import directsdk as _directsdk
     import directsdk_setup as _directsdk_setup
+    import login_pool as _login_pool
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +193,8 @@ class ClaudeOAuthDirectSDKProfile(ProviderProfile):
     def fetch_account_usage(self, *, base_url=None, api_key=None):
         """`/usage` plan limits, asked of Claude Code itself; every failure is an `Unavailable:` line, never a raise."""
         from agent.account_usage import AccountUsageSnapshot
-        limits, reason = _directsdk_setup.fetch_usage()
+        # The pooled login core is on for this profile (`api_key`), so /usage shows that account's windows.
+        limits, reason = _directsdk_setup.fetch_usage(login=_directsdk_setup.pool_login(api_key))
         windows, details = usage_windows(limits) if limits is not None else ((), ())
         return AccountUsageSnapshot(provider=self.name, source='claude_code_get_usage', fetched_at=datetime.now(timezone.utc),
                                     title='Claude plan limits', windows=tuple(windows), details=tuple(details),
@@ -214,7 +217,8 @@ def classify_api_error(error, **_):
     # Hermes' stale-call watchdog stops a hung call through Client.cancel(), so its kill comes back as our cancel
     # error, which Hermes would retry as unknown: classify it as the timeout it is. A user interrupt never arrives
     # as this error; Hermes marks its request cancelled first, drops ours and raises InterruptedError.
-    if isinstance(error, RuntimeError) and str(error) == 'Claude request cancelled':
+    if isinstance(error, RuntimeError) and (str(error) == 'Claude request cancelled'
+                                            or type(error).__name__ == 'SlotCapacityCancelled'):
         return {'reason': 'timeout'}
     if type(error).__name__ == 'ClaudeUpstreamConfigError':
         # The profile's gateway setting is wrong: no retry fixes it, and no provider switch should hide it.
@@ -229,6 +233,9 @@ def classify_api_error(error, **_):
             f'Enterprise, your workspace admin controls them). Upstream said: {str(error)[:400]}')
     # A request refused before Claude Code starts fails the same way on every retry; another provider may serve it.
     # Matched by class name: the plugin can load as a package or as top-level modules, so the class may be either copy.
+    if type(error).__name__ == 'ClaudeModelNotFound':
+        # Another vendor's model id: no retry serves it here, and the configured fallback may.
+        return {'reason': 'model_not_found', 'retryable': False, 'should_fallback': True}
     if type(error).__name__ == 'RequestRejected':
         return {'reason': 'format_error', 'retryable': False, 'should_fallback': True}
     return None
@@ -262,6 +269,9 @@ profile = ClaudeOAuthDirectSDKProfile(
 profile.supports_streaming = True
 # Schema-less json_object is refused (only json_schema maps to native structured output); Hermes drops it up front.
 profile.unsupported_response_formats = ('json_object',)
+# `hermes auth add/status` for several Claude logins in this profile's credential pool (#441). A plain attribute
+# like the two above; on a core without the external-process pool seam, `add` refuses with what to update.
+profile.auth_handler = _login_pool.auth_handler
 register_provider(profile)
 
 # The provider stays registered when Claude Code is missing so `hermes model` can show the
