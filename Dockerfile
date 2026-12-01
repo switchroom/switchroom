@@ -246,10 +246,10 @@ RUN test ! -e /opt/hermes/plugins/web/perplexity
 # layers above stay in the BuildKit/registry cache. Layer order: base OS (Agent parent) -> pinned
 # desktop/browser runtimes -> Honcho -> pinned CLIs -> provenance stamp (HF-851). Main promotes
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
-ARG CLAUDE_CODE_VERSION=2.1.326
+ARG CLAUDE_CODE_VERSION=2.1.330
 ARG CLAUDE_AGENT_ACP_VERSION=0.113.0
 ARG CODEX_VERSION=0.172.0
-ARG GROK_VERSION=1.0.92
+ARG GROK_VERSION=1.0.97
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \
     && node /opt/coding-clis/node_modules/@anthropic-ai/claude-code/install.cjs \

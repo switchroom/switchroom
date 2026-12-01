@@ -53,7 +53,7 @@ claude auth login
 hermes --provider claude-subscription-directsdk-experimental -m sonnet
 ```
 
-Authentication belongs to the official CLI. The plugin never opens, copies, refreshes, or prints its credential files. The one thing it touches in the login directory is an empty `.oauth_refresh.lock` older than Claude Code's own 60 s stale window, which a Claude Code that exited mid-refresh leaves behind and never reclaims (anthropics/claude-code#95236); it is removed before each spawn. No Hermes API key is required or sent by the plugin. Anthropic API credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY`) inherited from Hermes' environment are dropped from every Claude Code child, so a key Hermes holds for its own `anthropic` provider keeps working there while this provider stays on the subscription. The normal Hermes client path rejects inherited custom Anthropic endpoint and cloud-backend overrides before spawning; the error names conflicting environment variables without printing their values. Remove those overrides from the launching environment when selecting OAuth. There is no silent HTTP/API-key fallback in this client.
+Authentication belongs to the official CLI. The plugin never opens, copies, refreshes, or prints its credential files. The one thing it touches in the login directory is an empty `.oauth_refresh.lock` older than Claude Code's own 60 s stale window, which a Claude Code that exited mid-refresh leaves behind and never reclaims (anthropics/claude-code#95236); it is removed before each spawn. No Hermes API key is required or sent by the plugin. Anthropic API credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY`) inherited from Hermes' environment are dropped from every Claude Code child, so a key Hermes holds for its own `anthropic` provider keeps working there while this provider stays on the subscription. A secret source's bootstrap token (`OP_SERVICE_ACCOUNT_TOKEN` for `secrets.onepassword`, `BWS_ACCESS_TOKEN` for `secrets.bitwarden`), which unlocks every other secret in the vault, is dropped too, as core does for every child it spawns. Every other credential name a Hermes subprocess never carries — a custom endpoint's `key_env` holder, `HERMES_CUSTOM_*`/`HERMES_PROVIDER_*` keys, `GATEWAY_RELAY_*` auth, Tier-1 infrastructure and other-provider credentials — is scrubbed from the child with the same rules as Hermes subprocesses (#514); the login, PATH/HOME, proxy and CA settings and the plugin's own flags pass. The normal Hermes client path rejects inherited custom Anthropic endpoint and cloud-backend overrides before spawning; the error names conflicting environment variables without printing their values. Remove those overrides from the launching environment when selecting OAuth. There is no silent HTTP/API-key fallback in this client.
 
 Subscription entitlement and extra-usage settings still belong to the account and native service. Disable extra usage in the account if you do not want overage billing. A native list-price cost estimate is not proof of a subscription charge.
 
@@ -81,6 +81,31 @@ model:
 ```
 
 Auxiliary/fallback routing remains owned by Hermes. Configure those routes explicitly if they must also use the subscription; this provider does not silently change other selected providers.
+
+### Several Claude logins in one profile
+
+Hermes' [credential pool](https://hermes-agent.nousresearch.com/docs/user-guide/features/credential-pools) can hold several of your own Claude logins for one profile. Each login is either a Claude config directory or a `claude setup-token` token:
+
+```sh
+# a second account, in a config directory of its own
+CLAUDE_CONFIG_DIR=~/.claude-work claude auth login
+hermes auth add claude-subscription-directsdk-experimental --label work   # prompts; type ~/.claude-work
+# your usual login too (otherwise the pool replaces it)
+hermes auth add claude-subscription-directsdk-experimental --label home   # type ~/.claude
+# or a long-lived token from `claude setup-token` (typed at the hidden prompt, never on the command line)
+hermes auth add claude-subscription-directsdk-experimental --label laptop
+hermes auth list claude-subscription-directsdk-experimental
+hermes auth status claude-subscription-directsdk-experimental   # re-checks each login with `claude auth status`
+```
+
+- Once the pool has a login, every request, auxiliary call (titles, compression) and `/usage` uses the login the pool is on instead of `claude_config_dir`, `CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR`, `CLAUDE_CONFIG_DIR` or the profile's `CLAUDE_CODE_OAUTH_TOKEN`. A token row drops every config directory and a directory row drops every token, as above. With an empty pool nothing changes.
+- When a login reports its plan limit (`429`, with the window's reset time when Claude sends one), Hermes benches it until that reset and the next request uses the next login. A request in flight is never moved to another login. When every login is benched, the limit error you see today stays.
+- Hermes stays on the first login until it is benched (`fill_first`, the default). Keep it that way: Claude's prompt cache is per account, so every switch starts a cold cache on the other account. `round_robin` and `least_used` would switch on every request.
+- A login that is signed out (Claude Code found no usable login in that directory) leaves rotation at once, without an upstream request, and shows as `signed out (left rotation; sign in again)` in `hermes auth list`. Sign it in again (`CLAUDE_CONFIG_DIR=<dir> claude auth login`), then `hermes auth status claude-subscription-directsdk-experimental` or `hermes auth reset claude-subscription-directsdk-experimental <label>`.
+- `hermes auth remove`, `reset` and `priority` work as for every pool. Pools are per profile; `isolate_profile_logins` still governs only profiles with an empty pool. The plugin stores the directory path or the token in the profile's `auth.json`; it never reads, copies or refreshes a directory's own token.
+- Needs a Hermes release whose credential pool serves agent-CLI providers (`agent.credential_pool_plugin.external_process_pool_key`); older releases refuse `hermes auth add` with that message and keep one login per profile.
+
+**Anthropic's terms.** The [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) do not forbid one person holding several subscriptions of their own, and they forbid sharing a login or an account with other people. The [Usage Policy](https://www.anthropic.com/legal/aup) forbids creating multiple accounts to "circumvent product guardrails", and plan limits [assume ordinary, individual usage](https://code.claude.com/docs/en/legal-and-compliance#acceptable-use), so switching to another account specifically to keep going past a usage limit is a grey area. Hermes does not check any of this; use only your own accounts and decide for yourself.
 
 ### Proxies
 
@@ -262,6 +287,8 @@ The picker exposes these explicit native routes:
 | Mythos 5.1 (verified organizations; listed only when the account's picker offers it) | `claude-mythos-5-1[1m]` | 1,000,000 |
 
 Short names `sonnet`, `haiku`, `opus` and `fable` resolve to the corresponding pinned routes above (`fable` is Fable 5.2; select `claude-fable-5-1` to keep Fable 5.1). Known 1M model IDs also receive the native `[1m]` suffix automatically; Haiku 4.5 does not. Unknown model IDs pass through unchanged and are never promised 1M: a plain one reports the 200K window native Claude Code applies to an unverifiable id behind the relay, so Hermes' own family-name guess (which would size `claude-opus-5-5` at 1M before it was pinned) cannot budget past it; an unknown `[1m]` id reports nothing, and no Hermes estimate for it exceeds the native 1M. An explicit Hermes `model.context_length` still overrides the host's window, including a smaller compaction budget.
+
+Another vendor's model id (`gpt-5.1`, `o3`, `gemini-3-pro`, `openai/gpt-5.1`), typically left over after a provider switch or a fallback mix-up, is refused before Claude Code starts with `Model not found for provider claude-subscription-directsdk-experimental`, which the profile classifies as non-retryable `model_not_found` so Hermes moves to its fallback at once. The check (`model_catalog.names_foreign_model`) only refuses ids led by a listed non-Anthropic family or vendor; any id containing `claude`, every alias, and an id it does not recognise still reach native, so a new Claude model or CLI alias works the day it ships. The picker is unchanged.
 
 The local relay sets `ANTHROPIC_BASE_URL`, which makes Claude Code apply its gateway defaults. Its documented Sonnet 5 gateway default is 200K unless `[1m]` is selected; this was the cause of the earlier downgrade, not evidence of a general subscription limit. Both native argv and Hermes metadata now select the same window. See [Claude Code model configuration](https://code.claude.com/docs/en/model-config#sonnet-5-context-window).
 
