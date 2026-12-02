@@ -33,15 +33,15 @@ AGENT_DIGEST = _AGENT_MANIFEST_DATA["digest"]
 AGENT_REF = f"{AGENT_REPOSITORY}@{AGENT_DIGEST}"
 ONEPASSWORD_CLI_IMAGE = (
     "docker.io/1password/op@"
-    "sha256:b0d7eebcb09bdc9d5862af91533e1851c968d4f969270c906f5da8c574f87e93"
+    "sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524"
 )
 CLAUDE_CODE_VERSION = "2.1.330"
 CLAUDE_CODE_INTEGRITY = "sha512-KQMl6kixLMGHRCDUhkUPebuBhw13MpxlH3+17QzHQx40FNVd1z3uFKUSqQXB5zF9vLQGcpoC/8wWe5R35lsWvQ=="
 CLAUDE_CODE_LINUX_X64_INTEGRITY = "sha512-9Gn+V7DtJ8M1nztP9CeDVl9g3RtrepI7rOFTyPRRnZe8D6zebIHKmC7OvBauucuAP0X0k85SDN/LPVZyjsGezQ=="
-CODEX_VERSION = "0.172.0"
-CODEX_INTEGRITY = "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g=="
-GROK_VERSION = "1.0.97"
-GROK_INTEGRITY = "sha512-UPosVtYxErdoGeuGD4y7ZgQzvC+3+ZNq6Y/KKGI3zRAzvKAXuXApLAGT3NsAmNYwzS5R3t+3dbR7DJjwth+Ugw=="
+CODEX_VERSION = "0.173.0"
+CODEX_INTEGRITY = "sha512-DmeLXq5gNEktKqi4k3/VolB8oS5g36gtGbd5Oovuwj7wk5pRbtRb90KOvtUz4+2nZPh2GKC0apNxkVyYz/OD1A=="
+GROK_VERSION = "1.0.98"
+GROK_INTEGRITY = "sha512-QDWCyhntWbElTLWqK1bQmkLFMtaiAI6O92ZyxxCryoEL5ZdJa6rOk1piAHYJqF42aKtAuYxQx3xoAbieiA15vA=="
 CLAUDE_AGENT_ACP_VERSION = "0.113.0"
 CLAUDE_AGENT_ACP_INTEGRITY = "sha512-fXX8ulGhIg8qHNsy8iQgPV1ZtISwUSqIAmc0/CN2CgiAeMP1wOn0xbzwwOIKLXqoiNoOkvreT2dqvMhwSFKClw=="
 CLAUDE_ACP_PLUGIN_SOURCE = "https://github.com/mvdbastos/hermes-acp-agents"
@@ -129,7 +129,7 @@ class FleetImageReleaseTests(unittest.TestCase):
         for token in (
             f"ARG ONEPASSWORD_CLI_IMAGE={ONEPASSWORD_CLI_IMAGE}",
             "COPY --from=onepassword_cli --chmod=0755 /usr/local/bin/op /usr/local/bin/op",
-            'test "$(/usr/local/bin/op --version)" = "2.42.0"',
+            'test "$(/usr/local/bin/op --version)" = "2.43.0"',
             "ARG FLEET_GIT_SHA",
             "ARG FLEET_IMAGE_IDENTITY",
             "HERMES_FLEET_GIT_SHA=${FLEET_GIT_SHA}",
@@ -836,7 +836,7 @@ class FleetImageReleaseTests(unittest.TestCase):
             "no production deployment",
             "fleet-image-publish",
             "rollback",
-            "1password cli 2.42.0",
+            "1password cli 2.43.0",
             "official image digest",
             "contains no credentials",
         ):
