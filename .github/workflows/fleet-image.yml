@@ -34,7 +34,7 @@ env:
   CLAUDE_CODE_VERSION: "2.1.330"
   CLAUDE_AGENT_ACP_VERSION: "0.113.0"
   CODEX_VERSION: "0.173.0"
-  GROK_VERSION: "1.0.98"
+  GROK_VERSION: "1.0.100"
   CLAUDE_ACP_PLUGIN_SOURCE: https://github.com/mvdbastos/hermes-acp-agents
   CLAUDE_ACP_PLUGIN_REVISION: 0526610a3945cc376ac517b63ca358a5b838a2fc
   # Scanner pins match the versions the previously used anchore/sbom-action v0.24.2 and
