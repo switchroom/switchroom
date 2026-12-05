@@ -242,7 +242,7 @@ class PrParkScenarios(unittest.TestCase):
 
     def test_park_with_a_newer_event_is_left_alone(self):
         task, _ = self.parked()
-        self.native("add_comment", task, "operator", "Holding this until the release window.")
+        self.native("add_comment", task, "linear", "Holding this until the release window.")  # a delivered follow-up
         self.gh.state, self.gh.merged = "closed", True
         reads = len(self.gh.calls)
         self.later()

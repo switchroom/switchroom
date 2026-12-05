@@ -158,19 +158,18 @@ class QuietWaitScenarios(unittest.TestCase):
         events = self.board.history(self.task_id, 0)
         if hook_in_core():
             self.assertFalse([e for e in events if e.kind == "block_loop_detected"])
-        # Linear still gets the milestones: the wait and each verdict.
+        # HF-889: neither the waits nor their verdicts are Linear comments; the worker reads the verdict.
         bodies = self.remote.bodies(ISSUE)
-        self.assertTrue(any(f"Waiting for CI on {REPO} PR #7" in body for body in bodies), bodies)
-        self.assertEqual(sum(f"CI passed on {REPO} PR #7" in body for body in bodies), len(heads), bodies)
-        self.assertFalse(any("Waiting on you" in body for body in bodies), bodies)
+        self.assertFalse(any("Waiting for" in body or "CI passed" in body or "Waiting on you" in body
+                             for body in bodies), bodies)
 
-    def test_a_failed_and_a_timed_out_verdict_still_reach_the_worker_and_linear(self):
+    def test_a_failed_and_a_timed_out_verdict_still_reach_the_worker(self):
         self.park()
         self.github.run(1, "CI", conclusion="failure")
         self.pump_after_gap()
         self.assertEqual(self.board.get(self.task_id).status, "ready")
         self.assertTrue(self.verdicts()[-1].startswith("CI verdict: failed"))
-        self.assertTrue(any(f"CI failed on {REPO} PR #7" in body for body in self.remote.bodies(ISSUE)))
+        self.assertFalse(any("CI failed" in body for body in self.remote.bodies(ISSUE)))
 
         self.github.pr = {"state": "open", "merged": False, "head": {"sha": "f" * 40}}
         self.park(reason=f"CI gate: {PR_URL} within 5m")
@@ -179,7 +178,7 @@ class QuietWaitScenarios(unittest.TestCase):
         self.pump_after_gap()
         self.assertEqual(self.board.get(self.task_id).status, "ready")
         self.assertTrue(self.verdicts()[-1].startswith("CI verdict: timed out"))
-        self.assertTrue(any(f"CI timed out on {REPO} PR #7" in body for body in self.remote.bodies(ISSUE)))
+        self.assertFalse(any("timed out" in body for body in self.remote.bodies(ISSUE)))
 
     def test_a_real_question_and_an_uncheckable_wait_still_alert(self):
         self.park(reason="Which account should this deploy to?", kind="needs_input")

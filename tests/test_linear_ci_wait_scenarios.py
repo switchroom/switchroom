@@ -219,8 +219,8 @@ class CiWaitScenarios(unittest.TestCase):
         self.assert_parked()
         self.assertEqual(self.remote.state(ISSUE), "In Review")  # waits on CI, not on a person
         bodies = self.remote.bodies(ISSUE)
-        self.assertTrue(any(f"Waiting for CI on {REPO} PR #7" in body for body in bodies), bodies)
-        self.assertFalse(any("Waiting on you" in body for body in bodies), bodies)
+        # HF-889: a wait is no Linear comment (and never "Waiting on you"); In Review says it.
+        self.assertFalse(any("Waiting for" in body or "Waiting on you" in body for body in bodies), bodies)
         self.github.run(1, "CI", status="in_progress", conclusion=None)
         for _ in range(3):
             self.pump_after_gap()
@@ -246,7 +246,7 @@ class CiWaitScenarios(unittest.TestCase):
         self.assertIn(f"{REPO} PR #7 at {HEAD}: passed", verdict)
         self.assertIn("- CI: success", verdict)
         self.reporter.flush()
-        self.assertTrue(any(f"CI passed on {REPO} PR #7" in body for body in self.remote.bodies(ISSUE)))
+        self.assertFalse(any("CI passed" in body for body in self.remote.bodies(ISSUE)))  # HF-889: no CI comment
 
     def test_resumes_once_with_a_failing_verdict(self):
         self.park()
@@ -365,11 +365,23 @@ class CiWaitScenarios(unittest.TestCase):
         self.pump_after_gap()
         self.assert_resumed_once_with("passed")
 
-    def test_a_comment_after_the_worker_result_still_holds_the_park(self):
+    def test_the_workers_own_notes_after_the_park_do_not_wedge_it(self):
+        # HF-889 P1: the worker's plan comment written right after its park wedged waits for hours.
         self.park()
         self.advance(1)
         with self.board.conn() as conn:
-            kb.add_comment(conn, self.task_id, "operator", "Hold on, do not resume yet.")
+            kb.add_comment(conn, self.task_id, "default", "## Plan and progress (agent)\nStatus: waiting for CI")
+            kb.add_comment(conn, self.task_id, "operator", "FYI: CI is slow today.")
+        self.github.run(1, "CI")
+        self.pump_after_gap()
+        self.assertEqual(self.task().status, "ready")
+        self.assertEqual(len(self.verdicts()), 1)
+
+    def test_a_follow_up_delivered_by_the_bridge_holds_the_park(self):
+        self.park()
+        self.advance(1)
+        with self.board.conn() as conn:
+            kb.add_comment(conn, self.task_id, "linear", "Hold on: use the other branch.")
         self.github.run(1, "CI")
         self.pump_after_gap()
         self.pump_after_gap()
@@ -404,7 +416,7 @@ class CiWaitScenarios(unittest.TestCase):
 
     def test_issue_and_ci_conditions_must_both_hold(self):
         self.remote.add_issue("issue-646", "LIFE-646", project=None)
-        self.park(f"Waiting on LIFE-646 and CI.\nCI gate: {PR_URL}")
+        self.park(f"Waits on: LIFE-646\nCI gate: {PR_URL}")
         self.github.run(1, "CI")
         self.pump_after_gap()
         self.assert_parked()

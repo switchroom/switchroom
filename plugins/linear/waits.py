@@ -1,45 +1,51 @@
-"""Blocks that wait on the world, not on a person (HF-788, HF-800).
+"""Waits on the world, not on a person (HF-788, HF-800, HF-889).
 
-A worker that must wait for other Linear issues, for a plugin change to reach the
-running agents, or for CI on a commit it pushed, calls ``kanban_block`` with
-``kind: dependency``. Core can keep that as a native dependency wait only when the
-card has an open native parent; with none it re-kinds the block to ``needs_input``
-(payload ``requested_kind: dependency``, ``rekind_reason: no_open_parent``), because
-nothing native would ever clear it. Reported as that ``needs_input``, Linear said
-"Waiting on you" about work nobody could answer, and nothing rechecked the condition,
-so the card stayed blocked after it cleared.
+A worker that must wait for other Linear issues, for a plugin change to reach the running agents,
+or for CI on a commit it pushed, parks with ``kanban_schedule`` and a reason naming that condition.
+Native ``scheduled`` is waiting on time or an external event, not on a human: no "blocked" ping,
+no needs-input label, no block-loop count. The bridge rechecks the condition and resumes the card
+itself (``bridge._settle_wait``) once it holds or its window passes.
 
-This module reads such a block: the Linear issues named in its reason, any
-``Delivery gate:`` line and any ``CI gate:`` line, and decides when they are
-satisfied. The bridge reports it as a dependency wait and resumes the card itself
-once the condition holds.
+Older workers parked with ``kanban_block(kind=dependency)``; with no open native parent, Core
+re-kinds that to ``needs_input`` (payload ``requested_kind: dependency``, ``rekind_reason:
+no_open_parent``). Those legacy parks are read the same way (``parse``) until none remain.
 
-Delivery gate grammar (one line in the block reason)::
+Reason grammar, one line per condition (case-insensitive labels; a leading list bullet, bold
+markers and backticks around the label or target are ignored; CRLF is fine)::
 
-    Delivery gate: <plugin>/<file> contains <exact text>
-
-The path is relative to the mounted plugins directory and must stay inside it.
-Mounted file bytes are what the bundle runbook accepts as proof of delivery; the
-bundle's ``origin_commit`` is not readable from inside an agent container.
-
-CI gate grammar (one line per target in the block reason)::
-
-    CI gate: https://github.com/<owner>/<repo>/pull/<n> [within <n>m|<n>h]
+    CI gate: https://github.com/<owner>/<repo>/pull/<n> [within <n>m|<n>h] [any note]
     CI gate: <owner>/<repo>@<40-hex sha> [within <n>m|<n>h]
+    Delivery gate: <plugin>/<file> contains <exact text> [within <n>h]
+    Waits on: <ISSUE-KEY>[, <ISSUE-KEY>...] [within <n>h]
 
-A parked worker holds no slot and makes no model call. The bridge reads GitHub's REST
-API (``gh api repos/...``, so the host's per-owner token routing applies), waits until
-every GitHub Actions run and commit status on the exact head has finished, or until
-the window (default 3 h, at most 24 h) has passed since the park, then writes the
-verdict as a task comment and resumes the same task once. The verdict covers every
-run on that head, a superset of the required checks; merging still binds the
-required checks to the reviewed head.
+A PR link may carry ``/files``, ``/checks``, a query or a fragment, or be a markdown link. A
+``within`` clause may also stand alone on the line after its gate. Issue keys count only on a
+``Waits on:`` line (keys or Linear issue links): prose such as UTF-8 or SHA-256 elsewhere in the
+reason is never an issue. A delivery gate's text may be quoted; unquoted, trailing punctuation
+and a trailing parenthetical are dropped.
 
-Where Core has the ``kanban_wait_claim`` hook (HF-850) the plugin claims each such wait
-before Core writes it (``claim_wait``): Core marks it ``source: external_wait``, a board
-hold, so nobody is pinged or woken and the block-loop breaker does not count it. A wait
-naming nothing checkable, a CI park past ``CI_MAX_PARKS``, a task of another profile and
-any wait under a specialist scope are not claimed and alert as before.
+Every wait has a window: per CI target, and one for the issue and delivery part (the largest
+``within`` on those lines), default 3 h, at most 24 h, counted from the park. Satisfied: every
+named issue Done or Canceled (a key Linear does not know is dropped), every delivery gate holds in
+the mounted plugin files, and CI on every target finished. Past its window, a part still waiting is
+"timed out". Either way the card resumes once, with a native verdict comment when CI was gated or
+something timed out.
+
+Delivery gate: the path is relative to the mounted plugins directory and must stay inside it.
+Mounted file bytes are what the bundle runbook accepts as proof of delivery; the bundle's
+``origin_commit`` is not readable from inside an agent container.
+
+CI gate: a parked worker holds no slot and makes no model call. The bridge reads GitHub's REST API
+(``gh api repos/...``, so the host's per-owner token routing applies) until every GitHub Actions run
+and commit status on the exact head has finished, or the window has passed. The verdict covers
+every run on that head, a superset of the required checks; merging still binds the required checks
+to the reviewed head.
+
+Where Core has the ``kanban_wait_claim`` hook (HF-850) the plugin still claims a legacy
+``kanban_block`` wait before Core writes it (``claim_wait``), so a worker on an older prompt stays
+quiet. A wait naming nothing checkable, a CI park past ``CI_MAX_PARKS``, a task of another profile
+and any wait under a specialist scope are not claimed. A specialist scope also leaves gate-only waits
+(CI, delivery) resuming by themselves; only a wait on other issues needs authority to read them.
 """
 from __future__ import annotations
 
@@ -51,18 +57,30 @@ from pathlib import Path
 from typing import Any, Callable
 
 ISSUE_KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,6})(?![A-Za-z0-9_-])")
-GATE_LINE = re.compile(r"(?im)^[ \t]*Delivery gate:[ \t]*(?P<path>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)"
-                       r"[ \t]+contains[ \t]+(?P<text>\S.*?)[ \t]*$")
-CI_LINE = re.compile(r"(?im)^[ \t]*CI gate:[ \t]*(?P<target>\S+?)[.,;]?(?:[ \t]+within[ \t]+(?P<n>[1-9][0-9]{0,3})"
-                     r"[ \t]*(?P<unit>m|min|mins|minutes?|h|hr|hrs|hours?))?[ \t]*\.?[ \t]*$")
-_CI_PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})/?")
-_CI_COMMIT = re.compile(r"(?:https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:@|/commit/)([0-9a-f]{40})")
+# On a ``Waits on:`` line: a Linear issue link, or a bare key in any case (the line is explicit).
+_WAITS_KEY = re.compile(r"\[[^\]\n]*\]\(https://linear\.app/[A-Za-z0-9_.-]+/issue/([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,6})[^)\s]*\)"
+                        r"|https://linear\.app/[A-Za-z0-9_.-]+/issue/([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,6})(?![0-9])[^\s)>\]]*"
+                        r"|(?<![A-Za-z0-9_/-])([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,6})(?![A-Za-z0-9_-])")
+# A label line: optional list bullet or number, optional bold/backtick wrapping, then the label.
+_LABEL = r"(?im)^[ \t]*(?:[-*+\u2022>][ \t]+|[0-9]{1,2}[.)][ \t]+)?(?:\*\*|__|`)?[ \t]*%s[ \t]*:(?:\*\*|__|`)?[ \t]*(?P<rest>.*)$"
+CI_LINE = re.compile(_LABEL % r"CI[ \t]+gate")
+GATE_LINE = re.compile(_LABEL % r"Delivery[ \t]+gate")
+WAITS_LINE = re.compile(_LABEL % r"Waits[ \t]+on")
+_WITHIN = re.compile(r"(?i)(?<![A-Za-z0-9])within[ \t]+(?P<n>[1-9][0-9]{0,3})[ \t]*"
+                     r"(?P<unit>minutes?|mins?|m|hours?|hrs?|h)(?![A-Za-z])")
+_WITHIN_ALONE = re.compile(r"(?i)^[ \t]*(?:[-*+][ \t]+)?\(?" + _WITHIN.pattern[4:] + r"\)?[ \t]*[.,;]?[ \t]*$")
+_MD_LINK = re.compile(r"\[[^\]\n]*\]\((?P<url>[^)\s]+)\)")
+_CI_PR = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})"
+                    r"(?:/(?:files|checks|commits)(?:/[^\s?#]*)?)?/?(?:[?#]\S*)?", re.IGNORECASE)
+_CI_COMMIT = re.compile(r"(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:@|/commit/)([0-9a-fA-F]{40})/?")
 _SHA = re.compile(r"[0-9a-f]{40}")
+_QUOTED = re.compile(r"^(?P<q>[`\"'\u201c\u2018])(?P<text>.+?)(?:[`\"'\u201d\u2019])(?=[ \t.,;:)]|$)")
 PLUGINS_ROOT = Path(__file__).resolve().parents[1]
 MAX_GATE_FILE = 4 * 1024 * 1024
 EXTERNAL_WAIT_GAP = 300.0  # seconds between rechecks; well inside one bundle-sync interval
 CI_WAIT_GAP = 120.0  # seconds between GitHub reads for a CI wait: three REST reads per target per gap
 CI_DEFAULT_WINDOW, CI_MAX_WINDOW = 3 * 3600, 24 * 3600
+WAIT_DEFAULT_WINDOW = CI_DEFAULT_WINDOW  # issue and delivery waits: same default and cap as CI
 CI_MAX_PARKS = 20  # CI parks one task may resume by itself; past that a person resumes it
 # Conclusions that do not fail CI. Anything else (failure, cancelled, timed_out, action_required,
 # startup_failure, stale, an unknown value) is a failed verdict the worker must look at.
@@ -70,22 +88,117 @@ CI_PASSING = frozenset({"success", "skipped", "neutral"})
 WAIT_CLAIM_HOOK = "kanban_wait_claim"
 
 
-def parse(payload: dict[str, Any]) -> dict[str, list] | None:
-    """The condition a re-kinded worker dependency block waits on, or None.
+def _window(match: re.Match | None, default: int) -> int:
+    if match is None:
+        return default
+    seconds = int(match["n"]) * (3600 if match["unit"].lower().startswith("h") else 60)
+    return min(CI_MAX_WINDOW, seconds)
 
-    None for every other block (a question, a Stop, a handover pause, a runtime fault),
-    and for a dependency block naming nothing the bridge can check, which still needs a
-    person to resume it.
+
+def _lines(reason: str) -> list[str]:
+    return str(reason or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def _line_window(lines: list[str], index: int, rest: str) -> re.Match | None:
+    """The ``within`` clause on a gate line, or alone on the next non-empty line."""
+    found = _WITHIN.search(rest)
+    if found:
+        return found
+    for following in lines[index + 1:]:
+        if not following.strip():
+            continue
+        return _WITHIN_ALONE.match(following)
+    return None
+
+
+def _ci_target(rest: str) -> tuple[str, str]:
+    """(target, the rest of the line after it) for a ``CI gate:`` line."""
+    rest = rest.strip()
+    link = _MD_LINK.match(rest)
+    if link:
+        return link["url"], rest[link.end():]
+    token, _, tail = rest.partition(" ")
+    if "\t" in token:
+        token, _, more = token.partition("\t")
+        tail = more + " " + tail
+    return token.strip("`\"'<>()[]*").rstrip(".,;:").strip("`\"'<>()[]*"), tail
+
+
+def _ci_gate(rest: str, window: re.Match | None) -> dict[str, Any] | None:
+    target, _tail = _ci_target(rest)
+    seconds = _window(window, CI_DEFAULT_WINDOW)
+    pr, commit = _CI_PR.fullmatch(target), _CI_COMMIT.fullmatch(target)
+    if pr:
+        return {"repo": pr[1], "pr": int(pr[2]), "sha": None, "window": seconds}
+    if commit:
+        return {"repo": commit[1], "pr": None, "sha": commit[2].lower(), "window": seconds}
+    return None
+
+
+_GATE_BODY = re.compile(r"(?i)^`?(?P<path>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)`?[ \t]+contains[ \t]+(?P<text>\S.*?)[ \t]*$")
+
+
+def _needle(text: str) -> str:
+    """The exact text a delivery gate waits for: a quoted string as written, else the bare words."""
+    text = _WITHIN.sub("", text).strip() if not _QUOTED.match(text) else text.strip()
+    quoted = _QUOTED.match(text)
+    if quoted:
+        return quoted["text"]
+    text = re.sub(r"[ \t]+\([^()]*\)[ \t]*[.,;:]?$", "", text)  # a trailing parenthetical note
+    return text.rstrip(" \t.,;:").strip("`\"' ")
+
+
+def parse_reason(reason: str) -> dict[str, Any] | None:
+    """The condition a wait ``reason`` names, or None when it names nothing the bridge can check."""
+    lines, issues, gates, ci, windows = _lines(reason), [], [], [], []
+    for index, line in enumerate(lines):
+        for pattern in (CI_LINE, GATE_LINE, WAITS_LINE):
+            match = pattern.match(line)
+            if not match:
+                continue
+            rest = match["rest"]
+            window = _line_window(lines, index, rest)
+            if pattern is CI_LINE:
+                gate = _ci_gate(rest, window)
+                if gate:
+                    ci.append(gate)
+            elif pattern is GATE_LINE:
+                body = _GATE_BODY.match(rest.strip())
+                needle = _needle(body["text"]) if body else ""
+                if body and needle:
+                    gates.append((body["path"], needle))
+                    windows.append(_window(window, WAIT_DEFAULT_WINDOW))
+            else:
+                text = _WITHIN.sub(" ", rest).replace("`", " ").replace("*", " ")
+                keys = [(found[1] or found[2] or found[3]).upper() for found in _WAITS_KEY.finditer(text)]
+                if keys:
+                    issues.extend(keys)
+                    windows.append(_window(window, WAIT_DEFAULT_WINDOW))
+            break
+    issues = list(dict.fromkeys(issues))
+    if not (issues or gates or ci):
+        return None
+    return {"issues": issues, "gates": gates, "ci": ci, "window": max(windows) if windows else WAIT_DEFAULT_WINDOW}
+
+
+def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The condition a legacy re-kinded worker dependency block waits on, or None.
+
+    None for every other block (a question, a Stop, a handover pause, a runtime fault), and for a
+    dependency block naming nothing the bridge can check, which still needs a person to resume it.
     """
     if payload.get("requested_kind") != "dependency" or payload.get("rekind_reason") != "no_open_parent":
         return None
-    reason = str(payload.get("reason") or "")
-    gates = [(m["path"], m["text"].strip("`\"' ")) for m in GATE_LINE.finditer(reason)]
-    ci = [gate for gate in (_ci_gate(m) for m in CI_LINE.finditer(reason)) if gate]
-    text = CI_LINE.sub(" ", GATE_LINE.sub(" ", reason))
-    issues = list(dict.fromkeys(ISSUE_KEY.findall(text)))
-    gates = [(path, needle) for path, needle in gates if needle]
-    return {"issues": issues, "gates": gates, "ci": ci} if issues or gates or ci else None
+    return parse_reason(str(payload.get("reason") or ""))
+
+
+def parse_event(kind: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The wait a park event carries: a native ``scheduled`` wait, or a legacy re-kinded block."""
+    if kind == "scheduled":
+        return parse_reason(str(payload.get("reason") or ""))
+    if kind in ("blocked", "block_loop_detected"):
+        return parse(payload)
+    return None
 
 
 def resumable(reason: str, earlier: list[dict[str, Any]]) -> bool:
@@ -97,7 +210,7 @@ def resumable(reason: str, earlier: list[dict[str, Any]]) -> bool:
     checks, or a CI park past ``CI_MAX_PARKS`` (the bridge leaves that one for a person), is not
     claimed and alerts as before.
     """
-    wait = parse({"requested_kind": "dependency", "rekind_reason": "no_open_parent", "reason": reason})
+    wait = parse_reason(reason)
     if wait is None:
         return False
     return not wait["ci"] or 1 + sum(1 for payload in earlier if (parse(payload) or {}).get("ci")) <= CI_MAX_PARKS
@@ -134,36 +247,21 @@ def claim_wait(*, task_id: str, board: str, reason: str, profile_name: str, **_:
     return {"resumes": True} if resumable(reason, earlier) else None
 
 
-def _ci_gate(match: re.Match) -> dict[str, Any] | None:
-    target = match["target"].strip("`\"'<>")
-    window = CI_DEFAULT_WINDOW
-    if match["n"]:
-        window = min(CI_MAX_WINDOW, int(match["n"]) * (3600 if match["unit"].startswith("h") else 60))
-    pr, commit = _CI_PR.fullmatch(target), _CI_COMMIT.fullmatch(target)
-    if pr:
-        return {"repo": pr[1], "pr": int(pr[2]), "sha": None, "window": window}
-    if commit:
-        return {"repo": commit[1], "pr": None, "sha": commit[2], "window": window}
-    return None
-
-
 def ci_label(gate: dict[str, Any]) -> str:
     """The target as people read it, without a commit hash."""
     return f"{gate['repo']} PR #{gate['pr']}" if gate["pr"] else f"a commit on {gate['repo']}"
 
 
-def notice(wait: dict[str, list]) -> str:
-    """What people read: who the work waits on, and that it continues by itself."""
+def notice(wait: dict[str, Any]) -> str:
+    """One Agent Session step (never an issue comment): what the work waits on, and that it continues."""
     parts = []
     if wait["issues"]:
-        names = ", ".join(wait["issues"])
-        parts.append(f"Blocked on {names}")
+        parts.append("other issues to finish")
     if wait["gates"]:
-        parts.append("Waiting for a plugin change to be delivered to the running agents")
+        parts.append("a plugin change to reach the running agents")
     if wait["ci"]:
-        parts.append("Waiting for CI on " + ", ".join(ci_label(gate) for gate in wait["ci"]))
-    return ("**Waiting for a dependency**\n\n" + ". ".join(parts) + ".\n\n"
-            "**Next:** work continues on its own once that is done.")
+        parts.append("CI on " + ", ".join(ci_label(gate) for gate in wait["ci"]))
+    return "Waiting for " + " and ".join(parts) + "; work continues on its own once that is done."
 
 
 def gate_met(root: Path, path: str, needle: str) -> bool:
@@ -245,9 +343,20 @@ def ci_verdict(gates: list[dict[str, Any]], parked_at: float, now: float,
     return {"overall": overall, "results": results}
 
 
-def verdict_comment(verdict: dict[str, Any]) -> str:
-    """The native task comment the resumed worker reads: the verdict, per target, per run."""
-    out = [f"CI verdict: {verdict['overall']}", ""]
+def verdict_comment(verdict: dict[str, Any] | None, waiting: list[str] | None = None, window: int = 0) -> str:
+    """The native task comment the resumed worker reads: the verdict, per target, per run.
+
+    ``waiting`` names the issue or delivery conditions still unmet when their ``window`` ran out.
+    """
+    out = []
+    if waiting:
+        out += [f"Wait verdict: timed out after {window // 60} min", "", "Still waiting on:"]
+        out += [f"- {item}" for item in waiting]
+        if verdict is None:
+            out += ["", "Checked by the Linear plugin while this task was parked, without a model call."]
+            return "\n".join(out)
+        out.append("")
+    out += [f"CI verdict: {verdict['overall']}", ""]
     for gate, result in verdict["results"]:
         waited = result["state"] in ("pending", "unreadable")
         head = f" at {result['head']}" if result.get("head") else ""
