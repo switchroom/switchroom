@@ -59,6 +59,48 @@ class StubKokoro:
         return np.full(2400, 0.01 * call, dtype=np.float32), 24000
 
 
+class PacedPcmStream(server.PcmStream):
+    """A PcmStream that counts the blocks the handler has taken, so a stub
+    can render in lockstep with the reader instead of racing ahead."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.taken = 0
+        self.cond = threading.Condition()
+
+    def next(self, timeout: float):
+        item = super().next(timeout)
+        with self.cond:
+            self.taken += 1
+            self.cond.notify_all()
+        return item
+
+    def cancel(self) -> None:
+        super().cancel()
+        with self.cond:
+            self.cond.notify_all()
+
+    def wait_taken(self, count: int, timeout: float = 5.0) -> None:
+        with self.cond:
+            self.cond.wait_for(lambda: self.taken >= count or self.cancelled, timeout)
+
+
+class PacedStubKokoro(StubKokoro):
+    """Call 1 renders at once; call 2 waits for `release`; call k waits until
+    the handler has taken block k-1 (or the stream is cancelled)."""
+
+    def __init__(self, streams: list) -> None:
+        super().__init__(hold_after=1)
+        self.streams = streams
+
+    def create(self, text, voice, speed, lang="en-us", is_phonemes=False):  # noqa: ANN001
+        with self.lock:
+            call = self.calls + 1
+        if call > 1 and self.streams:
+            self.streams[0].wait_taken(call - 1)
+        return super().create(text, voice, speed, lang, is_phonemes)
+
+
 def expected_pcm(calls: int) -> bytes:
     """The PCM the stub produces for `calls` pieces, with the 120ms seams."""
     pad = np.zeros(int(server.TTS_SAMPLE_RATE * 0.12), dtype=np.float32)
@@ -172,17 +214,34 @@ class PcmStreamTests(unittest.TestCase):
             response.read()
 
     def test_reader_that_goes_away_stops_synthesis(self) -> None:
-        stub = self.use(StubKokoro(hold_after=1))
-        response = self.post({"text": TEXT * 4, "format": "pcm"})
-        self.assertEqual(response.status, 200)
-        response.read1(65536)
-        response.close()
-        stub.release.set()
-        # The handler notices the closed socket on its next write and cancels;
-        # the lane stops at the next block instead of rendering all 12 pieces.
-        self.assertTrue(server._tts_sem.acquire(timeout=5), "TTS lane never freed")
-        server._tts_sem.release()
-        self.assertLess(stub.calls, 12)
+        # Lockstep: piece k is only rendered once the handler has taken piece
+        # k-1 off the stream (or the stream is cancelled). Without it the stub
+        # renders all 12 pieces instantly into the unbounded queue before the
+        # handler's first failing write, and the call count races.
+        streams: list[PacedPcmStream] = []
+
+        def make_stream() -> PacedPcmStream:
+            stream = PacedPcmStream()
+            streams.append(stream)
+            return stream
+
+        stub = PacedStubKokoro(streams)
+        self.use(stub)
+        with mock.patch.object(server, "PcmStream", make_stream):
+            response = self.post({"text": TEXT * 4, "format": "pcm"})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read1(65536), expected_pcm(1))
+            response.close()
+            stub.release.set()
+            # The handler notices the closed socket on a write, cancels, and
+            # the lane stops at the next block instead of rendering all 12.
+            self.assertTrue(server._tts_sem.acquire(timeout=5), "TTS lane never freed")
+            server._tts_sem.release()
+        self.assertEqual(len(streams), 1)
+        self.assertTrue(streams[0].cancelled, "the handler never cancelled the stream")
+        # Lockstep keeps the lane at most one piece ahead of the handler, and
+        # a dead loopback socket fails within a couple of writes.
+        self.assertLess(stub.calls, 8)
 
     def test_pcm_needs_the_token(self) -> None:
         self.use(StubKokoro())
