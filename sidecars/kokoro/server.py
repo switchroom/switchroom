@@ -57,7 +57,7 @@ HTTP contract
               header:    X-Voice-Token: <shared secret>
               → 200 { ok: true,  text, language?, durationMs, audioSeconds }
               → 4xx/5xx { ok: false, reason, detail }
-  POST /tts   json: { text: str (ANY length), voice?: str, speed?: float, format?: "ogg" }
+  POST /tts   json: { text: str (ANY length), voice?: str, speed?: float, format?: "ogg"|"pcm" }
               speed is clamped to 0.5–2.0; absent/invalid → 1.0 (today's default).
               header:    X-Voice-Token: <shared secret>
               → 200 audio/ogg  (ONE continuous OGG/Opus stream, mono — ready
@@ -71,9 +71,19 @@ HTTP contract
                 X-Voice-Hard-Cuts / X-Voice-Unchunked-Pieces — both ALWAYS
                 sent, "0" on a clean run, so an absent header means an old
                 sidecar rather than a clean request.
+              → 200 audio/pcm (format "pcm"): raw 24kHz int16 little-endian
+                mono, chunked transfer, one block per synthesized phoneme
+                batch as soon as it renders, so playback can start before
+                the rest of the text is synthesized. Same pieces, voice and
+                speed as the OGG path. Headers X-Voice-Sample-Rate and
+                X-Voice-Voice; the degradation counters are not known until
+                the end, so they stay in the log. A failure after the first
+                block ends the body without the closing chunk (the client
+                sees a truncated read, never a clean short reply).
               → 4xx/5xx { ok: false, reason, detail }
   GET  /healthz
-              → 200 { ok: true, status: "ready", stt: true, tts: true }
+              → 200 { ok: true, status: "ready", stt: true, tts: true,
+                      formats: ["ogg", "pcm"], pcmSampleRate: 24000 }
                 only once BOTH models are fully loaded (cold-load can
                 take 30-90s; the compose healthcheck start_period is
                 generous to match). 503 until both are ready.
@@ -188,6 +198,11 @@ TTS_MAX_CHARS = int(os.environ.get("VOICE_TTS_MAX_CHARS", "1200"))
 # Reproduced against the real model on a real corpus message (1,545-phoneme
 # batch). All 16 over-510 batches in a 1,679-message production corpus land on
 # that raise, not on a partial read — 15 messages, 0.9%, failing outright.
+#
+# kokoro-onnx 0.6 fixed both on its side (its splitter cuts at word breaks and
+# the style index is clamped), but we keep our own chunking: it decides where
+# the seams fall, and it is what lets the PCM stream send each batch as soon as
+# it is rendered.
 #
 # So we chunk on the thing that actually overflows: after G2P we split the
 # phoneme string ourselves to <= TTS_MAX_PHONEMES and hand Kokoro one
@@ -936,146 +951,254 @@ def _espeak_phonemize(piece: str) -> tuple[str, bool]:
         return piece, False
 
 
-def _run_synthesis(text: str, voice: str, speed: float = TTS_SPEED_DEFAULT) -> tuple[bytes, dict]:
-    """The TTS-serialized synthesis. Acquires the TTS semaphore so only
-    TTS_CONCURRENCY synths run at once — a separate lane from STT.
+def _synthesize(text: str, voice: str, speed: float, emit) -> dict:
+    """Render `text` to 24kHz float32 PCM, handing each block to `emit` in
+    playback order, and return the request meta. The caller holds _tts_sem.
 
     Accepts text of ANY length: it is split into pieces ≤ TTS_MAX_CHARS on
     sentence/paragraph boundaries, each piece's PHONEME string is then split to
     ≤ TTS_MAX_PHONEMES (#4695 — a batch past 510 phonemes is truncated by
-    Kokoro or, in practice, raises and fails the whole request), each phoneme
-    chunk synthesized on the GPU, and the raw 24kHz PCM concatenated into ONE
-    stream (with a short inter-piece pad so joins sound natural and never
-    click) before a SINGLE opus encode. The caller therefore always gets one
-    valid, continuous Ogg/Opus file."""
+    Kokoro or, in practice, raises and fails the whole request), and each
+    phoneme chunk is synthesized on the GPU and emitted as soon as it exists,
+    with a short pad between pieces so joins sound natural and never click.
+    The OGG path collects every block before one opus encode; the PCM path
+    sends each block as it arrives."""
+    import numpy as np  # local — only TTS needs numpy
+
+    started = time.time()
+    text = _normalize_text(text)
+    pieces = _split_text(text, TTS_MAX_CHARS)
+    if not pieces:
+        pieces = [text]
+
+    # ~120ms of silence between pieces at 24kHz mono — keeps the cadence
+    # natural across a sentence join without a jarring click. Applied at
+    # PIECE seams only: phoneme chunks inside one piece are joined flush,
+    # exactly where Kokoro's internal batcher used to join them.
+    pad = np.zeros(int(TTS_SAMPLE_RATE * 0.12), dtype=np.float32)
+
+    total_samples = 0
+    sample_rate = TTS_SAMPLE_RATE
+    batches = 0
+    hard_cuts = 0
+    unchunked_pieces = 0
+    for i, piece in enumerate(pieces):
+        # misaki's POS-aware G2P runs here, INSIDE _tts_sem — so with
+        # VOICE_TTS_CONCURRENCY defaulting to 1, spaCy is never called
+        # concurrently. On a hit we hand Kokoro the phoneme string
+        # (is_phonemes=True — the heteronym fix); on a miss we fall back to
+        # Kokoro's own espeak tokenizer, still as PHONEMES, so the piece can
+        # be phoneme-chunked either way. Only if that also fails do we hand
+        # Kokoro raw TEXT and inherit its 510-phoneme truncation. A
+        # regression must never route a phoneme string through the espeak
+        # text path, so the branches are kept explicit. See
+        # _phonemize_piece / _espeak_phonemize / VOICE_TTS_G2P=espeak.
+        content, is_phonemes = _phonemize_piece(piece)
+        if not is_phonemes:
+            content, is_phonemes = _espeak_phonemize(piece)
+
+        if is_phonemes:
+            piece_chunks, piece_cuts = _split_phonemes(content, TTS_MAX_PHONEMES)
+            hard_cuts += piece_cuts
+        else:
+            # Last resort: no phoneme string available for this piece, so it
+            # goes to Kokoro as text and Kokoro may slice it. Log HERE, not
+            # after the loop: the very case this warning exists to report is
+            # the one where Kokoro raises inside the loop (IndexError at
+            # kokoro_onnx/__init__.py:108), and a post-loop log would never
+            # run — the request would 500 as silently as it did pre-#4695.
+            piece_chunks = []
+            unchunked_pieces += 1
+            # Once per REQUEST, not once per piece: both G2P engines being
+            # down is a whole-sidecar condition, and a 40k-char request is
+            # ~34 pieces. Same volume as the post-loop line it replaces,
+            # matching the log-once idiom of _g2p_warned /
+            # _espeak_phonemize_warned. The count still lands in the meta.
+            if unchunked_pieces == 1:
+                _log(
+                    f"WARNING: TTS could not phonemize piece {i + 1}/"
+                    f"{len(pieces)} ({len(piece)} chars) of a "
+                    f"{len(text)}-char request; handing it to Kokoro as "
+                    "TEXT, so a clause past 510 phonemes is truncated or "
+                    "fails the whole request (IndexError at "
+                    "kokoro_onnx/__init__.py:108). Further unphonemizable "
+                    "pieces in this request are counted in the response "
+                    "meta (unchunkedPieces), not logged."
+                )
+
+        # `piece_chunks` can also be empty with is_phonemes=True when the
+        # piece phonemises to nothing but punctuation/whitespace. That falls
+        # through to the text path below WITHOUT counting an unchunked
+        # piece: there is no speech to lose, so it is not a degradation.
+
+        if i > 0:
+            emit(pad)
+            total_samples += len(pad)
+
+        if not piece_chunks:
+            samples, sample_rate = _tts.create(  # type: ignore[union-attr]
+                piece, voice=voice, speed=speed, lang=TTS_LANG
+            )
+            audio = np.asarray(samples, dtype=np.float32)
+            emit(audio)
+            total_samples += len(audio)
+            batches += 1
+            continue
+
+        for phoneme_chunk in piece_chunks:
+            samples, sample_rate = _tts.create(  # type: ignore[union-attr]
+                phoneme_chunk, voice=voice, speed=speed, is_phonemes=True
+            )
+            audio = np.asarray(samples, dtype=np.float32)
+            emit(audio)
+            total_samples += len(audio)
+            batches += 1
+
+    elapsed_ms = int((time.time() - started) * 1000)
+    audio_seconds = round(total_samples / float(sample_rate), 3)
+    meta = {
+        "audioSeconds": audio_seconds,
+        "durationMs": elapsed_ms,
+        "voice": voice,
+        "speed": speed,
+        "pieces": len(pieces),
+        "batches": batches,
+        "chars": len(text),
+        # Non-zero => audio quality was degraded on this request. Emitted
+        # by _handle_tts as the X-Voice-Hard-Cuts /
+        # X-Voice-Unchunked-Pieces response headers (always, including 0)
+        # so a caller can act on it, not only in the log.
+        "hardCuts": hard_cuts,
+        "unchunkedPieces": unchunked_pieces,
+        "sampleRate": sample_rate,
+    }
+    _log(
+        f"synth: {len(text)} chars -> {len(pieces)} piece(s) -> "
+        f"{batches} batch(es) -> {audio_seconds:.2f}s audio in {elapsed_ms}ms"
+    )
+    # #4695: the failure mode this replaced surfaced only as a voice
+    # message that never arrived (a 500 from the IndexError) or, where the
+    # slice landed on an out-of-vocab phoneme, audio that stopped
+    # mid-sentence. Both residual degradation paths now shout, at WARN
+    # volume, with enough context to find the offending message. The
+    # unphonemizable-piece warning is emitted in the loop above, where it
+    # still fires if Kokoro then raises on that very piece.
+    if hard_cuts:
+        _log(
+            f"WARNING: TTS split {hard_cuts} unbreakable phoneme run(s) "
+            f"mid-word (> {TTS_MAX_PHONEMES} phonemes with no space or "
+            f"clause break) for a {len(text)}-char request; audio is "
+            "complete but has an audible seam"
+        )
+    return meta
+
+
+def _run_synthesis(text: str, voice: str, speed: float = TTS_SPEED_DEFAULT) -> tuple[bytes, dict]:
+    """The TTS-serialized OGG synthesis. Acquires the TTS semaphore so only
+    TTS_CONCURRENCY synths run at once — a separate lane from STT.
+
+    The raw PCM blocks from _synthesize are concatenated into ONE stream before
+    a SINGLE opus encode, so the caller always gets one valid, continuous
+    Ogg/Opus file."""
     import numpy as np  # local — only TTS needs numpy
 
     with _tts_sem:
-        started = time.time()
-        text = _normalize_text(text)
-        pieces = _split_text(text, TTS_MAX_CHARS)
-        if not pieces:
-            pieces = [text]
-
-        # ~120ms of silence between pieces at 24kHz mono — keeps the cadence
-        # natural across a sentence join without a jarring click. Applied at
-        # PIECE seams only: phoneme chunks inside one piece are joined flush,
-        # exactly where Kokoro's internal batcher used to join them.
-        pad = np.zeros(int(TTS_SAMPLE_RATE * 0.12), dtype=np.float32)
-
-        chunks: list[np.ndarray] = []
-        sample_rate = TTS_SAMPLE_RATE
-        batches = 0
-        hard_cuts = 0
-        unchunked_pieces = 0
-        for i, piece in enumerate(pieces):
-            # misaki's POS-aware G2P runs here, INSIDE _tts_sem — so with
-            # VOICE_TTS_CONCURRENCY defaulting to 1, spaCy is never called
-            # concurrently. On a hit we hand Kokoro the phoneme string
-            # (is_phonemes=True — the heteronym fix); on a miss we fall back to
-            # Kokoro's own espeak tokenizer, still as PHONEMES, so the piece can
-            # be phoneme-chunked either way. Only if that also fails do we hand
-            # Kokoro raw TEXT and inherit its 510-phoneme truncation. A
-            # regression must never route a phoneme string through the espeak
-            # text path, so the branches are kept explicit. See
-            # _phonemize_piece / _espeak_phonemize / VOICE_TTS_G2P=espeak.
-            content, is_phonemes = _phonemize_piece(piece)
-            if not is_phonemes:
-                content, is_phonemes = _espeak_phonemize(piece)
-
-            if is_phonemes:
-                piece_chunks, piece_cuts = _split_phonemes(content, TTS_MAX_PHONEMES)
-                hard_cuts += piece_cuts
-            else:
-                # Last resort: no phoneme string available for this piece, so it
-                # goes to Kokoro as text and Kokoro may slice it. Log HERE, not
-                # after the loop: the very case this warning exists to report is
-                # the one where Kokoro raises inside the loop (IndexError at
-                # kokoro_onnx/__init__.py:108), and a post-loop log would never
-                # run — the request would 500 as silently as it did pre-#4695.
-                piece_chunks = []
-                unchunked_pieces += 1
-                # Once per REQUEST, not once per piece: both G2P engines being
-                # down is a whole-sidecar condition, and a 40k-char request is
-                # ~34 pieces. Same volume as the post-loop line it replaces,
-                # matching the log-once idiom of _g2p_warned /
-                # _espeak_phonemize_warned. The count still lands in the meta.
-                if unchunked_pieces == 1:
-                    _log(
-                        f"WARNING: TTS could not phonemize piece {i + 1}/"
-                        f"{len(pieces)} ({len(piece)} chars) of a "
-                        f"{len(text)}-char request; handing it to Kokoro as "
-                        "TEXT, so a clause past 510 phonemes is truncated or "
-                        "fails the whole request (IndexError at "
-                        "kokoro_onnx/__init__.py:108). Further unphonemizable "
-                        "pieces in this request are counted in the response "
-                        "meta (unchunkedPieces), not logged."
-                    )
-
-            # `piece_chunks` can also be empty with is_phonemes=True when the
-            # piece phonemises to nothing but punctuation/whitespace. That falls
-            # through to the text path below WITHOUT counting an unchunked
-            # piece: there is no speech to lose, so it is not a degradation.
-
-            if i > 0:
-                chunks.append(pad)
-
-            if not piece_chunks:
-                samples, sample_rate = _tts.create(  # type: ignore[union-attr]
-                    piece, voice=voice, speed=speed, lang=TTS_LANG
-                )
-                chunks.append(np.asarray(samples, dtype=np.float32))
-                batches += 1
-                continue
-
-            for phoneme_chunk in piece_chunks:
-                samples, sample_rate = _tts.create(  # type: ignore[union-attr]
-                    phoneme_chunk, voice=voice, speed=speed, is_phonemes=True
-                )
-                chunks.append(np.asarray(samples, dtype=np.float32))
-                batches += 1
-
+        blocks: list = []
+        meta = _synthesize(text, voice, speed, blocks.append)
         all_samples = (
-            np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+            np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
         )
-        wav = _pcm_to_wav_bytes(all_samples, sample_rate)
-        ogg = _wav_to_ogg_opus(wav)
-        elapsed_ms = int((time.time() - started) * 1000)
-        audio_seconds = round(len(all_samples) / float(sample_rate), 3)
-        meta = {
-            "audioSeconds": audio_seconds,
-            "durationMs": elapsed_ms,
-            "voice": voice,
-            "speed": speed,
-            "pieces": len(pieces),
-            "batches": batches,
-            "chars": len(text),
-            # Non-zero => audio quality was degraded on this request. Emitted
-            # by _handle_tts as the X-Voice-Hard-Cuts /
-            # X-Voice-Unchunked-Pieces response headers (always, including 0)
-            # so a caller can act on it, not only in the log.
-            "hardCuts": hard_cuts,
-            "unchunkedPieces": unchunked_pieces,
-        }
-        _log(
-            f"synth: {len(text)} chars -> {len(pieces)} piece(s) -> "
-            f"{batches} batch(es) -> {audio_seconds:.2f}s audio in {elapsed_ms}ms"
-        )
-        # #4695: the failure mode this replaced surfaced only as a voice
-        # message that never arrived (a 500 from the IndexError) or, where the
-        # slice landed on an out-of-vocab phoneme, audio that stopped
-        # mid-sentence. Both residual degradation paths now shout, at WARN
-        # volume, with enough context to find the offending message. The
-        # unphonemizable-piece warning is emitted in the loop above, where it
-        # still fires if Kokoro then raises on that very piece.
-        if hard_cuts:
-            _log(
-                f"WARNING: TTS split {hard_cuts} unbreakable phoneme run(s) "
-                f"mid-word (> {TTS_MAX_PHONEMES} phonemes with no space or "
-                f"clause break) for a {len(text)}-char request; audio is "
-                "complete but has an audible seam"
-            )
-        return ogg, meta
+        wav = _pcm_to_wav_bytes(all_samples, meta["sampleRate"])
+        return _wav_to_ogg_opus(wav), meta
+
+
+class StreamCancelled(Exception):
+    """The PCM reader went away; stop synthesizing at the next block."""
+
+
+class PcmStream:
+    """Hands PCM blocks from the TTS lane to the HTTP handler thread.
+
+    The queue is unbounded on purpose: Kokoro renders far faster than real
+    time, and a client that reads at playback pace must not hold the single
+    TTS lane hostage. A whole reply is ~48KB per second of audio.
+    """
+
+    _DONE = object()
+
+    def __init__(self) -> None:
+        import queue
+
+        self._queue = queue.Queue()
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def emit(self, samples) -> None:
+        if self._cancelled.is_set():
+            raise StreamCancelled()
+        pcm = _float_to_pcm16(samples)
+        if pcm:
+            self._queue.put(pcm)
+
+    def finish(self, meta: dict) -> None:
+        self._queue.put((self._DONE, meta))
+
+    def fail(self, exc: BaseException) -> None:
+        self._queue.put(exc)
+
+    def next(self, timeout: float):
+        """The next PCM block (bytes), a (DONE, meta) tuple, or the exception
+        that stopped synthesis. Raises queue.Empty on timeout."""
+        return self._queue.get(timeout=max(0.0, timeout))
+
+
+def _float_to_pcm16(samples) -> bytes:
+    """Kokoro's float32 PCM (-1..1) as raw int16 little-endian mono bytes —
+    the same conversion _pcm_to_wav_bytes applies before the opus encode."""
+    import numpy as np  # local — only TTS needs numpy
+
+    pcm16 = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+    return (pcm16 * 32767.0).astype("<i2").tobytes()
+
+
+def _run_pcm_stream(text: str, voice: str, speed: float, stream: PcmStream) -> None:
+    """The TTS-serialized PCM synthesis: same lane, same semaphore and same
+    pieces as the OGG path, but every block leaves as soon as it is rendered.
+    Failures go to the reader through `stream`, never raised into the lane."""
+    try:
+        with _tts_sem:
+            if stream.cancelled:
+                return
+            meta = _synthesize(text, voice, speed, stream.emit)
+    except StreamCancelled:
+        _log("synth: PCM reader went away; stopped early")
+        return
+    except BaseException as exc:  # noqa: BLE001 — handed to the HTTP thread
+        stream.fail(exc)
+        return
+    stream.finish(meta)
+
+
+def _synthesis_error(exc: BaseException) -> tuple[int, dict]:
+    """The JSON error response for a failed synthesis, shared by both formats.
+
+    kokoro-onnx rejects an unknown voice or a bad speed with AssertionError up
+    to 0.5 and with ValueError from 0.6; both stay a caller error (400)."""
+    from worker_lane import DeadlineExpired
+
+    if isinstance(exc, (FutureTimeout, DeadlineExpired)):
+        return 503, {"ok": False, "reason": "timeout"}
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return 503, {"ok": False, "reason": "transcode-timeout"}
+    if isinstance(exc, (AssertionError, ValueError)):
+        return 400, {"ok": False, "reason": "synthesis-rejected", "detail": str(exc)[:200]}
+    return 500, {"ok": False, "reason": "synthesis-failed", "detail": str(exc)[:200]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1137,6 +1260,10 @@ class Handler(BaseHTTPRequestHandler):
                 "tts": True,
                 "normalize": _norm is not None and _norm.normalize_enabled(),
                 "overrides": len(overrides_active),
+                # Clients use this to opt into streaming; an older sidecar
+                # omits it and they keep the whole-file OGG path.
+                "formats": ["ogg", "pcm"],
+                "pcmSampleRate": TTS_SAMPLE_RATE,
             }
             # A rejected override is a word that will be MISSING from the
             # audio if anyone re-adds it unvalidated, so it is surfaced here
@@ -1300,7 +1427,7 @@ class Handler(BaseHTTPRequestHandler):
         text = text.strip()
 
         fmt = payload.get("format", TTS_FORMAT)
-        if fmt not in (None, "ogg"):
+        if fmt not in (None, "ogg", "pcm"):
             self._send_json(
                 400, {"ok": False, "reason": "unsupported-format", "detail": str(fmt)}
             )
@@ -1316,6 +1443,10 @@ class Handler(BaseHTTPRequestHandler):
         # (exactly today's behavior).
         speed = _clamp_speed(payload.get("speed"))
 
+        if fmt == "pcm":
+            self._stream_pcm(text, voice, speed)
+            return
+
         # Run synthesis with a hard server-side timeout so a wedged synth
         # can't pin the worker forever (its own TTS pool/lane).
         try:
@@ -1330,18 +1461,8 @@ class Handler(BaseHTTPRequestHandler):
             future.cancel()
             self._send_json(503, {"ok": False, "reason": "timeout"})
             return
-        except AssertionError as exc:  # kokoro rejects unknown voice / bad speed
-            self._send_json(
-                400, {"ok": False, "reason": "synthesis-rejected", "detail": str(exc)[:200]}
-            )
-            return
-        except subprocess.TimeoutExpired:
-            self._send_json(503, {"ok": False, "reason": "transcode-timeout"})
-            return
         except Exception as exc:  # noqa: BLE001
-            self._send_json(
-                500, {"ok": False, "reason": "synthesis-failed", "detail": str(exc)[:200]}
-            )
+            self._send_json(*_synthesis_error(exc))
             return
 
         # Telegram sendVoice consumes these bytes directly: OGG/Opus, mono.
@@ -1359,6 +1480,79 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Voice-Unchunked-Pieces", str(meta["unchunkedPieces"]))
         self.end_headers()
         self.wfile.write(ogg)
+
+    def _stream_pcm(self, text: str, voice: str, speed: float) -> None:
+        """POST /tts with format "pcm": raw 24kHz int16 LE mono, sent block by
+        block as Kokoro renders it, so the first audio leaves before the rest
+        of the text is synthesized.
+
+        Errors before the first block get the same JSON responses as the OGG
+        path. After the 200 is out a failure can no longer change the status,
+        so the response ends WITHOUT the closing zero-length chunk: an HTTP
+        client reads that as a truncated body (IncompleteRead), never as a
+        clean short reply. The request deadline is the OGG one, applied to
+        synthesis progress, not to how fast the client reads."""
+        import queue
+
+        stream = PcmStream()
+        deadline = time.monotonic() + TTS_REQUEST_TIMEOUT_S
+        try:
+            future = _tts_pool.submit(
+                _run_pcm_stream, text, voice, speed, stream, timeout=TTS_REQUEST_TIMEOUT_S
+            )
+        except LaneBusy:
+            self._send_json(503, {"ok": False, "reason": "busy"})
+            return
+
+        def _next():
+            # A queued job that expires never runs, so it can never fill the
+            # stream; surface the lane's own verdict instead of waiting out
+            # the deadline.
+            while True:
+                try:
+                    return stream.next(min(0.25, max(0.0, deadline - time.monotonic())))
+                except queue.Empty:
+                    if future.done() and future.exception() is not None:
+                        return future.exception()
+                    if time.monotonic() >= deadline:
+                        return FutureTimeout()
+
+        first = _next()
+        if isinstance(first, BaseException):
+            stream.cancel()
+            future.cancel()
+            self._send_json(*_synthesis_error(first))
+            return
+
+        # Chunked transfer needs HTTP/1.1 on this response only; the server
+        # stays HTTP/1.0 (one request per connection) everywhere else.
+        self.protocol_version = "HTTP/1.1"
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", f"audio/pcm;rate={TTS_SAMPLE_RATE};encoding=s16le;channels=1")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.send_header("X-Voice-Sample-Rate", str(TTS_SAMPLE_RATE))
+        self.send_header("X-Voice-Voice", voice)
+        self.end_headers()
+        item = first
+        try:
+            # A reader that stops reading must not pin this thread forever.
+            self.connection.settimeout(max(30.0, TTS_REQUEST_TIMEOUT_S))
+            while True:
+                if isinstance(item, BaseException):
+                    _log(f"synth: PCM stream failed mid-reply ({type(item).__name__}: {str(item)[:200]})")
+                    stream.cancel()
+                    return  # no closing chunk: the client sees a truncated body
+                if isinstance(item, tuple):
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                    return
+                self.wfile.write(b"%x\r\n" % len(item) + item + b"\r\n")
+                self.wfile.flush()
+                item = _next()
+        except OSError:
+            stream.cancel()  # client went away; stop at the next block
 
 
 def _parse_multipart(body: bytes, content_type: str):

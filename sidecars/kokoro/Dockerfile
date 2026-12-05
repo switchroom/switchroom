@@ -104,10 +104,13 @@ RUN set -eux; \
 # CUDA host — the confirmed root cause of slow synth. We uninstall that CPU
 # wheel and install `onnxruntime-gpu` instead so the ONNX/TTS path can use
 # CUDAExecutionProvider (server.py builds the InferenceSession with an
-# explicit CUDA->CPU provider list + graceful fallback). onnxruntime-gpu 1.20.x
+# explicit CUDA->CPU provider list + graceful fallback). onnxruntime-gpu 1.26.x
 # is built for CUDA 12.x + cuDNN 9, matching this image's
 # nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04 base — no extra CUDA libs are
 # needed (STT/CTranslate2 already proves CUDA 12 + cuDNN 9 runtime are present).
+# 1.26.0 is the LAST CUDA 12 release: from 1.27.0 the CUDA provider links
+# libcublas.so.13 / libcudart.so.13, so a bump past 1.26 needs the CUDA 13
+# question answered for ctranslate2 too (4.9.x still dlopens libcublas.so.12).
 # NB: keep the base on CUDA 12 / cuDNN 9 — onnxruntime-gpu (and ctranslate2 for
 # STT) have no CUDA-13 wheels, so a CUDA-13 base would silently drop TTS+STT to
 # CPU (server.py's graceful fallback hides it) or fail to load the provider.

@@ -1,10 +1,13 @@
 # Runtime roots copied from the upstream voice sidecar Dockerfile at
 # fa05da221514fd83512e95150aab75e999eed636. requirements.lock freezes
 # the transitive resolution for linux/amd64 Python 3.12.
-faster-whisper==1.0.3
+faster-whisper==1.2.1
+# CTranslate2 is faster-whisper's CUDA engine. Pinned directly so a bump is
+# deliberate: 4.9.x still dlopens libcublas.so.12 (CUDA 12 / cuDNN 9).
+ctranslate2==4.9.2
 huggingface_hub==0.25.2
 requests==2.32.3
-kokoro-onnx==0.5.0
+kokoro-onnx==0.6.1
 misaki==0.9.4
 num2words==0.5.14
 spacy==3.8.7

@@ -1,2 +1,4 @@
 # Installed after removing kokoro-onnx's CPU onnxruntime dependency.
-onnxruntime-gpu==1.20.2
+# 1.26.0 is the newest CUDA 12 build: 1.27.0 onward link libcublas.so.13 and
+# libcudart.so.13 (CUDA 13), which this cuda:12.9 base does not ship.
+onnxruntime-gpu==1.26.0
