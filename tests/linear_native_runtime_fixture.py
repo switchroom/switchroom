@@ -72,6 +72,7 @@ class NativeRuntimeFixture(unittest.IsolatedAsyncioTestCase):
         runner._session_key_for_source = lambda source: self.store._generate_session_key(source)
         runner._adapter_flag = lambda *args: False
         runner._adapter_profile_for_source = lambda source: None
+        runner._authorization_home_for_source = lambda source: None
         runner._is_user_authorized_for_source = lambda source, **kwargs: source.user_id in self.allowed
         self.authority = await initialize_session_authority(runner, profile_id=str(self.home), instance_id="first")
         self.scheduled = []
