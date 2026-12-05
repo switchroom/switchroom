@@ -232,7 +232,7 @@ class LinearOperatorTests(unittest.TestCase):
                 ("blocked", [("blocked", ci, 0), ("worker_result", {"exit_code": 130}, 1)]),  # stuck: 90 + 15 min passed
                 ("blocked", [("blocked", self.parked_on("CI gate: o/r@" + "a" * 40), 0)]),  # default 3 h window: in progress
                 ("triage", [("block_loop_detected", ci, 0)]),  # the loop breaker keeps the same wait
-                ("blocked", [("blocked", self.parked_on("Waits on ABC-12 closing"), 0)]),  # dependency: 24 h window
+                ("blocked", [("blocked", self.parked_on("Waits on: ABC-12"), 0)]),  # dependency: default 3 h window
                 ("blocked", [("blocked", ci, 0), ("unblocked", None, 10), ("blocked", {"reason": "need a decision",
                                                                                      "kind": "needs_input"}, 20)]),
                 ("ready", [("blocked", ci, 0), ("unblocked", None, 10)]),  # resumed

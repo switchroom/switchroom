@@ -46,6 +46,7 @@ AGE_LIMIT = 7 * 86_400  # undelivered writes older than this are no longer liste
 
 PARK_GRACE = 15 * 60  # a park this far past its window was not resumed by the gateway (HF-823)
 PARK_LIFECYCLE = ("blocked", "block_loop_detected", "unblocked", "promoted")  # core's _LIFECYCLE, as in bridge.py
+WAIT_LIFECYCLE = PARK_LIFECYCLE + ("scheduled",)  # a native scheduled wait (HF-889), as in bridge.py
 STUCK_PARK = ("Check the gateway log for external_wait.resume on this task, then resume or stop the task "
           "on its board.")
 
@@ -82,27 +83,37 @@ def native_board_of(path: Path) -> str | None:
         pass
     return None
 
-def _park(native: sqlite3.Connection, task_id: str, now: float) -> tuple[float, str, bool] | None:
-    """(parked at, why, stuck) for a task whose standing block is a wait the gateway resumes, else None."""
+def _park(native: sqlite3.Connection, task_id: str, now: float,
+          plugins_root: Path | None = None) -> tuple[float, str, bool] | None:
+    """(parked at, why, stuck) for a task whose standing park is a wait the gateway resumes, else None.
+
+    Stuck: still parked PARK_GRACE past its window, or a delivery-only wait whose gates already
+    hold on this agent and that is still parked PARK_GRACE after the gateway's next recheck."""
     task = _rows(native, "SELECT status FROM tasks WHERE id = ?", task_id)
-    if not task or task[0]["status"] not in ("blocked", "triage"):
+    if not task or task[0]["status"] not in ("blocked", "triage", "scheduled"):
         return None
     last = _rows(native, "SELECT kind, payload, created_at FROM task_events WHERE task_id = ? AND kind IN "
-                 f"({','.join('?' * len(PARK_LIFECYCLE))}) ORDER BY id DESC LIMIT 1", task_id, *PARK_LIFECYCLE)
-    if not last or last[0]["kind"] not in ("blocked", "block_loop_detected"):
+                 f"({','.join('?' * len(WAIT_LIFECYCLE))}) ORDER BY id DESC LIMIT 1", task_id, *WAIT_LIFECYCLE)
+    if not last or last[0]["kind"] not in ("blocked", "block_loop_detected", "scheduled"):
         return None
     try:
         payload = json.loads(last[0]["payload"] or "{}")
     except (TypeError, ValueError):
         return None
-    wait = waits.parse(payload) if isinstance(payload, dict) else None
+    wait = waits.parse_event(last[0]["kind"], payload) if isinstance(payload, dict) else None
     if not wait:
         return None
-    window = max(gate["window"] for gate in wait["ci"]) if wait["ci"] else waits.CI_MAX_WINDOW
+    windows = [gate["window"] for gate in wait["ci"]] + ([wait["window"]] if wait["issues"] or wait["gates"] else [])
+    window = max(windows)
     since, what = float(last[0]["created_at"]), "CI" if wait["ci"] else "a dependency"
+    state = "scheduled" if last[0]["kind"] == "scheduled" else "blocked"
     if now - since > window + PARK_GRACE:
-        return since, (f"parked on {what} and still blocked {int((now - since - window) // 60)} min "
+        return since, (f"parked on {what} and still {state} {int((now - since - window) // 60)} min "
                        "past its window; the gateway did not resume it"), True
+    root = plugins_root or waits.PLUGINS_ROOT
+    if (wait["gates"] and not wait["ci"] and not wait["issues"] and now - since > waits.EXTERNAL_WAIT_GAP + PARK_GRACE
+            and all(waits.gate_met(root, path, text) for path, text in wait["gates"])):
+        return since, f"parked on a delivery that already reached this agent and still {state}; the gateway did not resume it", True
     return since, f"parked on {what}", False
 
 def _parks(db: sqlite3.Connection, boards: Callable[[str], Path | None], now: float, add,
@@ -110,9 +121,9 @@ def _parks(db: sqlite3.Connection, boards: Callable[[str], Path | None], now: fl
            board_of: Callable[[Path], str | None] | None = None) -> None:
     """Tasks parked on CI or a dependency: in progress inside the window, an operator item past it.
 
-    The gateway rechecks a CI park every two minutes and resumes it once CI on its head finishes or
-    its window passes, so a CI park still blocked PARK_GRACE past its window is stuck. A dependency
-    park with no CI gate has no window of its own; it counts as stuck past waits.CI_MAX_WINDOW.
+    The gateway rechecks a wait every two (CI) or five minutes and resumes it once what it waits on
+    is done or its window passes (HF-889: every wait has one), so a park still standing PARK_GRACE
+    past its window, or a met delivery gate not resumed, is stuck (``_park``).
     Bound tasks are listed under their issue. With ``board_names``, every other blocked or triaged
     task assigned to ``profile`` on those boards is checked too (HF-827): this gateway resumes
     exactly those, and one it did not resume is listed with no issue. Each database is read once,
@@ -142,7 +153,7 @@ def _parks(db: sqlite3.Connection, boards: Callable[[str], Path | None], now: fl
         with closing(_read(seen["path"])) as native:
             tasks = list(dict.fromkeys(seen["bound"]))
             if seen["scan"]:
-                tasks += [("", row["id"]) for row in _rows(native, "SELECT id FROM tasks WHERE status IN ('blocked', 'triage') "
+                tasks += [("", row["id"]) for row in _rows(native, "SELECT id FROM tasks WHERE status IN ('blocked', 'triage', 'scheduled') "
                                                                     "AND assignee = ? ORDER BY id", profile)
                           if row["id"] not in bound_ids]
             for issue, task_id in tasks:
