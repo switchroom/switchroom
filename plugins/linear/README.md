@@ -631,41 +631,61 @@ answering, or any newer event on the task leaves it parked; core's own release a
 is not followed by another unblock. People's blocks, Stops and handoff pauses are never
 touched.
 
-A worker's `kanban_block` of `kind: dependency` on work that is not a native parent (core re-kinds
-it to `needs_input` with `requested_kind: dependency`) shows as "Waiting for a dependency ... Blocked
-on LIFE-646" when its reason names Linear issue keys or carries one `Delivery gate: <plugin>/<file>
-contains <text>` line (`waits.py`), never as "Waiting on you". Every five minutes the plugin reads
-the named issues (read-only) and checks the gate against the mounted plugin files; once every issue
-is Done or Canceled and every gate holds it makes one plain core unblock while that block is still
-the newest event (a Stop that lands in between is blocked again), decided once per block. A newer event on the task, an unreadable issue or a dependency block naming
-nothing checkable leaves it blocked. A delegate write held as uncertain is settled as applied when a
-fresh read of the issue shows the delegate it intended (the operator's `resolve ... applied`, with
-that readback as evidence).
+A worker that waits on the world parks with native `kanban_schedule` (HF-889): `scheduled` is
+waiting on time or an external event, not on a person, so it writes no `blocked` event, no
+needs-input label, no block-loop count and no Desktop "Task blocked" toast. The reason names what
+it waits on, one line each (`waits.py`; a list bullet, bold or backticks around the label or target
+are fine, and `within <n>m|<n>h` may follow on the same or the next line):
 
-A worker parks on CI (HF-800) the same way, with one reason line per target: `CI gate: <PR URL>`
-or `CI gate: <OWNER/REPO>@<sha>`, optionally `within 90m` (default 3 h, at most 24 h). Linear
-shows it In Review, "Waiting for CI on ...". The parked task holds no worker and makes no model
-call. Every two minutes the plugin reads the PR head, the exact-head Actions runs and the commit
-statuses over `gh api repos/...` (so per-owner token routing applies), and once all of them have
-finished or the window has passed it writes a native `CI verdict: passed | failed | timed out`
-comment with one line per run, then makes one plain unblock while that comment is the only
-event since the block. A Stop or answer that lands first wins, and the comment stays as
-information. Up to 20 CI parks per task resume this way.
+- `CI gate: <PR URL>` or `CI gate: <OWNER/REPO>@<sha>` (a PR link may carry `/files`, `/checks`,
+  a query or fragment, or be a markdown link);
+- `Delivery gate: <plugin>/<file> contains <exact text>` (quote the text to keep punctuation);
+- `Waits on: <KEY>, <KEY>` (keys or Linear issue links; keys anywhere else in the reason, such as
+  UTF-8 or SHA-256 in prose, are never issue waits).
 
-These waits are quiet (HF-850). Where Core has the `kanban_wait_claim` hook, the plugin claims each
-CI, delivery-gate or issue wait on this profile's own task as the worker writes it; Core records it
-as a board hold (`source: external_wait`): no "blocked; needs attention" chat ping, no wake of the
-orchestrator, and no count toward the block-loop breaker, so repeated parks never reach triage.
-Linear still shows the wait and the verdict. A real question, a dependency block naming nothing
-checkable, the 21st CI park on a task and every wait under `specialist_scope` are not claimed and
-alert as before. On a Core without the hook a repeated park lands in triage through the block-loop
-breaker and resumes the same way.
+Every wait has a window: per CI target, and one for the issue and delivery part, default 3 h, at
+most 24 h. The plugin rechecks a wait every two minutes with a CI gate, else every five: it reads
+the named issues (read-only; a key Linear does not know is dropped), checks each delivery gate
+against the mounted plugin files, and, once those are settled, reads the PR head, the exact-head
+Actions runs and the commit statuses over `gh api repos/...` (so per-owner token routing applies).
+When everything is done, or what is left has run out of window, it writes one native verdict
+comment where there is something to read (`CI verdict: passed | failed | timed out` with one line
+per run, and `Wait verdict: timed out` naming what was still pending), then makes one guarded core
+unblock while nothing has superseded the wait. A review run's own wait goes back to review: the
+card is unassigned while parked (so no implementer run can claim it), unblocked and handed back to
+review with this profile as reviewer. Up to 20 CI parks per task resume this way.
+
+Only a Stop, an answer or follow-up this plugin delivered, a new park or block, an unblock or a
+release supersedes a wait. The worker's own notes and plan updates, other comments, links, edits,
+attachments, reassignment and the parking run winding down do not (they used to wedge parks for
+hours). A resume that raced such an event, or failed, is tried again at the next recheck; the
+event-guarded unblock never applies twice and the verdict is written once per park.
+
+Nothing about a wait is written on the Linear issue: no "Waiting for a dependency" and no "CI
+passed" comment. A CI wait shows In Review and a delivery or issue wait In Progress; an Agent
+Session that owns reporting gets one plain step when the wait starts and when it ends. Only a real
+human question (`kanban_block` with `needs_input`) reads "Waiting on you".
+
+Older workers parked with `kanban_block` `kind: dependency`, which core re-kinds to `needs_input`
+(`requested_kind: dependency`) when no native parent is open. Those legacy parks are read and
+resumed the same way until none remain. Where Core has the `kanban_wait_claim` hook (HF-850) the
+plugin still claims such a CI, delivery-gate or issue wait on this profile's own task, so Core
+records it as a board hold (`source: external_wait`) with no ping and no loop count. A dependency
+block naming nothing checkable, the 21st CI park on a task and every wait under
+`specialist_scope` are not claimed and alert as before.
+
+The bridge's own new card for an issue is created ready with no assignee and assigned to this
+profile once it is bound (HF-889): nothing dispatches an unassigned card and core records no
+`blocked` event for it. Work recorded as done from chat is completed without ever being assigned.
+Where the profile sets `kanban.default_assignee` (the dispatcher would assign and start an
+unassigned card), creation falls back to the earlier parked creation (logged once).
 
 A park on a task no Linear issue is bound to (HF-827), such as a follow-up the agent created
 itself, resumes the same way: once a minute the plugin reads this profile's blocked and triaged
 tasks on every board of its home and decides each unbound wait exactly as above, with nothing
 written to Linear. `hermes linear status` lists such a park as `- [<board>:<task>]`, and as an
-operator item once it is still blocked 15 minutes past its window.
+operator item once it is still parked 15 minutes past its window, or once its delivery gate already
+holds on this agent and it was not resumed.
 
 A finished native task is Done in Linear (Ken's F28 decision, 23 Nov 2026): its closing response completes the Agent Session and points to the closing issue comment, which carries the worker's summary, its evidence links and, for each PR named as evidence, a `Pull request: <url> (<state>)` line read from GitHub at close (merged, closed without merging, or open with its checks passed, failed or still running; no state when GitHub would not say). Checks are read from GitHub Actions only, never check runs (a fine-grained token cannot be granted Checks access): the workflow runs on the exact head and their latest-attempt jobs. When the base branch's rules or protection name required checks, each must be a GitHub Actions job of that name, so a PR can also read "open, a required check did not run" or "open, a required check is outside github actions"; with no required checks readable, every Actions run on the head counts. PR checks gate nothing and nothing waits on them: there are no In Review acceptance waits, rechecks or "Verifying" keepalives. A run that shows no evidence at all (no link and no meaningful local summary) still goes to Blocked. Closeouts an older build left waiting (its In Review acceptance wait, or its Blocked "pull request could not be verified" closeout) are closed out again once, through the same path, as Done; an older build's queued "Verifying" keepalive is dropped unsent. A session Linear opens after the work already finished (for example `record_done` from chat) gets the result, summary and evidence links, as its reply. Work archived or cancelled without a verified outcome posts nothing; a
 started state this app set (In Progress, Blocked, In Review) becomes Todo, since no agent is

@@ -53,8 +53,19 @@ The reviewer starts with no author context and is read-only on the branch.
 3. Wait for required checks on that exact head. Pending is not green. Do not hold a worker in a
    `sleep` loop or a blocking watch call: where the repository allows auto-merge, arm it bound to
    the reviewed SHA once the review passes (`gh pr merge <url> --auto --match-head-commit <sha>
-   --<method>`); inside a native task, park on CI with a `CI gate:` block (see
-   `linear-work-tracking`) and continue from its verdict when the task resumes.
+   --<method>`); inside a native task, park on CI with `kanban_schedule` and a `CI gate:` line
+   (see `linear-work-tracking`) and continue from its verdict when the task resumes in review.
+
+   Read CI only from GitHub Actions runs and jobs for that SHA: `gh run list --commit <sha>
+   --json databaseId,workflowName,status,conclusion,headSha` and `gh run view <id> --json
+   headSha,status,conclusion,jobs`. Never use `gh pr checks`, `gh run watch`,
+   `statusCheckRollup` or the check-runs and commit-status endpoints: they read the Checks API,
+   which a fine-grained token cannot be granted, so they fail with 403 even when CI is green.
+   The verdict fails closed. Green means the run list for that SHA is not empty, every run's
+   `headSha` is that SHA, every run is `completed` with `conclusion: success`, and every
+   required job succeeded. An empty list means CI has not started. Queued, in progress,
+   cancelled, timed out, action required, failed or a SHA mismatch are not green. A 403 on an
+   Actions read is a blocker to report, never a reason to fall back to another API.
 4. **PASS:** merge with the repository's required method (rebase, squash or merge commit, from
    repository settings or `AGENTS.md`), bound to the reviewed commit:
 

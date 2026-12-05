@@ -520,6 +520,18 @@
       ]
     },
     {
+      "id": "onepassword-connect",
+      "target": "standalone_public_plugin",
+      "default_enabled": false,
+      "default_role": "off",
+      "conditions": [
+        "generic_configuration",
+        "independent_tests",
+        "license_review",
+        "no_deployment_identity"
+      ]
+    },
+    {
       "id": "tooling-policy-hook",
       "target": "standalone_public_plugin",
       "default_enabled": false,

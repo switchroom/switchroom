@@ -74,11 +74,25 @@ jobs:
           context: sidecars/kokoro
           file: sidecars/kokoro/Dockerfile
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Anything that does not publish loads the image so the tests below
+          # can run in it; a published build is pulled back by digest.
+          load: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
           tags: ${{ env.IMAGE_REPOSITORY }}:sha-${{ github.sha }}
           build-args: |
             VCS_REF=${{ github.sha }}
           provenance: false
           sbom: false
+      - name: Sidecar tests in the built image
+        # The sidecar's own unit tests need its pinned runtime (numpy, misaki,
+        # kokoro-onnx, faster-whisper), so they run inside the image they
+        # describe. A published build stays unattested if they fail.
+        env:
+          IMAGE: ${{ steps.push.outputs.digest != '' && github.event_name == 'push' && format('{0}@{1}', env.IMAGE_REPOSITORY, steps.push.outputs.digest) || format('{0}:sha-{1}', env.IMAGE_REPOSITORY, github.sha) }}
+        run: |
+          docker run --rm --network none --entrypoint python3 \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$GITHUB_WORKSPACE/sidecars/kokoro:/src:ro" -w /src \
+            "$IMAGE" -m unittest discover -s /src -p 'test_*.py' -v
       - name: Attest
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

@@ -1,5 +1,5 @@
 name: kokoro-voice
-version: 1.0.0
+version: 1.1.0
 description: Local Kokoro TTS and faster-whisper sidecar providers.
 author: Hermes Fleet Contributors
 kind: backend

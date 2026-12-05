@@ -112,9 +112,11 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         remember = fixture.bridge.store.remember_conversation_input
         def commit_consumer(*args, **kwargs):
             staged = fixture.bridge.store.get(fixture.ISSUE)
-            self.assertEqual(fixture.board.get(staged['task_id']).status, 'blocked')
+            held = fixture.board.get(staged['task_id'])  # HF-889: held unassigned, the dispatcher skips it
+            self.assertEqual((held.status, held.assignee), ('ready', None))
+            from hermes_cli.kanban_db_dispatch import dispatch_once
             with fixture.board.conn() as conn:
-                self.assertIsNone(kb.claim_task(conn, staged['task_id']))
+                self.assertIn(staged['task_id'], dispatch_once(conn, dry_run=True).skipped_unassigned)
             return remember(*args, **kwargs)
         with patch.object(fixture.bridge.store, 'remember_conversation_input', side_effect=commit_consumer):
             await fixture.deliver('delegated-choice', 'Use clarify to choose Blue or Green, then confirm.', action='created')
