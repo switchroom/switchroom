@@ -346,7 +346,7 @@ jobs:
           assert pathlib.Path("/opt/hermes/bin/tooling-policy-hook").is_file()
           assert pwd.getpwnam("hermes").pw_uid == 1000
           assert subprocess.check_output(["gh", "--version"], text=True).split()[2] == "2.106.1"
-          assert metadata.version("honcho-ai") == "2.9.0"
+          assert metadata.version("honcho-ai") == "2.11.0"
           subprocess.check_call(["/opt/hermes/.venv/bin/python", "/opt/hermes-fleet/bin/verify-honcho-runtime.py"])
           subprocess.check_call(["/opt/hermes/.venv/bin/python", "/opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py", "/opt/hermes/plugins/memory/honcho", "/opt/hermes"])
           assert shutil.which("codex")
@@ -929,7 +929,7 @@ jobs:
           assert pathlib.Path("/opt/hermes/bin/tooling-policy-hook").is_file()
           assert pwd.getpwnam("hermes").pw_uid == 1000
           assert subprocess.check_output(["gh", "--version"], text=True).split()[2] == "2.106.1"
-          assert metadata.version("honcho-ai") == "2.9.0"
+          assert metadata.version("honcho-ai") == "2.11.0"
           subprocess.check_call(["/opt/hermes/.venv/bin/python", "/opt/hermes-fleet/bin/verify-honcho-runtime.py"])
           subprocess.check_call(["/opt/hermes/.venv/bin/python", "/opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py", "/opt/hermes/plugins/memory/honcho", "/opt/hermes"])
           assert shutil.which("codex")
