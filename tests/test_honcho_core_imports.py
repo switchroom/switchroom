@@ -12,8 +12,8 @@ patcher = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(patcher)
 
 INIT = "import re\nfrom agent.skill_commands import extract_user_instruction_from_skill_message\nX = 1\n"
-CLIENT = ("import json\nfrom hermes_state_common import TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM\n"
-          "_AUTO = frozenset({TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM})\n")
+# Plugin 1.3.0's client.py imports nothing from hermes_state_common; the patch must leave it alone.
+CLIENT = "import json\nfrom agent.secret_scope import get_secret\n"
 
 
 def _plugin(tmp: Path, init: str = INIT, client: str = CLIENT) -> Path:
@@ -25,7 +25,7 @@ def _plugin(tmp: Path, init: str = INIT, client: str = CLIENT) -> Path:
 
 
 class HonchoCoreImportPatch(unittest.TestCase):
-    def test_both_imports_move_to_their_current_homes(self):
+    def test_the_skill_import_moves_to_its_current_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             plugin = _plugin(Path(tmp))
             patcher.patch(plugin)
@@ -33,27 +33,17 @@ class HonchoCoreImportPatch(unittest.TestCase):
             client = (plugin / "client.py").read_text(encoding="utf-8")
         self.assertIn("from session_rules.turns import extract_user_instruction_from_skill_message\n", init)
         self.assertNotIn("agent.skill_commands", init)
-        self.assertIn("from persistence.conversation.sessions import TitleSource\n", client)
-        self.assertNotIn("hermes_state_common", client)
-        self.assertTrue(init.endswith("X = 1\n") and client.endswith("TITLE_SOURCE_LLM})\n"))
+        self.assertTrue(init.endswith("X = 1\n"))
+        self.assertEqual(client, CLIENT)
 
-    def test_the_title_sources_keep_their_string_values(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            plugin = _plugin(Path(tmp))
-            patcher.patch(plugin)
-            line = (plugin / "client.py").read_text(encoding="utf-8").splitlines()[2]
-        namespace = {"TitleSource": type("TitleSource", (), {
-            "DERIVED": type("V", (), {"value": "derived"}), "LLM": type("V", (), {"value": "llm"})})}
-        exec(line, namespace)
-        self.assertEqual((namespace["TITLE_SOURCE_DERIVED"], namespace["TITLE_SOURCE_LLM"]), ("derived", "llm"))
+    def test_only_init_is_patched(self):
+        self.assertEqual(set(patcher.REPLACEMENTS), {"__init__.py"})
 
     def test_a_pin_that_already_changed_the_import_stops_the_bake(self):
-        for init, client in ((INIT.replace("agent.skill_commands", "session_rules.turns"), CLIENT),
-                             (INIT, CLIENT.replace("hermes_state_common", "somewhere_else"))):
-            with tempfile.TemporaryDirectory() as tmp:
-                plugin = _plugin(Path(tmp), init, client)
-                with self.assertRaises(SystemExit):
-                    patcher.patch(plugin)
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = _plugin(Path(tmp), INIT.replace("agent.skill_commands", "session_rules.turns"))
+            with self.assertRaises(SystemExit):
+                patcher.patch(plugin)
 
     def test_dockerfile_repoints_before_the_seam_check(self):
         text = (ROOT / "Dockerfile").read_text(encoding="utf-8")

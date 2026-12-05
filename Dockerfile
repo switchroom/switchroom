@@ -56,18 +56,18 @@ COPY release/honcho-sdk-requirements.txt release/honcho-requirements.txt /tmp/ho
 RUN cd /opt/hermes \
     && UV="$(python3 -c 'import json; facts=json.load(open("/opt/hermes/tools/facts.json")); print("/opt/hermes/tools/"+facts["packages"]["uv"]["entry"]+"/uv")')" \
     && test -x "$UV" \
-    && "$UV" pip install --exclude-newer 2026-11-13T00:00:00Z --python /opt/hermes/.venv/bin/python --no-deps --require-hashes -r /tmp/honcho-locks/honcho-sdk-requirements.txt \
+    && "$UV" pip install --exclude-newer 2026-12-06T00:00:00Z --python /opt/hermes/.venv/bin/python --no-deps --require-hashes -r /tmp/honcho-locks/honcho-sdk-requirements.txt \
     && "$UV" venv --python /opt/hermes/.venv/bin/python /opt/honcho-cli \
-    && "$UV" pip install --exclude-newer 2026-11-13T00:00:00Z --python /opt/honcho-cli/bin/python --require-hashes -r /tmp/honcho-locks/honcho-requirements.txt \
+    && "$UV" pip install --exclude-newer 2026-12-06T00:00:00Z --python /opt/honcho-cli/bin/python --require-hashes -r /tmp/honcho-locks/honcho-requirements.txt \
     && ln -s /opt/honcho-cli/bin/honcho /usr/local/bin/honcho \
     && rm -rf /tmp/honcho-locks
 COPY --chmod=0755 scripts/verify-honcho-runtime.py /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN set -eux; \
-    sha=5c7d24b32d275bce38daedbe81feaebc31393587; \
+    sha=f7dafc6d500beab434723a4d322f2fe72fec0409; \
     archive=/tmp/honcho-plugin.tar.gz; \
     curl -fsSL --retry 3 "https://github.com/plastic-labs/honcho/archive/${sha}.tar.gz" -o "$archive"; \
-    printf '%s  %s\n' "62193f2f98d8ae53b4fd7aab4162d312a918f27cdb214b1d7146884812c7b2d0" "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' "fe93eaec3e1d6deba8b340ddd697e18a1db0a603ccbb3780caf67a27112554fc" "$archive" | sha256sum -c -; \
     mkdir -p /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho; \
     tar -xzf "$archive" -C /tmp/honcho-plugin; \
     cp -a "/tmp/honcho-plugin/honcho-${sha}/hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/; \
@@ -79,17 +79,17 @@ COPY scripts/patch-honcho-gateway-turn-filter.py /tmp/patch-honcho-gateway-turn-
 RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-gateway-turn-filter.py /opt/hermes/plugins/memory/honcho/__init__.py \
     && /opt/hermes/.venv/bin/python -c "import py_compile; py_compile.compile('/opt/hermes/plugins/memory/honcho/__init__.py', doraise=True)" \
     && rm -f /tmp/patch-honcho-gateway-turn-filter.py
-# The pinned plugin still imports two names from their pre-persistence homes; repoint them.
+# The pinned plugin still imports one name from its pre-session_rules home; repoint it.
 COPY scripts/patch-honcho-core-imports.py /tmp/patch-honcho-core-imports.py
 RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-core-imports.py /opt/hermes/plugins/memory/honcho \
-    && /opt/hermes/.venv/bin/python -m py_compile /opt/hermes/plugins/memory/honcho/__init__.py /opt/hermes/plugins/memory/honcho/client.py \
+    && /opt/hermes/.venv/bin/python -m py_compile /opt/hermes/plugins/memory/honcho/__init__.py \
     && rm -f /tmp/patch-honcho-core-imports.py
 # HF-757: profile environments resolve the SDK this image ships, and Kanban briefs are saved but never derived.
 COPY release/honcho-sdk-requirements.txt /tmp/honcho-sdk-requirements.txt
 COPY scripts/patch-honcho-sdk-floor.py scripts/patch-honcho-kanban-observation.py /tmp/
 RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-sdk-floor.py /opt/hermes/plugins/memory/honcho /tmp/honcho-sdk-requirements.txt \
     && /opt/hermes/.venv/bin/python /tmp/patch-honcho-kanban-observation.py /opt/hermes/plugins/memory/honcho/__init__.py \
-    && /opt/hermes/.venv/bin/python -m py_compile /opt/hermes/plugins/memory/honcho/__init__.py \
+    && /opt/hermes/.venv/bin/python -m py_compile /opt/hermes/plugins/memory/honcho/__init__.py /opt/hermes/plugins/memory/honcho/session.py \
     && rm -f /tmp/honcho-sdk-requirements.txt /tmp/patch-honcho-sdk-floor.py /tmp/patch-honcho-kanban-observation.py
 # The plugin imports Agent core modules at load time; fail the bake if the parent Agent lacks one.
 COPY --chmod=0755 scripts/verify-honcho-plugin-core-seams.py /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py

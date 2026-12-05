@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests" / "fixtures" / "honcho_plugin_5c7d24b_excerpt.py"
+FIXTURE = ROOT / "tests" / "fixtures" / "honcho_plugin_f7dafc6_excerpt.py"
 
 _spec = importlib.util.spec_from_file_location(
     "patch_honcho_gateway_turn_filter", ROOT / "scripts" / "patch-honcho-gateway-turn-filter.py")
@@ -107,7 +107,7 @@ class FilterBehaviour(unittest.TestCase):
     def test_unpatched_plugin_missed_the_new_forms(self):
         """Guards the fixture: the pre-patch filter really had the HF-657 gap."""
         old = _load(FIXTURE.read_text(encoding="utf-8"))
-        self.assertFalse(old(WRAPPERS["heartbeat"]))
+        self.assertTrue(old(WRAPPERS["heartbeat"]))  # plugin 1.3.0 skips heartbeats itself
         self.assertFalse(old(WRAPPERS["process_completed"]))
         self.assertFalse(old(WRAPPERS["system_continue"]))
         self.assertFalse(old(WRAPPERS["internal_footer_tail"]))
