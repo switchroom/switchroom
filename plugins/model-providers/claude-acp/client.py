@@ -51,11 +51,11 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.330 (stable channel). Opus 5.5 remains the existing opus / opus[1m] slot.
+# Reviewed 2.1.332 (stable channel). Opus 5.5 remains the existing opus / opus[1m] slot.
 # The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
-_REVIEWED_CLAUDE_CODE_VERSION = "2.1.330"
-_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "f390eaa0814e6a1bff74cbb47acb74cb9c89d30ced809fe0af5af00c7bfe8ebb"
-_REVIEWED_SDK_TOOLS_SHA256 = "e547a65c012d3450e4d6b9783e8753f0c421557d89357b535e0e6372e4827cac"
+_REVIEWED_CLAUDE_CODE_VERSION = "2.1.332"
+_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+_REVIEWED_SDK_TOOLS_SHA256 = "587eb3292411588a455b191f54281ca0ea24728e1a0e59ab7d2c6b83ea456bb0"
 _DISCOVERY_TOOLS = ("ToolSearch",)
 # Claude.ai cloud connectors only hydrate when the full Claude Code preset is
 # selected. Deny every native tool in the reviewed, pinned Claude Code release;
@@ -179,6 +179,20 @@ _NATIVE_TOOL_DENY = (
     "ResolvePluginMcpServer",
     "LinkPluginModule",
     "CheckPlainCall",
+    # Session-host handler/helper names first present in the 2.1.331 executable (not in the SDK
+    # tool-input union; SDK diff adds only the listedKind field). Denied defensively, not approved.
+    "CheckModThemeFile",
+    "RunModFsStore",
+    "MeetsDiskGuard",
+    "ListAgentMcpServers",
+    "ReadModVcs",
+    "RelayInlineMcpMessage",
+    "StoreQuietOutputs",
+    "McpTaskCheckTool",
+    "McpTaskShowQuestionTool",
+    # Session-host handler name first present in the 2.1.332 executable (SDK unchanged from
+    # 2.1.331). Denied defensively, not approved.
+    "SendScreenedFiles",
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
 _CONNECTOR_WILDCARD = "mcp__claude_ai_*"
