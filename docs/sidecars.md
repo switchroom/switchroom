@@ -110,6 +110,15 @@ egress network no agent joins for the one-time weight download, and point the
 agents at `HERMES_KOKORO_SIDECAR_URL=http://voice:8126` with the same token as
 its `VOICE_SIDECAR_TOKEN`.
 
+Its pronunciation fixes live in `sidecars/kokoro/overrides.json`. Each entry
+lists how speech-to-text should hear it, and CI speaks every entry and
+transcribes it back. To find the next words to fix, the sidecar counts the
+words its English phonemizer had to guess (single words only, never the reply
+text; per day, 35 days, in `pronunciation/unknown-words.json` under the model
+cache). `GET /tts/unknown-words?days=7&limit=20` with the voice token returns
+the top list, and `sidecars/kokoro/unknown_words_report.py` prints it for a
+weekly scheduled job. `VOICE_TTS_UNKNOWN_WORDS=0` turns the counting off.
+
 **Honcho.** Switchroom references the upstream Honcho image by digest and never
 vendors its source; Honcho is AGPL-3.0. Its summariser, deriver, dreaming and
 embeddings call a language model. That model must come from a provider the
