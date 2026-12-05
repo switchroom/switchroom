@@ -2574,7 +2574,8 @@ class Bridge:
         if payload.get("takeover_from") and not self._chat_admission_allowed(issue_id, payload, issue, since=since):
             return False
         self.store.native_intent_prepare(key, {"issue_id": issue_id, "task_id": row["task_id"], "park_event_id": hold})
-        released = adapter.release_hold(row["task_id"], hold)
+        release = getattr(adapter, "release_hold", None) or adapter.resume_wait  # adapters without the unassigned hold
+        released = release(row["task_id"], hold)
         self.store.native_intent_settle(key, {"state": "applied" if released else "reconcile"})
         diag.evt("claim.decision", "routed" if released else "skipped", "-" if released else "native_changed",
                  iss=issue_id, task=row["task_id"])
