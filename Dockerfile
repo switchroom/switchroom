@@ -79,11 +79,6 @@ COPY scripts/patch-honcho-gateway-turn-filter.py /tmp/patch-honcho-gateway-turn-
 RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-gateway-turn-filter.py /opt/hermes/plugins/memory/honcho/__init__.py \
     && /opt/hermes/.venv/bin/python -c "import py_compile; py_compile.compile('/opt/hermes/plugins/memory/honcho/__init__.py', doraise=True)" \
     && rm -f /tmp/patch-honcho-gateway-turn-filter.py
-# The pinned plugin still imports one name from its pre-session_rules home; repoint it.
-COPY scripts/patch-honcho-core-imports.py /tmp/patch-honcho-core-imports.py
-RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-core-imports.py /opt/hermes/plugins/memory/honcho \
-    && /opt/hermes/.venv/bin/python -m py_compile /opt/hermes/plugins/memory/honcho/__init__.py \
-    && rm -f /tmp/patch-honcho-core-imports.py
 # HF-757: profile environments resolve the SDK this image ships.
 COPY release/honcho-sdk-requirements.txt /tmp/honcho-sdk-requirements.txt
 COPY scripts/patch-honcho-sdk-floor.py /tmp/

@@ -5,38 +5,18 @@ Each entry says what is patched, which upstream report tracks the real fix, and
 when the patch comes out. A patch whose removal condition is met should be
 removed in its own small PR.
 
-## Honcho plugin: repoint a Hermes core import
+## Removed: Honcho plugin core-import repoint
 
-- **Patch:** `scripts/patch-honcho-core-imports.py`, run by the `Dockerfile`
-  right after the pinned `plastic-labs/honcho` plugin is copied in. Tests:
-  `tests/test_honcho_core_imports.py`.
-- **Why:** Hermes Agent's refactor moved a name the plugin imports when it
-  loads. On current Hermes the plugin fails with `ImportError` and Honcho
-  memory is off.
-
-  | Plugin file | Old import | Current home |
-  | --- | --- | --- |
-  | `__init__.py` | `agent.skill_commands.extract_user_instruction_from_skill_message` | `session_rules.turns.extract_user_instruction_from_skill_message` (same signature) |
-
-- **Upstream:** [plastic-labs/honcho#1615](https://github.com/plastic-labs/honcho/issues/1615).
-  Plugin PRs there are limited to maintainers, so the issue is the tracking
-  point. Checked on 2026-11-18: plugin `main` (ccec469, plugin 1.2.0) still
-  fails against Hermes Agent `main` (f7e2898) and loads with this patch applied.
-  Plugin 1.3.0 (pinned at Honcho v3.8.0 commit `f7dafc6`) dropped the
-  `hermes_state_common` import, so the `client.py` repoint is gone; the
-  `agent.skill_commands` import in `__init__.py` is still there.
-- **Remove when** the plugin revision pinned in the `Dockerfile` imports the
-  name from its current home, or falls back to them. Then delete the script,
-  its `Dockerfile` step, its test and its entry in
-  `scripts/fleet-image-change-scope.py`. The plugin core-seam check that runs
-  after it (`scripts/verify-honcho-plugin-core-seams.py`) stays, and is what
-  proves the new pin loads.
-- **Pin-bump check:** the script fails the bake when an old import line is gone,
-  which forces this review. It matches by substring, so an upstream fix that
-  keeps the old import as an indented fallback (`try:` new path,
-  `except ImportError:` old path) still matches and gets patched instead of
-  failing. When bumping the plugin pin, read both import sites by hand, not just
-  the bake result.
+`scripts/patch-honcho-core-imports.py` repointed plugin imports that a Hermes
+storage refactor had moved
+([plastic-labs/honcho#1615](https://github.com/plastic-labs/honcho/issues/1615)).
+Hermes restored them on its side
+([NousResearch/hermes-agent#157478](https://github.com/NousResearch/hermes-agent/pull/157478),
+in v0.23.3: `agent.skill_commands` re-exports
+`extract_user_instruction_from_skill_message`), and plugin 1.3.0 dropped the
+`hermes_state_common` import. The unpatched 1.3.0 plugin loads against the
+pinned core; `verify-honcho-plugin-core-seams.py` still fails the bake if a
+future core move breaks a plugin import.
 
 ## Removed: Kanban observation patch (HF-757)
 
