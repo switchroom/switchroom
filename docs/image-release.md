@@ -63,7 +63,7 @@ This workflow performs **no production deployment**. It does not modify profile 
 
 ## Claude ACP compatibility
 
-ACP `0.115.0` uses Claude Agent SDK `0.3.331` and ACP SDK `2.12.0`; the launcher
+ACP `0.115.0` uses Claude Agent SDK `0.3.333` and ACP SDK `2.12.0`; the launcher
 continues to select the separately pinned Claude Code `2.1.332` executable. On
 that release the ACP `opus[1m]` slot remains the existing Opus slot; the adapter
 does not offer `claude-opus-5-5`. `allowDangerouslySkipPermissions` stays
@@ -94,7 +94,7 @@ Agent source and checks context resolution, aliases and override precedence.
 
 The native deny list keeps every previously denied name, including
 `AppifactRepl`, `FetchInboxMessage`, and `SubagentHandback`, which remain in
-the reviewed executable. It also denies new native tools from 2.1.296 and the 2.1.316 additions `SubscribePR`, `SendToProject` and `SendToProjectContext`, and the 2.1.319 additions `ReadWidgetContext`, `WrapUp` and `CrossSessionMessage` (2.1.323 adds no native tool names; its Read tool only gains `image_attached`/`page` output fields), and the 2.1.325 executable constants `PlaceHookTranscript`, `ReadSessionRepo` and `RunModFs` (denied defensively; 2.1.325 otherwise only reshapes the already-denied `ProposeSkills` input), and the 2.1.332 additions `GetGoal`, `SetGoal`, `PauseGoal`, `RunModFsRange` and `WorkspaceDiffForRemote` (session goal tools and session-host constants, denied not approved; 2.1.332 otherwise only changes field docs of existing tools), including
+the reviewed executable. It also denies new native tools from 2.1.296 and the 2.1.316 additions `SubscribePR`, `SendToProject` and `SendToProjectContext`, and the 2.1.319 additions `ReadWidgetContext`, `WrapUp` and `CrossSessionMessage` (2.1.323 adds no native tool names; its Read tool only gains `image_attached`/`page` output fields), and the 2.1.325 executable constants `PlaceHookTranscript`, `ReadSessionRepo` and `RunModFs` (denied defensively; 2.1.325 otherwise only reshapes the already-denied `ProposeSkills` input), and the 2.1.330 additions `GetGoal`, `SetGoal`, `PauseGoal`, `RunModFsRange` and `WorkspaceDiffForRemote` (session goal tools and session-host constants, denied not approved; 2.1.330 otherwise only changes field docs of existing tools), and the 2.1.331 executable constants `CheckModThemeFile`, `RunModFsStore`, `MeetsDiskGuard`, `ListAgentMcpServers`, `ReadModVcs`, `RelayInlineMcpMessage`, `StoreQuietOutputs`, `McpTaskCheckTool` and `McpTaskShowQuestionTool` (denied defensively; 2.1.331 also adds the `listedKind` input field), and the 2.1.332 addition `SendScreenedFiles` (denied defensively), including
 `OfferChromeSetup`, `ListConnectors`, `PublishPlugin`, `PowerShell`, and
 `WaitForMcpServers`. Those tools are denied, not approved. `ToolSearch` stays
 available only to discover profile-authorized connectors. Review actual
