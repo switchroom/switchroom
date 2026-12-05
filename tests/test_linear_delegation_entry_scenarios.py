@@ -219,15 +219,17 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         def at_commit(*args, **kwargs):  # no worker can start before this session's input commits
             task_id = self.bridge.store.get(ISSUE)["task_id"]
             with self.board.conn() as conn:
-                parked.append((self.board.get(task_id).status, kb.claim_task(conn, task_id)))
+                from hermes_cli.kanban_db_dispatch import dispatch_once
+                task = self.board.get(task_id)
+                parked.append((task.status, task.assignee, task_id in dispatch_once(conn, dry_run=True).skipped_unassigned))
             return remember(*args, **kwargs)
         with patch.object(self.bridge.store, "remember_conversation_input", side_effect=at_commit):
             await self.ingest(self.delegation())
-        self.assertEqual(parked, [("blocked", None)])
+        self.assertEqual(parked, [("ready", None, True)])  # HF-889: held unassigned, the dispatcher skips it
         self.assertEqual(len(self.tasks()), 1)
         task = self.board.get(self.tasks()[0])
         self.assertEqual(task.status, "ready")  # released once the session input committed; the dispatcher claims it
-        self.assertEqual(self.history(task.id), ["created", "blocked", "unblocked"])  # parked until then: plain upstream block/unblock
+        self.assertEqual(self.history(task.id), ["created", "assigned"])  # held unassigned until then (HF-889)
         self.assertEqual(task.idempotency_key, f"linear:{ISSUE}")
         # No prompt: the issue title is the request the worker receives.
         self.assertIn("Requested outcome (the issue title): Count lines of code per directory", task.body)
@@ -266,7 +268,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         # The same provider input redelivered (a lost ack, a reconnect): the same task, no second admission.
         await self.ingest(event, "redelivered")
         self.assertEqual(self.tasks(), [task_id])
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertIn(task_id, self.turns[-1].channel_context)
         turns = len(self.turns)
         # This app's own delegation echo (no creator) keeps the dispatcher path: the same work.
@@ -277,7 +279,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.inbox_status(second), "imported")
         self.assertEqual(len(self.turns), turns)
         self.assertEqual(self.tasks(), [task_id])
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.said("session-2")[-1],
                          "The agent is already working on this, so nothing new was started.")
         # One owner throughout: the first session still owns it, and only one model turn ran on it.
@@ -289,7 +291,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         task_id = self.work_on()
         delivery = await self.ingest(self.delegation(), "delegated-after-chat")
         self.assertEqual(self.assert_one_owner(), task_id)
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.turns, [])  # answered as the same work; no model turn redoes it
         self.assertEqual(self.inbox_status(delivery), "imported")
         # The session Linear opened now reports the chat-started work: a thought, never a closing response.
@@ -333,9 +335,9 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
             except RuntimeError:
                 pass
         task_id = self.assert_one_owner()
-        self.assertEqual(self.history(task_id), ["created", "blocked"])
+        self.assertEqual(self.history(task_id), ["created"])
         self.reconcile()  # the service loop never starts a chat start by itself
-        self.assertEqual(self.history(task_id), ["created", "blocked"])
+        self.assertEqual(self.history(task_id), ["created"])
         return task_id
 
     async def test_person_delegation_starts_an_interrupted_chat_start_through_ingest(self):
@@ -343,7 +345,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         delivery = await self.ingest(self.delegation(), "delegated-after-crash")
         self.assertEqual(self.inbox_status(delivery), "imported")
         self.assertEqual(self.assert_one_owner(), task_id)  # the same task, now released: never a second
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.board.get(task_id).status, "ready")
         self.assertEqual(self.turns, [])
         said = self.said("session-1")
@@ -353,7 +355,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_own_echo_on_an_interrupted_chat_start_says_plainly_it_has_not_started(self):
         task_id = self.interrupted_chat_start()
         await self.ingest(self.session_event("echo-session", creator=None), "own-echo")
-        self.assertEqual(self.history(task_id), ["created", "blocked"])  # an echo is no new authority
+        self.assertEqual(self.history(task_id), ["created"])  # an echo is no new authority
         said = self.said("echo-session")
         self.assertIn("This work hasn't started yet: its setup was interrupted", said[-1])
         self.assertFalse(any("paused" in body or "nothing is needed" in body for body in said), said)
@@ -417,7 +419,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(entered.wait(), 10)
             await asyncio.gather(first, self.ingest(self.session_event("session-b", creator=None), "b"))
         task_id = self.assert_one_owner()
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-a")
         self.assertEqual(len(self.turns), 1)  # only the session that started it gets a model turn
         self.assertIn("nothing new was started", self.said("session-b")[-1])
@@ -478,7 +480,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Tracked work already started", context)
         self.assertIn("It is history now", context)
         self.assertEqual(self.tasks(), [task_id])
-        self.assertEqual(self.history(task_id).count("unblocked"), 1)  # its staged park, lifted once
+        self.assertEqual(self.history(task_id).count("assigned"), 1)  # its staged hold, released once
         self.assertEqual(self.inbox_status(delivery), "imported")  # the finite endpoint invoked the committed-input hook
 
     async def test_retried_session_linked_to_existing_board_work_answers_once(self):
