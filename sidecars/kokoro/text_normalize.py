@@ -565,12 +565,20 @@ def _dispatch_verbatim(content: str) -> str:
 
 # Ticket keys ("HF-886", "LIFE-675"): letters spelled (a 4+ letter key with a
 # vowel reads as the word), then the number digit by digit, the way people say
-# an issue key out loud.
-_TICKET_RE = re.compile(r"(?<![\w-])([A-Z]{2,6})-(\d{1,6})(?![\w-]|\.\d)")
+# an issue key out loud. Two or more digits, and never a standard or product
+# name that shares the shape ("COVID-19", "SHA-256", "UTF-8", "ISO-8601"),
+# which already has a spoken form of its own.
+_NOT_TICKETS = frozenset(
+    "COVID SARS SHA MD UTF ISO GPT MP AES RSA DES TLS SSL HTTP IPV IP RFC ECMA "
+    "IEEE ANSI BS AS NZS EN DIN USB PCI DDR LTE WPA CAT ES AU".split()
+)
+_TICKET_RE = re.compile(r"(?<![\w-])([A-Z]{2,6})-(\d{2,6})(?![\w-]|\.\d)")
 
 
 def _ticket_words(m: re.Match[str]) -> str:
     key, number = m.group(1), m.group(2)
+    if key in _NOT_TICKETS:
+        return m.group(0)
     spoken_key = key.lower() if len(key) >= 4 and re.search(r"[AEIOU]", key) else _spell(key)
     return f"{spoken_key} {_digits(number)}"
 
@@ -745,7 +753,8 @@ _DATE_CUES = (
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 )
 _SHORT_DATE_RE = re.compile(
-    r"(?<![\w])(" + _DATE_CUES + r")(,?[ \t]+)(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])(?![\w/]|\.\d)",
+    r"(?<![\w])(" + _DATE_CUES + r")(,?[ \t]+)(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])(?![\w/]|\.\d)"
+    r"(?![ \t]+(?:of|the|a|an)\b)",
     re.IGNORECASE,
 )
 # A bare year is read as a year only after a word that makes it one ("in
@@ -754,8 +763,18 @@ _YEAR_CUES = (
     r"in|since|by|from|until|till|during|before|after|early|mid|late|year|circa|"
     r"fy|cy|" + "|".join(m.lower() for m in _MONTHS)
 )
+# A unit or quantity after the number makes it a measurement, not a year:
+# "done in 2000 ms" is two thousand milliseconds.
+_AFTER_YEAR_UNIT = (
+    r"(?![ \t]?(?:(?i:"
+    + "|".join(sorted(_UNITS, key=len, reverse=True))
+    + r")|"
+    + "|".join(sorted(_UNITS_1))
+    + r"|m|x|%)(?![\w]))"
+)
 _BARE_YEAR_RE = re.compile(
-    r"(?<![\w])(" + _YEAR_CUES + r")([ \t]+)(19\d{2}|20\d{2})(?![\w]|[.,]\d)", re.IGNORECASE
+    r"(?<![\w])(" + _YEAR_CUES + r")([ \t]+)(19\d{2}|20\d{2})(?![\w]|[.,]\d)" + _AFTER_YEAR_UNIT,
+    re.IGNORECASE,
 )
 
 
@@ -886,24 +905,32 @@ _CODE_ALT = "|".join(_CURRENCY_CODES)
 _AMOUNT = r"(\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.(\d{1,2}))?"
 _CODE_BEFORE_RE = re.compile(r"(?<![\w])(" + _CODE_ALT + r")[ \t]?" + _AMOUNT + r"(?![\d,]|\.\d)")
 _CODE_AFTER_RE = re.compile(r"(?<![\w.,])" + _AMOUNT + r"[ \t]?(" + _CODE_ALT + r")(?![\w])")
-_CODE_BARE_RE = re.compile(r"(?<![\w])(" + _CODE_ALT + r")(?![\w])")
+# Standing alone a code is expanded only when it cannot be a word: "CAD" is
+# also computer-aided design ("Open the CAD drawings"), so it needs an amount.
+_BARE_CODES = tuple(code for code in _CURRENCY_CODES if code != "CAD")
+_CODE_BARE_RE = re.compile(r"(?<![\w])(" + "|".join(_BARE_CODES) + r")(?![\w])")
 
 
-def _spoken_amount(whole: str, cents: str | None) -> str:
-    spoken = _cardinal(whole.replace(",", ""))
+def _spoken_amount(code: str, whole: str, cents: str | None) -> str:
+    """Same shape as the `$` rule: whole units, the currency, then the cents.
+
+    "AUD 1,200.50" → "one thousand two hundred Australian dollars fifty",
+    never "one thousand two hundred fifty Australian dollars" (heard as 1,250).
+    """
+    amount = int(whole.replace(",", ""))
+    name = _CURRENCY_CODES[code]
+    if amount == 1 and name.endswith("s"):
+        name = name[:-1]
+    spoken = f"{_cardinal(amount)} {name}"
     if cents and int(cents):
-        spoken += f" point {_digits(cents)}" if len(cents) == 1 else f" {_cardinal(int(cents))}"
+        spoken += " " + _cardinal(int(cents.ljust(2, "0")))
     return spoken
 
 
 def _currency_codes(text: str) -> str:
     """"AUD 1,200" / "1,200 AUD" → "one thousand two hundred Australian dollars"."""
-    text = _CODE_BEFORE_RE.sub(
-        lambda m: f"{_spoken_amount(m.group(2), m.group(3))} {_CURRENCY_CODES[m.group(1)]}", text
-    )
-    text = _CODE_AFTER_RE.sub(
-        lambda m: f"{_spoken_amount(m.group(1), m.group(2))} {_CURRENCY_CODES[m.group(3)]}", text
-    )
+    text = _CODE_BEFORE_RE.sub(lambda m: _spoken_amount(m.group(1), m.group(2), m.group(3)), text)
+    text = _CODE_AFTER_RE.sub(lambda m: _spoken_amount(m.group(3), m.group(1), m.group(2)), text)
     return _CODE_BARE_RE.sub(lambda m: _CURRENCY_CODES[m.group(1)], text)
 
 

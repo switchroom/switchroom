@@ -492,10 +492,37 @@ class AustralianReadingTests(NormalizeCaseMixin, unittest.TestCase):
         self.assertSpoken("Fixed HF-886.", "Fixed H F eight eight six.")
         self.assertSpoken("see LIFE-675", "see life six seven five")
 
+    def test_fraction_after_a_date_cue_stays(self) -> None:
+        self.assertSpoken("by 3/4 of the team", "by 3/4 of the team")
+        self.assertSpoken("on 1/2 the servers", "on 1/2 the servers")
+
+    def test_standard_names_are_not_ticket_keys(self) -> None:
+        self.assertSpoken("COVID-19 rules", "covid-19 rules")
+        self.assertSpoken("SHA-256 hash", "SHA-256 hash")
+        self.assertSpoken("UTF-8 text", "UTF-8 text")
+        self.assertSpoken("ISO-8601 dates", "ISO-8601 dates")
+
     def test_currency_codes(self) -> None:
         self.assertSpoken("AUD 1,200", "one thousand two hundred Australian dollars")
         self.assertSpoken("50 AUD", "fifty Australian dollars")
         self.assertSpoken("priced in USD", "priced in US dollars")
+        self.assertSpoken("1 AUD", "one Australian dollar")
+
+    def test_currency_code_cents_follow_the_currency(self) -> None:
+        # Same shape as "$1,200.50"; "...two hundred fifty Australian dollars"
+        # is heard as 1,250.
+        self.assertSpoken(
+            "AUD 1,200.50", "one thousand two hundred Australian dollars fifty"
+        )
+        self.assertSpoken("AUD 12.50", "twelve Australian dollars fifty")
+
+    def test_currency_code_that_is_a_word_needs_an_amount(self) -> None:
+        self.assertSpoken("Open the CAD drawings.", "Open the CAD drawings.")
+        self.assertSpoken("CAD 40", "forty Canadian dollars")
+
+    def test_measurement_after_a_year_cue_is_not_a_year(self) -> None:
+        self.assertSpoken("in 1990 ms", "in one thousand nine hundred ninety milliseconds")
+        self.assertSpoken("done in 2000 ms", "done in two thousand milliseconds")
 
     def test_year_before_a_comma(self) -> None:
         self.assertSpoken("due in 2026, and paid", "due in twenty twenty-six, and paid")
