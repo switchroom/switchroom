@@ -1,4 +1,4 @@
-"""Excerpt of the pinned plastic-labs/honcho hermes-plugin-honcho __init__.py at 5c7d24b3 (pre-HF-657 patch)."""
+"""Excerpt of the pinned plastic-labs/honcho hermes-plugin-honcho __init__.py at f7dafc6 (plugin 1.3.0, pre-HF-657 patch)."""
 
 from __future__ import annotations
 
@@ -19,13 +19,12 @@ from agent.skill_commands import extract_user_instruction_from_skill_message
 from agent.turn_author import a2a_key
 from .attribution import HONCHO_APP_URL, attribution_url
 from .cli import ConfigWriteRefused, clone_honcho_for_profile, migrate_profile_host
-from .client import HonchoClientConfig, resolve_config_path, set_agent_model_header
+from .client import HonchoClientConfig, resolve_config_path, session_scopes, set_agent_model_header
 from .config_panel import read_fields, write_fields
 from .client import _host_block, _HostLookup
 from .client import join_plugin_threads, spawn_context_thread
 from .dialectic import DialecticMixin
 from .session_peers import assistant_peer_id_for, sanitize_peer_id
-from .session_context import usable_honcho_summary
 from .tool_schemas import ALL_TOOL_SCHEMAS
 from tools.registry import tool_error
 
@@ -46,6 +45,7 @@ _INTERNAL_GATEWAY_TURN_RE = re.compile(
     r"\[Your active task list was preserved across context compression\]|"
     r"\[IMPORTANT: Background process \d+ matched watch pattern[^\n]*|"
     r"\[(?:Group chat|Discussion):|"
+    r"\[Heartbeat — recurring instruction|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\."
     r")",

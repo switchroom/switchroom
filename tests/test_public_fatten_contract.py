@@ -78,8 +78,8 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertIn("--no-deps --require-hashes", text)
         self.assertNotIn("\n    && uv export ", text)
         self.assertIn("verify-honcho-runtime.py", text)
-        self.assertIn("5c7d24b32d275bce38daedbe81feaebc31393587", text)
-        self.assertIn("62193f2f98d8ae53b4fd7aab4162d312a918f27cdb214b1d7146884812c7b2d0", text)
+        self.assertIn("f7dafc6d500beab434723a4d322f2fe72fec0409", text)
+        self.assertIn("fe93eaec3e1d6deba8b340ddd697e18a1db0a603ccbb3780caf67a27112554fc", text)
         self.assertIn("/opt/hermes/plugins/memory/honcho", text)
         # The OCI source label names the public product repository; nothing else may.
         lowered = text.lower().replace(PUBLIC_SOURCE_URL, "")
