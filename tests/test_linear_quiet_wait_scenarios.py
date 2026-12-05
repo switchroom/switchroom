@@ -48,8 +48,15 @@ def hook_in_core() -> bool:
 
 
 def board_hold(event) -> bool:
-    """What the gateway notifier and the Desktop toast read: a board hold neither pings nor wakes."""
-    from hermes_cli.kanban_db_guard_wait import is_board_hold_event
+    """What the gateway notifier and the Desktop toast read: a board hold neither pings nor wakes.
+
+    A Core without the wait-claim hook has no board holds: every park pings as before (HF-890)."""
+    if not hook_in_core():
+        return False
+    try:
+        from hermes_cli.kanban_db_guard_wait import is_board_hold_event
+    except ImportError:
+        return False
     return is_board_hold_event(event.kind, event.payload)
 
 

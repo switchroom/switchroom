@@ -226,9 +226,12 @@ class GuardedAdmissionScenarios(unittest.TestCase):
     def test_bridge_parked_creation_is_a_board_owned_hold_and_a_human_block_is_not(self):
         # HF-881: the bridge's own short park must not read as "needs your input" on Desktop or the
         # gateway; core marks it with source creation_hold. The reason the bridge checks is unchanged.
+        # A Core without creation_hold (HF-890) parks it plainly, with no source.
         bridge_task = self.board.create(title="Parked until bound", initial_status="blocked")
-        self.assertEqual(self.initial_block(bridge_task.id),
-                         {"reason": "initial_status", "status": "blocked", "actor": "user", "source": "creation_hold"})
+        expected = {"reason": "initial_status", "status": "blocked", "actor": "user"}
+        if self.board.accepts_transient_hold():
+            expected["source"] = "creation_hold"
+        self.assertEqual(self.initial_block(bridge_task.id), expected)
         with self.board.conn() as conn:
             human = scenarios.kb.create_task(conn, title="Human parked", assignee="default", initial_status="blocked")
         self.assertNotIn("source", self.initial_block(human))
