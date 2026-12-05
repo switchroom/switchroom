@@ -17,6 +17,17 @@
     "   is dropped SILENTLY by the tokenizer and the word vanishes from the",
     "   audio. The loader validates this and rejects the entry, but a rejected",
     "   entry is a bug you shipped, not a safety net you get to lean on.",
+    "5. Every entry needs `heard`: the transcriptions that prove the word",
+    "   came out right (lower-cased, a word-initial '.' read as 'dot',",
+    "   everything but letters and digits removed). test_override_roundtrip.py",
+    "   speaks 'The word is <match>.' through Kokoro, transcribes it with",
+    "   faster-whisper and requires one of them. List only the INTENDED",
+    "   pronunciation where speech-to-text can tell it apart (vite: only",
+    "   'veet', since the wrong 'kite' reading transcribes as 'vite'). For",
+    "   most words it cannot, so the test proves the word is intelligible",
+    "   and present, not that the stress is right: listen as well.",
+    "   An optional `say` list adds real-use sentences; add one whenever a",
+    "   word passes the fixed sentence but fails in a reply (dotenv did).",
     "",
     "Every entry below was produced by a live phonemizer run against",
     "misaki 0.9.4 in the public Kokoro sidecar and vocab-checked against",
@@ -32,67 +43,106 @@
       "match": "Postgres",
       "ci": true,
       "phonemes": "pˈOstɡɹɛs",
-      "was": "pˈOstɡəɹz (\"post-gerz\")"
+      "was": "pˈOstɡəɹz (\"post-gerz\")",
+      "heard": [
+        "postgres"
+      ]
     },
     {
       "match": "PostgreSQL",
       "ci": true,
       "phonemes": "pˈOstɡɹɛsˌɛskjˌuˈɛl",
-      "was": "pˈOstɡəɹɹ ˌɛskjˌuˈɛl (\"post-gurr es-queue-el\")"
+      "was": "pˈOstɡəɹɹ ˌɛskjˌuˈɛl (\"post-gurr es-queue-el\")",
+      "heard": [
+        "postgresql",
+        "postgressql"
+      ]
     },
     {
       "match": "Redis",
       "ci": true,
       "phonemes": "ɹˈɛdɪs",
-      "was": "ɹᵻdiz (\"ree-deez\")"
+      "was": "ɹᵻdiz (\"ree-deez\")",
+      "heard": [
+        "redis"
+      ]
     },
     {
       "match": "kokoro",
       "ci": true,
       "phonemes": "kˈOkOɹO",
-      "was": "kəkˈɔɹO (\"kuh-KOR-oh\")"
+      "was": "kəkˈɔɹO (\"kuh-KOR-oh\")",
+      "heard": [
+        "kokoro"
+      ]
     },
     {
       "match": "misaki",
       "ci": true,
       "phonemes": "mˈisɑki",
-      "was": "mɪsəki (unstressed, \"miss-uh-kee\")"
+      "was": "mɪsəki (unstressed, \"miss-uh-kee\")",
+      "heard": [
+        "misaki"
+      ]
     },
     {
       "match": "Aug",
       "ci": false,
       "phonemes": "ˈɔɡəst",
-      "was": "ˈɔɡ (\"awg\") — the month-abbrev rule only expands Aug when a day number pins it, so a bare Aug still needs this"
+      "was": "ˈɔɡ (\"awg\") — the month-abbrev rule only expands Aug when a day number pins it, so a bare Aug still needs this",
+      "heard": [
+        "august"
+      ]
     },
     {
       "match": "cuda",
       "ci": true,
       "phonemes": "kˈudə",
-      "was": "kjˈudə (\"cue-duh\")"
+      "was": "kjˈudə (\"cue-duh\")",
+      "heard": [
+        "cuda",
+        "kuda"
+      ]
     },
     {
       "match": "async",
       "ci": true,
       "phonemes": "ˈAsɪŋk",
-      "was": "əsˈɪŋk (\"uh-sink\")"
+      "was": "əsˈɪŋk (\"uh-sink\")",
+      "heard": [
+        "async"
+      ]
     },
     {
       "match": "dotenv",
       "ci": true,
-      "phonemes": "dˈɑtˈɛnv",
-      "was": "dˈOtɛnv (\"dote-env\")"
+      "phonemes": "dˈɑt ˈi ˈɛn vˈi",
+      "was": "dˈOtɛnv (\"dote-env\"); then dˈɑtˈɛnv, which speech-to-text heard as \".10\" (HF-906). Now spelled out: \"dot E N V\"",
+      "heard": [
+        "dotenv"
+      ],
+      "say": [
+        "Load the dotenv file.",
+        "Put the key in dotenv."
+      ]
     },
     {
       "match": "systemd",
       "ci": true,
       "phonemes": "sˈɪstəmdˌi",
-      "was": "sˈɪstəmd (the trailing d swallowed)"
+      "was": "sˈɪstəmd (the trailing d swallowed)",
+      "heard": [
+        "systemd"
+      ]
     },
     {
       "match": "vite",
       "ci": true,
       "phonemes": "vˈit",
-      "was": "vˈIt (\"vite\" rhyming with \"kite\")"
+      "was": "vˈIt (\"vite\" rhyming with \"kite\")",
+      "heard": [
+        "veet"
+      ]
     }
   ]
 }

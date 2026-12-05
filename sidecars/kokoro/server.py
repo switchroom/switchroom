@@ -81,6 +81,13 @@ HTTP contract
                 block ends the body without the closing chunk (the client
                 sees a truncated read, never a clean short reply).
               → 4xx/5xx { ok: false, reason, detail }
+  GET  /tts/unknown-words?days=7&limit=25
+              header:    X-Voice-Token: <shared secret>
+              → 200 { ok: true, days, since, distinctWords, fallbacks,
+                      words: [{ word, count }] } — the words misaki sent to
+                its espeak fallback most often (unknown_words.py). Words and
+                counts only; the reply text is never stored.
+              → 404 { ok: false, reason: "unknown-words-off" } when disabled
   GET  /healthz
               → 200 { ok: true, status: "ready", stt: true, tts: true,
                       formats: ["ogg", "pcm"], pcmSampleRate: 24000 }
@@ -126,6 +133,7 @@ import wave
 from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from worker_lane import WorkLane, LaneBusy
+import unknown_words as _unknown_words
 
 # ── config (env-driven; compose injects these) ─────────────────────────
 MODEL_ID = os.environ.get("VOICE_STT_MODEL", "Systran/faster-whisper-base")
@@ -175,6 +183,20 @@ TTS_LANG = os.environ.get("VOICE_TTS_LANG", "en-us")
 # keeps the espeak path. Set VOICE_TTS_G2P=espeak to restore the espeak-only
 # path fleet-wide — the rollback lever, no image rebuild required.
 TTS_G2P = os.environ.get("VOICE_TTS_G2P", "misaki").lower()
+# ── pronunciation feedback loop (unknown_words.py) ─────────────────────
+# Words misaki sends to its espeak fallback are counted per UTC day (words
+# only, never the reply text) so the worst guesses can be fixed in
+# overrides.json. GET /tts/unknown-words reads the top list. The counts live
+# in the model cache volume so they survive a recreate; an empty path keeps
+# them in memory only. VOICE_TTS_UNKNOWN_WORDS=0 turns counting off.
+TTS_UNKNOWN_WORDS = os.environ.get("VOICE_TTS_UNKNOWN_WORDS", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+TTS_UNKNOWN_WORDS_PATH = os.environ.get(
+    "VOICE_TTS_UNKNOWN_WORDS_PATH",
+    os.path.join(MODEL_CACHE, "pronunciation", "unknown-words.json"),
+).strip()
+TTS_UNKNOWN_WORDS_RETENTION_DAYS = int(os.environ.get("VOICE_TTS_UNKNOWN_WORDS_RETENTION_DAYS", "35"))
 # Only OGG/Opus is wired (Telegram sendVoice requires it); the env exists so
 # a future format can be added without a contract change.
 TTS_FORMAT = os.environ.get("VOICE_TTS_FORMAT", "ogg").lower()
@@ -309,6 +331,10 @@ _tts_overrides: list = []
 _tts_overrides_rejected: list = []
 # A normalise failure is logged ONCE, same reasoning as _g2p_warned.
 _norm_warned = False
+# Counter for words misaki hands to the espeak fallback. Created in main()
+# (so importing the module for tests writes nothing) and wrapped around the
+# fallback in _load_tts. None when counting is off.
+_unknown_counter: "_unknown_words.UnknownWords | None" = None
 
 
 def _log(msg: str) -> None:
@@ -602,10 +628,15 @@ def _load_tts() -> None:
             from misaki import en, espeak  # heavy import, deferred
 
             british = TTS_LANG == "en-gb"
+            fallback = espeak.EspeakFallback(british=british)
+            if _unknown_counter is not None:
+                # Count each out-of-lexicon word (the word only) before espeak
+                # guesses it; the phonemes returned are unchanged.
+                fallback = _unknown_words.CountingFallback(fallback, _unknown_counter)
             g2p = en.G2P(
                 trf=False,  # torch-free path (no spacy-curated-transformers)
                 british=british,
-                fallback=espeak.EspeakFallback(british=british),
+                fallback=fallback,
             )
             with _tts_lock:
                 _g2p = g2p
@@ -1229,7 +1260,32 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _handle_unknown_words(self) -> None:
+        """GET /tts/unknown-words?days=7&limit=25 — the words misaki sent to
+        the espeak fallback most often (words and counts only). Authenticated
+        like /tts: the list is derived from what the fleet said."""
+        if not self._authed():
+            return
+        counter = _unknown_counter
+        if counter is None:
+            self._send_json(404, {"ok": False, "reason": "unknown-words-off"})
+            return
+        from urllib.parse import parse_qs, urlsplit
+
+        query = parse_qs(urlsplit(self.path).query)
+        try:
+            days = int(query.get("days", ["7"])[0])
+            limit = int(query.get("limit", ["25"])[0])
+        except ValueError:
+            self._send_json(400, {"ok": False, "reason": "bad-query"})
+            return
+        body = {"ok": True, **counter.top(days=days, limit=limit)}
+        self._send_json(200, body)
+
     def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
+        if self.path.split("?")[0] == "/tts/unknown-words":
+            self._handle_unknown_words()
+            return
         if self.path.split("?")[0] != "/healthz":
             self._send_json(404, {"ok": False, "reason": "not-found"})
             return
@@ -1260,6 +1316,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tts": True,
                 "normalize": _norm is not None and _norm.normalize_enabled(),
                 "overrides": len(overrides_active),
+                "unknownWords": _unknown_counter is not None,
                 # Clients use this to opt into streaming; an older sidecar
                 # omits it and they keep the whole-file OGG path.
                 "formats": ["ogg", "pcm"],
@@ -1599,12 +1656,42 @@ def _max_phonemes_clamp_warning() -> str | None:
     )
 
 
+def _init_unknown_words() -> None:
+    """Create the unknown-word counter (before _load_tts wraps the fallback)
+    and a daemon that flushes it, so at most a minute of counts is lost when
+    the container stops. Never fatal: voice works without the counter."""
+    global _unknown_counter
+    if not TTS_UNKNOWN_WORDS:
+        _log("unknown-word counting OFF (VOICE_TTS_UNKNOWN_WORDS=0)")
+        return
+    try:
+        counter = _unknown_words.UnknownWords(
+            TTS_UNKNOWN_WORDS_PATH or None,
+            retention_days=TTS_UNKNOWN_WORDS_RETENTION_DAYS,
+            log=_log,
+        )
+    except Exception as exc:  # noqa: BLE001 — enhancement; degrade gracefully
+        _log(f"unknown-word counter init FAILED ({type(exc).__name__}: {exc})")
+        return
+    _unknown_counter = counter
+
+    def _flusher() -> None:
+        while True:
+            time.sleep(max(5.0, counter.flush_interval_s))
+            counter.flush()
+
+    threading.Thread(target=_flusher, name="unknown-words-flush", daemon=True).start()
+    where = TTS_UNKNOWN_WORDS_PATH or "memory only"
+    _log(f"unknown-word counting ON ({where})")
+
+
 def main() -> int:
     if not SHARED_TOKEN:
         _log("WARNING: VOICE_SIDECAR_TOKEN is empty — every /stt and /tts call will 401")
     _clamp_warning = _max_phonemes_clamp_warning()
     if _clamp_warning:
         _log(_clamp_warning)
+    _init_unknown_words()
     threading.Thread(target=_load_model, daemon=True).start()
     threading.Thread(target=_load_tts, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), Handler)

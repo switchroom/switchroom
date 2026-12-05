@@ -214,6 +214,7 @@ print('KNOWN GAP (#4270): lead metal sense still lˈid (should be lˈɛd) — mi
 COPY server.py /opt/voice-sidecar/server.py
 COPY worker_lane.py /opt/voice-sidecar/worker_lane.py
 COPY text_normalize.py /opt/voice-sidecar/text_normalize.py
+COPY unknown_words.py /opt/voice-sidecar/unknown_words.py
 COPY overrides.json /opt/voice-sidecar/overrides.json
 # Preserve the upstream MIT attribution with the redistributed source.
 COPY LICENSE /opt/voice-sidecar/LICENSE
