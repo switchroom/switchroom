@@ -68,7 +68,7 @@ class StatusFollowsWorkScenarios(unittest.TestCase):
         self.assertTrue(self.bridge.handle_webhook(self.fixture.human_assignment()))
         task = self.bridge.store.native_binding("issue-1")["task_id"]
         self.assertEqual(self.board.get(task).status, "ready")
-        self.assertEqual([e.kind for e in self.board.history(task, 0)], ["created", "blocked", "unblocked"])
+        self.assertEqual([e.kind for e in self.board.history(task, 0)], ["created", "assigned"])  # HF-889 hold
         return task
 
     def written_states(self):

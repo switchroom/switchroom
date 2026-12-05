@@ -41,10 +41,12 @@ class WaitsParse(unittest.TestCase):
                 "reason": reason, **extra}
 
     def test_cross_issue_wait_is_a_dependency_not_a_question(self):
-        kind, body = _block_message(self.rekinded("Waiting on LIFE-646 and LIFE-532 to land."), "blocked")
+        kind, body = _block_message(self.rekinded("Needs both to land.\nWaits on: LIFE-646, LIFE-532"), "blocked")
         self.assertEqual(kind, "thought")  # a thought does not put the session in "Waiting on you"
-        self.assertIn("Blocked on LIFE-646, LIFE-532", body)
+        self.assertIn("Waiting for other issues to finish", body)
         self.assertNotIn("Waiting on you", body)
+        self.assertEqual(waits.parse(self.rekinded("Needs both to land.\nWaits on: LIFE-646, LIFE-532"))["issues"],
+                         ["LIFE-646", "LIFE-532"])
 
     def test_a_real_question_and_an_uncheckable_dependency_still_ask_a_person(self):
         question = {"kind": "needs_input", "reason": "Waiting on LIFE-646? Which region?"}
@@ -54,7 +56,8 @@ class WaitsParse(unittest.TestCase):
 
     def test_gate_lines_parse_and_stay_inside_the_plugins_directory(self):
         wait = waits.parse(self.rekinded("Merged.\nDelivery gate: linear/bridge.py contains _resume_external_wait"))
-        self.assertEqual(wait, {"issues": [], "gates": [("linear/bridge.py", "_resume_external_wait")], "ci": []})
+        self.assertEqual(wait, {"issues": [], "gates": [("linear/bridge.py", "_resume_external_wait")], "ci": [],
+                                "window": waits.WAIT_DEFAULT_WINDOW})
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "p").mkdir()
             (Path(root) / "p" / "f.py").write_text("x = 1\n")
@@ -121,11 +124,10 @@ class ExternalWaitScenarios(unittest.TestCase):
         return self.board.get(self.task_id).status
 
     def test_cross_issue_blocker_shows_as_a_dependency_and_resumes_when_both_close(self):
-        self.block("Waiting on LIFE-646 and LIFE-532 before this can ship.")
+        self.block("Both must ship first.\nWaits on: LIFE-646, LIFE-532")
         self.assertEqual(self.status(), "blocked")
         bodies = self.remote.bodies(ISSUE)
-        self.assertTrue(any("Blocked on LIFE-646, LIFE-532" in body for body in bodies), bodies)
-        self.assertFalse(any("Waiting on you" in body for body in bodies), bodies)
+        self.assertFalse(any("Waiting" in body for body in bodies), bodies)  # HF-889: no wait comment
 
         self.remote.set_state("issue-646", "Done")  # one of two: still waiting
         self.pump_after_gap()
@@ -141,7 +143,7 @@ class ExternalWaitScenarios(unittest.TestCase):
         self.assertEqual(events[-2].kind, "worker_result")  # the parking run's exit, not a new event
         self.assertEqual(events[-3].id, [e for e in events if e.kind == "blocked"][-1].id)  # the wait was newest
         self.reporter.flush()
-        self.assertTrue(any("done. The agent continues" in body for body in self.remote.bodies(ISSUE)))
+        self.assertFalse(any("The agent continues" in body for body in self.remote.bodies(ISSUE)))
 
     def test_a_vague_dependency_stays_a_question_and_is_never_resumed(self):
         self.block("Waiting for the other thing to finish.")
@@ -150,10 +152,10 @@ class ExternalWaitScenarios(unittest.TestCase):
         self.assertEqual(self.status(), "blocked")
 
     def test_a_newer_event_is_never_overridden(self):
-        self.block("Waiting on LIFE-646.")
+        self.block("Waits on: LIFE-646")
         self.advance(1)
-        with self.board.conn() as conn:
-            kb.add_comment(conn, self.task_id, "operator", "Hold on, do not resume yet.")
+        with self.board.conn() as conn:  # an answer delivered by this bridge supersedes the wait
+            kb.add_comment(conn, self.task_id, "linear", "Hold on, do not resume yet.")
         self.remote.set_state("issue-646", "Done")
         self.pump_after_gap()
         self.assertEqual(self.status(), "blocked")

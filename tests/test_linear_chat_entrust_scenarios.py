@@ -545,16 +545,15 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertTrue(reuse["ok"], reuse)
         self.assertEqual(reuse["native"]["task_id"], first["native"]["task_id"])
         task_id = first["native"]["task_id"]
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])  # parked until bound, then plain unblock
-        # HF-881: that short park is a board-owned creation hold, so nothing alerts "needs your input".
-        self.assertEqual(self.board.history(task_id, 0)[1].payload.get("source"), "creation_hold")
+        # HF-889: held unassigned until bound, then assigned: no blocked event, nothing alerts.
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.board.get(task_id).idempotency_key, f"linear:{NEW_ISSUE}")
         self.flush()
         self.echo(NEW_ISSUE)
         self.echo(NEW_ISSUE)
         self.bridge.tick()
         self.assertEqual(self.tasks(), [task_id])
-        self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])
+        self.assertEqual(self.history(task_id), ["created", "assigned"])
         delegates = [query for query in self.authority.mutations if "issueUpdate" in query]
         self.assertTrue(delegates)
         self.assertEqual(len([r for r in self.authority.activity_records if r["agentSessionId"] == "echo-session"]), 1)
@@ -597,10 +596,11 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertFalse(native["worker_started"])
         self.assertEqual(native["status"], "done")
         task_id = native["task_id"]
-        # Created parked and completed: never unblocked, claimed, spawned or run.
+        # Created held (unassigned, HF-889) and completed: never blocked, assigned, claimed, spawned or run.
         events = self.history(task_id)
-        self.assertEqual(events[:2], ["created", "blocked"])
-        self.assertEqual(self.board.history(task_id, 0)[1].payload.get("source"), "creation_hold")
+        self.assertEqual(events[:2], ["created", "completed"])
+        self.assertNotIn("blocked", events)
+        self.assertNotIn("assigned", events)
         self.assertNotIn("unblocked", events)
         self.assertNotIn("claimed", events)
         self.assertNotIn("spawned", events)
@@ -671,21 +671,28 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertEqual(self.bridge.entrust(ISSUE, route=None)["task_id"], task_id)
         self.assertEqual(self.board.get(task_id).status, "ready")
         self.assertEqual(self.tasks(), [task_id])
+    def assert_held(self, task_id):
+        """Work finished in chat is never runnable: held unassigned (HF-889) or, on the legacy path, blocked."""
+        task = self.board.get(task_id)
+        self.assertIn((task.status, task.assignee), (("ready", None), ("blocked", "default")))
+        self.assertNotIn("claimed", self.history(task_id))
+
     def test_record_done_crash_before_completion_never_runs_on_recovery(self):
         record = {"summary": "Proxy rolled out and checked live.", "evidence": ["https://ci.example/run/42"]}
         with patch.object(self.bridge, "_record_done", side_effect=RuntimeError("crash")):
             with self.assertRaises(RuntimeError):
                 self.bridge.entrust(ISSUE, route=None, record_done=record)
         task_id = self.bridge.store.get(ISSUE)["task_id"]
-        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assert_held(task_id)
         for _ in range(3):
             self.bridge.tick()  # recovery must not admit work already finished in chat
-        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assert_held(task_id)
         self.assertNotIn("unblocked", self.history(task_id))
+        self.assertNotIn("assigned", self.history(task_id))
         # Asking to start it is refused; nothing runs.
         refused = self.ask({"action": "work_on", "issue": ISSUE})
         self.assertFalse(refused["ok"], refused)
-        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assert_held(task_id)
         # Repeating the record finishes it as done with the evidence, still without a run.
         again = self.bridge.entrust(ISSUE, route=None, record_done=record)
         self.assertEqual((again["task_id"], again["status"], again["worker_started"]), (task_id, "done", False))
@@ -702,8 +709,9 @@ class ChatEntrustScenarios(unittest.TestCase):
                 self.bridge.entrust(ISSUE, route=None, record_done={"summary": "Done.", "evidence": []})
         task_id = self.bridge.store.get(ISSUE)["task_id"]
         self.bridge.tick()
-        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assert_held(task_id)
         self.assertNotIn("unblocked", self.history(task_id))
+        self.assertNotIn("assigned", self.history(task_id))
     def test_crashed_chat_start_respects_a_later_delegation_elsewhere(self):
         with patch.object(Kanban, "subscribe", side_effect=RuntimeError("crash")):
             with self.assertRaises(RuntimeError):

@@ -59,31 +59,59 @@ def standing_pr_park(events: list):
     if last is None or last.kind != "blocked" or native_event_payload(last).get("source") != PR_PARK_SOURCE:
         return None
     return last
-# What core records after a worker's own block as that run winds down (HF-822): the interpreter's
-# ``worker_result`` and a late heartbeat. Only events of the park's own run; anything else after
-# the park (a comment, Stop, answer, unblock or new block) still supersedes it.
-PARK_TRAIL = frozenset({"worker_result", "heartbeat"})
+# What core records after a worker's own park as that run winds down (HF-822): the interpreter's
+# ``worker_result``, a late heartbeat, the reaper's note. Only events of the park's own run.
+PARK_TRAIL = frozenset({"worker_result", "heartbeat", "terminal_worker_reaped"})
+# Board bookkeeping that never answers or ends a wait (HF-889): the worker's own notes and plan
+# updates, links, edits, attachments, reassignment, priority, human checkpoints. A wait used to
+# wedge for hours on the worker's own plan comment written right after it parked.
+PARK_NEUTRAL = frozenset({"linked", "unlinked", "edited", "assigned", "checkpoint", "attached", "reprioritized",
+                          "notify_subscribed", "notify_unsubscribed"})
 UNBOUND_SCAN_GAP = 60.0  # seconds between local scans for parks on tasks no issue is bound to (HF-827)
-def park_trail(event, park) -> bool:
-    """Whether ``event`` is the parking run winding down rather than something new."""
-    return event.kind in PARK_TRAIL and park.run_id is not None and event.run_id == park.run_id
-def park_tail(events: list, park):
-    """The newest event when everything after ``park`` is its own run winding down, else None.
+def park_trail(event, park, own: frozenset = frozenset()) -> bool:
+    """Whether ``event`` leaves the wait ``park`` standing; ``own`` are comment authors of this wait's
+    own verdict, which never supersede it.
 
-    Core's guarded unblock needs the newest event id, so callers pass this one's id."""
+    Only a Stop, an answer or follow-up delivered by this bridge, a new block or park, an unblock,
+    a release, or anything not known to be neutral supersedes it. A comment is neutral unless this
+    bridge delivered it (Stop, follow-up, answer: author ``linear`` or ``linear:<hash>``)."""
+    if event.kind in PARK_TRAIL:
+        return park.run_id is not None and event.run_id == park.run_id
+    if event.kind == "commented":
+        author = str(native_event_payload(event).get("author") or "").strip()
+        return author in own or not _bridge_comment_author(author)
+    return event.kind in PARK_NEUTRAL
+def park_tail(events: list, park, own: frozenset = frozenset()):
+    """The newest event when nothing after ``park`` supersedes it (``park_trail``), else None.
+
+    Core's guarded unblock needs the newest event id, so callers pass this one's id; a neutral event
+    landing in between makes that unblock refuse, and the next recheck tries again."""
     after = [event for event in events if event.id > park.id]
-    if not all(park_trail(event, park) for event in after):
+    if not all(park_trail(event, park, own) for event in after):
         return None
     return after[-1] if after else park
+WAIT_LIFECYCLE = PARK_LIFECYCLE + ("scheduled",)
 def standing_wait(events: list):
-    """(event, wait) for a worker's dependency wait that is the newest block-lifecycle event, else (event, None).
+    """(event, wait) for a worker's wait that is the newest park-lifecycle event, else (event, None).
 
-    Core's block-loop breaker records a repeated wait as ``block_loop_detected`` (triage) with the
-    same payload; it is still that wait."""
-    last = next((event for event in reversed(events) if event.kind in PARK_LIFECYCLE), None)
-    if last is None or last.kind not in ("blocked", "block_loop_detected"):
+    A native ``scheduled`` park (HF-889) or a legacy re-kinded dependency block. Core's block-loop
+    breaker records a repeated legacy wait as ``block_loop_detected`` (triage) with the same
+    payload; it is still that wait."""
+    last = next((event for event in reversed(events) if event.kind in WAIT_LIFECYCLE), None)
+    if last is None or last.kind not in ("blocked", "block_loop_detected", "scheduled"):
         return last, None
-    return last, waits.parse(native_event_payload(last))
+    return last, waits.parse_event(last.kind, native_event_payload(last))
+WAIT_STATUS = {"scheduled": "scheduled", "blocked": "blocked", "block_loop_detected": "triage"}
+# The review handoff of a reviewer's own resumed wait: board bookkeeping, never a Linear milestone.
+WAIT_REVIEW_SUMMARY = "Resumed after a wait; the review continues on the same head."
+def review_run(events: list, park) -> bool:
+    """Whether ``park`` was written by a review run: its run's ``claimed`` event came from review."""
+    return park.run_id is not None and any(
+        event.kind == "claimed" and event.run_id == park.run_id
+        and native_event_payload(event).get("source_status") == "review" for event in events)
+def comment_author(marker: str) -> str:
+    """The integration author a marked bridge comment carries (``Kanban.comment``)."""
+    return "linear:" + hashlib.sha256(marker.encode()).hexdigest() if marker else "linear"
 def ci_check(gate: dict) -> dict:
     """``waits.ci_state`` over the ambient ``gh`` login; a refused or failed read is ``unreadable``."""
     try:
@@ -234,10 +262,13 @@ How to work this task:
    bookkeeping unless the person requested them. The existing completion projection publishes this
    as the issue comment; do not create a second closing comment yourself.
 8. Wait without sleep loops or watch calls. To wait for CI after a push, park on it: call
-   kanban_block with kind dependency and a reason line "CI gate: <PR URL or OWNER/REPO@SHA>"
-   (optionally "within 90m"; the default window is 3 hours), then end the run. The task holds no
-   worker and resumes by itself once CI on that head finishes or the window passes, with the
-   verdict as a task comment. A reviewer may instead arm gh pr merge --auto --match-head-commit
+   kanban_schedule with a reason line "CI gate: <PR URL or OWNER/REPO@SHA>" (optionally
+   "within 90m"; the default window is 3 hours), then end the run. For a fix that must first reach
+   the running agents, use "Delivery gate: <plugin>/<file> contains <exact text>"; for other
+   Linear issues, "Waits on: <KEY>, <KEY>". The task holds no worker and resumes by itself (a
+   review run returns to review) once that is done or the window passes, with a verdict task
+   comment for CI or a timeout; read it first. Use kanban_block only for a real human question or
+   a missing capability. A reviewer may instead arm gh pr merge --auto --match-head-commit
    where the repository allows it. Run a long test or build
    as one long foreground call or as a background process with process_manage wait. For something
    due later, finish or hand off this stage and schedule the follow-up check with cronjob.
@@ -1081,6 +1112,11 @@ def iso_ms(raw: Any) -> float:
         return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp() * 1000
     except ValueError:
         return 0.0
+_HOLD_FALLBACK_LOGGED: list = []  # the default_assignee fallback is logged once per process
+def hold_kind(kanban) -> str:
+    """The adapter's creation hold (``Kanban.hold_kind``); an adapter without one parks blocked as before."""
+    choose = getattr(kanban, "hold_kind", None)
+    return choose() if callable(choose) else "blocked"
 class Kanban:
     """Adapter over core Kanban's public functions; one short-lived connection per call."""
     def __init__(self, board: str | None = None, *, profile: str | None = None,
@@ -1224,6 +1260,15 @@ class Kanban:
         adapter.board_selection_error = None
         return adapter
     def create(self, **fields: Any):
+        """Core's create_task. ``hold="unassigned"`` (HF-889): the card is created ready with no
+        assignee, so no dispatcher claims it and Core records no ``blocked`` event; ``release_hold``
+        assigns this profile once the card is bound. Any other hold parks it blocked as before."""
+        if fields.pop("hold", None) == "unassigned":
+            fields.pop("initial_status", None)
+            fields.pop("assignee", None)
+            with self.conn() as conn:
+                task_id = self.kb.create_task(conn, board=self.board, **fields)
+            return self.get(task_id)
         if self.executor_profile is not None:
             fields["assignee"] = self.executor_profile
         if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
@@ -1233,6 +1278,44 @@ class Kanban:
         with self.conn() as conn:
             task_id = self.kb.create_task(conn, board=self.board, **fields)
         return self.get(task_id)
+    def hold_kind(self) -> str:
+        """How a new card waits until it is bound: ``unassigned`` (no blocked event, HF-889), or
+        ``blocked`` where ``kanban.default_assignee`` is set, because that dispatcher fill-in would
+        assign and start an unassigned ready card before it is bound."""
+        try:
+            from hermes_cli.config import load_config
+            config = load_config()
+            fill = ((config.get("kanban") or {}) if isinstance(config, dict) else {}).get("default_assignee")
+        except Exception:  # noqa: BLE001 - unreadable config: the blocked park is always safe
+            fill = "unknown"
+        if not str(fill or "").strip():
+            return "unassigned"
+        if not _HOLD_FALLBACK_LOGGED:
+            _HOLD_FALLBACK_LOGGED.append(True)
+            diag.evt("claim.decision", "skipped", "default_assignee_hold")
+        return "blocked"
+    def own_unassigned(self, task) -> bool:
+        """This bridge's own Linear creation, still unassigned (created ready under an unassigned hold)."""
+        return (task is not None and task.assignee is None and task.created_by == "linear"
+                and str(task.idempotency_key or "").startswith("linear:"))
+    def release_hold(self, task_id: str, hold: int) -> bool:
+        """Let our own new card run: assign this profile to an unassigned hold, else unblock the park."""
+        events = self.history(task_id, 0)
+        if events and events[0].id == hold and events[0].kind == "created":
+            with self.conn() as conn:
+                newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+                row = conn.execute("SELECT status, assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
+                if newest != hold or row is None or row["status"] != "ready" or row["assignee"] is not None:
+                    return False
+                # Assigning never changes status: a Stop landing in between still holds it blocked.
+                return bool(self.kb.assign_task(conn, task_id, self.executor_profile))
+        return self.resume_wait(task_id, hold)
+    def adopt_unassigned(self, task_id: str) -> None:
+        """After a Stop on our own unassigned card: make it this profile's, so a later resume runs it."""
+        task = self.get(task_id)
+        if self.own_unassigned(task) and task.status in ("blocked", "triage") and self.executor_profile:
+            with self.conn() as conn:
+                self.kb.assign_task(conn, task_id, self.executor_profile)
     def accepts_transient_hold(self) -> bool:
         """Core create_task takes ``transient_hold`` (older Cores do not: those park as before)."""
         try:
@@ -1392,8 +1475,14 @@ class Kanban:
             return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id)
 
     def pristine_hold(self, task_id: str) -> int | None:
-        """The initial block of a task created parked (record_done) with nothing since, else None."""
+        """The hold of a task we created and nothing touched since, else None: its ``created`` event
+        when it was created unassigned and is still ready and unassigned (HF-889), or the initial
+        block of a task created parked."""
         events = self.history(task_id, 0)
+        if (len(events) == 1 and events[0].kind == "created" and (events[0].payload or {}).get("status") == "ready"
+                and (events[0].payload or {}).get("assignee") is None):
+            task = self.get(task_id)
+            return events[0].id if self.own_unassigned(task) and task.status == "ready" else None
         if (len(events) == 2 and events[0].kind == "created" and
                 (events[0].payload or {}).get("status") == "blocked" and
                 events[1].kind == "blocked" and
@@ -1409,15 +1498,37 @@ class Kanban:
             return self.kb.unblock_task(conn, task_id, expected_event_id=park_event_id,
                                        request_id=self.activation_request_id(task_id, park_event_id))
 
-    def resume_wait(self, task_id: str, expected_event_id: int) -> bool:
+    def resume_wait(self, task_id: str, expected_event_id: int, *, review: bool = False) -> bool:
         """Plain upstream unblock of a wait whose newest event is still ``expected_event_id``.
 
+        ``review``: a reviewer's own scheduled wait (HF-889). Core's unblock lands a scheduled card in
+        ready, which would hand it to an implementer run, so it is unassigned while parked (never
+        dispatched), unblocked, and handed back to review with this profile as the reviewer; its
+        reviewer run then claims it. Any refusal on the way puts the assignee back.
+
         A Stop that lands between that read and the unblock wins: the task is blocked again with
-        the Stop's own reason. Residual race: in that window a dispatcher tick may claim the task
-        before it is blocked again; the Stop then ends that run (block_task with its run id)."""
+        the Stop's own reason (and keeps this profile as assignee). Residual race: in that window a
+        dispatcher tick may claim the task before it is blocked again; the Stop then ends that run
+        (block_task with its run id)."""
+        profile = self.executor_profile
         with self.conn() as conn:
             newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
-            if newest != expected_event_id or not self.kb.unblock_task(conn, task_id):
+            if newest != expected_event_id or (review and not profile):
+                return False
+            token = expected_event_id
+            if review:
+                if not self.kb.assign_task(conn, task_id, None):
+                    return False
+                after = conn.execute("SELECT id, kind FROM task_events WHERE task_id=? AND id>? ORDER BY id",
+                                     (task_id, expected_event_id)).fetchall()
+                if [row["kind"] for row in after] != ["assigned"]:
+                    self.kb.assign_task(conn, task_id, profile)
+                    return False
+                token = after[0]["id"]
+            newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+            if newest != token or not self.kb.unblock_task(conn, task_id):
+                if review:
+                    self.kb.assign_task(conn, task_id, profile)
                 return False
         since = self.history(task_id, expected_event_id)
         resumed = next((event.id for event in reversed(since) if event.kind == "unblocked"), None)
@@ -1430,11 +1541,23 @@ class Kanban:
                 reason = next((comment.body for comment in sorted(self.comments(conn, task_id), key=lambda c: c.id, reverse=True)
                                if int(comment.created_at) in stamps and _bridge_comment_author(comment.author)
                                and (comment.body or "").startswith(OWN)), None)
-        if reason is None:
-            return True
         with self.conn() as conn:
-            self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
-        return False
+            if reason is not None:
+                self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
+                if review:
+                    self.kb.assign_task(conn, task_id, profile)
+                return False
+            if review:
+                # Ready and unassigned: nothing dispatches it. A Stop landing here blocks it and wins.
+                if not self.kb.request_review(conn, task_id, summary=WAIT_REVIEW_SUMMARY, reviewer=profile):
+                    self.kb.assign_task(conn, task_id, profile)  # Stopped in between: still this profile's.
+        return True
+
+    def has_comment_by(self, task_id: str, marker: str) -> bool:
+        """Whether this bridge already wrote a comment with ``marker`` on the task (any body)."""
+        author = comment_author(marker)
+        with self.read_conn() as conn:
+            return any(item.author == author for item in self.comments(conn, task_id))
 
     def newest_pr_url(self, task_id: str) -> str | None:
         """The last PR link in the newest comment carrying one, as core's respawn guard reads it."""
@@ -1453,12 +1576,13 @@ class Kanban:
 
     def stop(self, task_id: str, reason: str, *, run_id: int | None = None, issue: dict | None = None) -> bool:
         """A Linear Stop: upstream's plain block, fenced on the current run. Upstream can't block
-        work that is already parked (blocked, no run) again, so there the Stop is a native comment
-        with that reason: a newer event, so no automatic resume of the park follows any more."""
+        work that is already parked (blocked or scheduled, no run) again, so there the Stop is a native
+        comment with that reason: a newer event, so no automatic resume of the park follows any more."""
         if self.block(task_id, reason, run_id=run_id, issue=issue):
+            self.adopt_unassigned(task_id)
             return True
         task = self.require_task(task_id)
-        if task.status not in ("blocked", "triage") or task.current_run_id is not None:
+        if task.status not in ("blocked", "triage", "scheduled") or task.current_run_id is not None:
             return False
         self.comment(task_id, reason, marker=reason)
         return True
@@ -1509,7 +1633,7 @@ class Kanban:
     def comment(self, task_id: str, body: str, *, marker: str = "", issue: dict | None = None,
                 paused_event_id: int | None = None) -> int:
         # The integration author is provenance, never a human credential.
-        author = "linear:" + hashlib.sha256(marker.encode()).hexdigest() if marker else "linear"
+        author = comment_author(marker)
         with self.conn() as conn, self.kb.write_txn(conn):
             self.kb._require_task(conn, task_id)
             task = self.task_from_row(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
@@ -1611,7 +1735,7 @@ class Kanban:
         task = self.get(task_id)
         if task is None:
             raise LinearError("Native task is missing; reconcile the binding", retryable=False)
-        if not self.executor_profile or task.assignee != self.executor_profile:
+        if not self.executor_profile or (task.assignee != self.executor_profile and not self.own_unassigned(task)):
             raise LinearError("Native task belongs to a different or unverified profile", retryable=False)
         return task
 
@@ -2349,7 +2473,8 @@ class Bridge:
                            + (WORKTREE_NOTE.format(project=workspace) if workspace else ""),
                    **({"workspace_project": workspace} if workspace else {}),
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
-                   "source_ms": stamp, "parked": True, **({"requires_native_input": True} if staged else {})}
+                   "source_ms": stamp, "parked": True, "hold": hold_kind(self.kanban),
+                   **({"requires_native_input": True} if staged else {})}
         intent_key = f"create:{issue_id}"
         prior = self.store.native_intent(intent_key)
         if prior:
@@ -2373,7 +2498,8 @@ class Bridge:
                 # until it is bound.
                 task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
                     body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
-                    **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}))
+                    **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
+                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
             except BaseException:
                 # The request might have committed. Preserve intent; never call create again.
                 raise
@@ -2448,7 +2574,8 @@ class Bridge:
         if payload.get("takeover_from") and not self._chat_admission_allowed(issue_id, payload, issue, since=since):
             return False
         self.store.native_intent_prepare(key, {"issue_id": issue_id, "task_id": row["task_id"], "park_event_id": hold})
-        released = adapter.resume_wait(row["task_id"], hold)
+        release = getattr(adapter, "release_hold", None) or adapter.resume_wait  # adapters without the unassigned hold
+        released = release(row["task_id"], hold)
         self.store.native_intent_settle(key, {"state": "applied" if released else "reconcile"})
         diag.evt("claim.decision", "routed" if released else "skipped", "-" if released else "native_changed",
                  iss=issue_id, task=row["task_id"])
@@ -2466,9 +2593,10 @@ class Bridge:
                 or (self.store.native_intent(f"release:{issue_id}:{task_id}") or {}).get("state") == "applied"):
             return None
         adapter = self._binding_adapter(issue_id)
-        if adapter.require_task(task_id).status not in ("blocked", "triage"):
+        hold = adapter.pristine_hold(task_id)
+        if adapter.require_task(task_id).status not in ("blocked", "triage") and hold is None:
             return None
-        if adapter.pristine_hold(task_id) is None:
+        if hold is None:
             return "stopped"
         row = self.store.get(issue_id) or {}
         if payload.get("requires_native_input") and not self.store.conversation_input(issue_id, row.get("owner_ref")):
@@ -2895,7 +3023,7 @@ class Bridge:
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
                    # The request is the authority: for take_over, its proof (a person's change since then wins).
                    "source_ms": float(proven_ms) if takeover_from else self.clock() * 1000,
-                   "origin": "chat", "record_done": bool(record_done), "parked": True}
+                   "origin": "chat", "record_done": bool(record_done), "parked": True, "hold": hold_kind(self.kanban)}
         if takeover_from:
             # The old delegate whose run a verified handover ended: routing may replace exactly
             # that delegate, never anyone else.
@@ -2925,7 +3053,8 @@ class Bridge:
             try:
                 task = self.kanban.create(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
                     idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
-                    **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}))
+                    **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
+                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
             except Exception:
                 # A lost reply: the key finds what it committed. Nothing found stays uncertain (the
                 # intent is kept and a retry never creates again).
@@ -2995,7 +3124,7 @@ class Bridge:
         issue_id, task = row["issue_id"], adapter.require_task(row["task_id"])
         if task.status != "done":
             token = adapter.pristine_hold(task.id)
-            if task.status != "blocked" or token is None:
+            if token is None:
                 raise LinearError("The task changed after it was created, so it was not recorded as done; inspect it", retryable=False)
             if row["last_event_id"] < token:
                 # The parked creation pair is not news; skip its Queued note.
@@ -3799,8 +3928,12 @@ class Bridge:
         status, payload = task.status, native_event_payload(last) if last else {}
         if status == "blocked" and standing_pr_park(adapter.history(task.id, 0)) is not None:
             return "in_review"  # Core's open-PR guard parked it: it waits on that PR, not on a person.
-        if status in ("blocked", "triage") and (standing_wait(adapter.history(task.id, 0))[1] or {}).get("ci"):
-            return "in_review"  # Parked on CI (HF-800): it resumes by itself with the verdict.
+        if status in ("blocked", "triage", "scheduled"):
+            wait = standing_wait(adapter.history(task.id, 0))[1]
+            if wait and wait["ci"]:
+                return "in_review"  # Parked on CI (HF-800): it resumes by itself with the verdict.
+            if wait and status == "scheduled":
+                return "in_progress"  # Waiting on a delivery or other issues mid-work (HF-889), not on a person.
         if status in ("blocked", "triage"):
             # A task created parked with nothing since (record_done until it is completed) is not stopped.
             queued = (getattr(last, "kind", None) == "blocked" and payload.get("reason") == "initial_status"
@@ -3858,6 +3991,7 @@ class Bridge:
             kind, note = issue_note(plan_comment(section))
             return kind, {**note, "native_plan_section": section}
         milestone_states = {task_status}
+        wait_step = False
         if event.kind in ("blocked", "block_loop_detected") and str(payload.get("reason") or "").startswith(OWN):
             # Record the control on the issue too; this does not claim effects have settled.
             writes = [issue_note("Stop requested. This issue remains unfinished.", milestone_states)]
@@ -3873,9 +4007,17 @@ class Bridge:
         elif event.kind == "blocked" and payload.get("source") == PR_PARK_SOURCE:
             # Core's open-PR guard parked it after a restart: nothing is asked of anyone.
             writes = [message("thought", pr_park_notice(payload))]
+        elif event.kind in ("blocked", "block_loop_detected", "scheduled") and waits.parse_event(event.kind, payload):
+            # A worker waiting on CI, a delivery or other issues (HF-889): one Agent Session step at
+            # most, never an issue comment, never "Waiting on you". It resumes by itself.
+            wait_step = True
+            if row.get("owner_ref") and task_status == WAIT_STATUS[event.kind]:
+                writes = [message("thought", waits.notice(waits.parse_event(event.kind, payload)))]
         elif event.kind in ("blocked", "block_loop_detected"):
             # One plain sentence for people. Raw runtime detail stays in native Kanban history.
             writes = [message(*_block_message(payload, task_status))]
+        elif event.kind == "review_requested" and payload.get("summary") == WAIT_REVIEW_SUMMARY:
+            pass  # A reviewer's own wait handed back to review: bookkeeping, not a milestone.
         elif event.kind == "gave_up":
             writes = [message("error", "Stopped after several failed attempts. Nothing more will run "
                       "until an operator checks the task on the agent's board and starts a new attempt.")]
@@ -3923,7 +4065,7 @@ class Bridge:
             key = (activity.get("type"), activity.get("body") or activity.get("parameter"))
             if captured.get(key, 0):
                 captured[key] -= 1; writes = []
-        if (writes and activity and event.kind in {
+        if (writes and activity and not wait_step and event.kind in {
                 "blocked", "block_loop_detected", "gave_up", "review_requested", "changes_requested",
                 "review_reopened", "scheduled", "dependency_wait", "descendant_invalidated", "promoted"}
                 and not (event.kind == "blocked" and payload.get("reason") == "initial_status")):
@@ -4237,32 +4379,21 @@ class Bridge:
                         "pr_park_resumed" if accepted else "pr_park_changed", key=marker, **fields)
     plugins_root = waits.PLUGINS_ROOT
     def _resume_external_wait(self, row: dict | None, adapter) -> None:
-        """Resume a worker's dependency block once the other issues are closed and any delivery gate holds.
+        """Resume a worker's wait once what it waits on is done, or its window has passed.
 
-        Only the worker's own block (the newest block-lifecycle event, re-kinded by core for lack of a
-        native parent; see waits.py), already reported, with no later event beyond its own run winding
-        down (``park_tail``). Local reads until the
-        persisted gap has passed; then one read per named issue and one local file check per gate.
-        Satisfied: one plain core unblock while that block is still the newest event, decided once
-        per block (a durable marker written before the call, never replayed); a Stop that lands in
-        between is blocked again (``Kanban.resume_wait``). Anything unreadable or still open leaves
-        it blocked.
-
-        A CI gate (HF-800) is satisfied once CI on its head has finished or its window has passed.
-        The verdict is written as a native task comment first and the unblock is guarded on that
-        comment being the only new event since the block, so the resumed worker reads the verdict and a
-        Stop that lands in between still wins. A claimed park (``waits.claim_wait``) is not counted
-        by core's block-loop breaker; on a Core without that hook a second park trips it into triage,
-        and that ``block_loop_detected`` carries the same wait and resumes the same way. Either
-        way, up to ``waits.CI_MAX_PARKS`` CI parks per task.
+        Only the worker's own park (the newest park-lifecycle event: a native ``scheduled`` wait,
+        or a legacy dependency block core re-kinded for lack of a native parent; see waits.py),
+        already reported, with nothing since that supersedes it (``park_tail``). Decided by
+        ``_settle_wait``. Nothing is written on the issue: the resumed worker's own plan section and
+        checkpoints say what happens next; a session that owns reporting gets one plain step.
 
         A park on a task no Linear issue is bound to is resumed the same way by
-        ``pump_unbound_waits`` (HF-827); only the report to Linear differs.
+        ``pump_unbound_waits`` (HF-827); only the report differs.
         """
         if not row or row.get("origin") != "native":
             return
         task = adapter.require_task(row["task_id"])
-        if task.status not in ("blocked", "triage"):
+        if task.status not in ("blocked", "triage", "scheduled"):
             return
         events = adapter.history(task.id, 0)
         last, wait = standing_wait(events)
@@ -4273,97 +4404,132 @@ class Bridge:
                                     scope=f"{issue_id}:{task.id}:{last.id}",
                                     fields={"iss": issue_id, "task": task.id, "evt": last.id},
                                     authorize=lambda: self.authorize_specialist_effect(issue_id))
-        if outcome is None:
-            return
-        verdict = outcome["verdict"]
-        body = "What this work waited on is done. The agent continues."
-        if verdict is not None:
-            targets = ", ".join(waits.ci_label(gate) for gate in wait["ci"])
-            body = f"CI {verdict['overall']} on {targets}. The agent continues with that result."
-        if row.get("owner_ref"):
-            self.activity(issue_id, row["owner_ref"], "thought", body, row=row)
+        if outcome is None or not row.get("owner_ref"):
+            return  # No Linear comment for a wait or its end (HF-889).
+        verdict, timed_out = outcome["verdict"], outcome["timed_out"]
+        if timed_out:
+            body = "The wait ran out of time; the agent continues and checks where things stand."
+        elif verdict is not None:
+            body = f"CI {verdict['overall']} on {', '.join(waits.ci_label(gate) for gate in wait['ci'])}; the agent continues."
         else:
-            self.comment(issue_id, body, row=row)
+            body = "What this work waited on is done; the agent continues."
+        self.activity(issue_id, row["owner_ref"], "thought", body, row=row)
     def _settle_wait(self, adapter, task, events: list, last, wait: dict, *, issue_id: str | None, scope: str,
                      fields: dict, authorize: Callable[[], bool]) -> dict | None:
-        """Decide one standing wait (see ``_resume_external_wait``); ``{"verdict": ...}`` once resumed, else None.
+        """Decide one standing wait; ``{"verdict": ..., "timed_out": ...}`` once resumed, else None.
+
+        Local reads until the persisted gap has passed (two minutes with a CI gate, else five); then
+        one read per named issue, one local file check per delivery gate and, once those are settled,
+        GitHub's answer for each CI target. A key Linear does not know is dropped (``issue_dropped``);
+        an unreadable issue waits like an open one. Every part has a window (waits.py): past it, the
+        part still waiting is timed out. When every part is done or timed out, a native verdict
+        comment (CI gated, or something timed out; written once, by its marker author) and one
+        guarded resume: core's unblock while the newest event is still the one read, so a Stop,
+        answer or new park in between wins. A reviewer's own wait goes back to review
+        (``Kanban.resume_wait``). A resume that did not apply while the wait still stands, or failed,
+        is tried again at the next gap; a guarded unblock never applies twice.
 
         ``scope`` names the wait in its durable marker and recheck backoff; ``issue_id`` is the bound
         issue (never waited on itself) or None for a task no issue is bound to.
         """
-        if (park_tail(events, last) is None
-                or task.status != ("triage" if last.kind == "block_loop_detected" else "blocked")):
-            return None
         marker = f"external-wait-resume:{scope}"
-        if self.store.native_intent(marker):
+        own = frozenset({comment_author(marker)})
+        if park_tail(events, last, own) is None or task.status != WAIT_STATUS.get(last.kind):
             return None
+        if (self.store.native_intent(marker) or {}).get("state") == "applied":
+            return None  # Resumed, or found superseded: decided for this park.
         key, now = f"external_wait_recheck:{scope}", self.clock()
         if not self.store.backoff_ready(key, now):
             return None
         gap = waits.CI_WAIT_GAP if wait["ci"] else waits.EXTERNAL_WAIT_GAP
         self.store.backoff_clear(key)
         self.store.backoff_fail(key, now, base=gap, cap=gap)
-        if wait["ci"] and sum(1 for event in events if event.kind in ("blocked", "block_loop_detected")
-                              and (waits.parse(native_event_payload(event)) or {}).get("ci")) > waits.CI_MAX_PARKS:
-            diag.transition("external_wait.resume", "skipped", "ci_park_limit", key=marker, **fields)
+        if wait["ci"] and sum(1 for event in events if event.kind in ("blocked", "block_loop_detected", "scheduled")
+                              and (waits.parse_event(event.kind, native_event_payload(event)) or {}).get("ci")) > waits.CI_MAX_PARKS:
+            limit, first = self.store.native_intent_prepare(f"ci-park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})
+            if first:  # Said once per park; the park stays for a person (hermes linear status lists it).
+                self.store.native_intent_settle(f"ci-park-limit:{scope}", {"state": "applied"})
+                diag.transition("external_wait.resume", "skipped", "ci_park_limit", key=marker, **fields)
             return None
         if not authorize():
             return None  # Revoked or out of scope: the wait stays as it is for a person.
+        parked_at = float(last.created_at)
+        waiting: list[str] = []
         for ref in wait["issues"]:
             try:
                 other = self.api.issue(ref)
             except RateLimited:
                 raise
-            except LinearError:
-                diag.transition("external_wait.resume", "skipped", "issue_unreadable", key=marker, **fields)
-                return None
+            except LinearError as exc:
+                if getattr(exc, "retryable", True):
+                    waiting.append(f"{ref} (Linear could not be read)")
+                else:  # Not a Linear issue this app can see (a typo, or prose on the Waits on line).
+                    diag.transition("external_wait.resume", "skipped", "issue_dropped", key=(marker, ref), **fields)
+                continue
             if other.get("id") != issue_id and (other.get("state") or {}).get("type") not in CLOSED:
-                diag.transition("external_wait.resume", "skipped", "issue_open", key=marker, **fields)
-                return None
-        if not all(waits.gate_met(self.plugins_root, path, text) for path, text in wait["gates"]):
-            diag.transition("external_wait.resume", "skipped", "delivery_pending", key=marker, **fields)
+                waiting.append(f"{ref} to be Done or Canceled")
+        for path, text in wait["gates"]:
+            if not waits.gate_met(self.plugins_root, path, text):
+                waiting.append(f"{path} on this agent to contain the gated text")
+        timed_out = bool(waiting) and now - parked_at >= wait["window"]
+        if waiting and not timed_out:
+            reason = "issue_open" if any(item.endswith("Canceled") for item in waiting) else (
+                "issue_unreadable" if any("could not be read" in item for item in waiting) else "delivery_pending")
+            diag.transition("external_wait.resume", "skipped", reason, key=marker, **fields)
             return None
-        verdict = waits.ci_verdict(wait["ci"], float(last.created_at), now, ci_check) if wait["ci"] else None
+        verdict = waits.ci_verdict(wait["ci"], parked_at, now, ci_check) if wait["ci"] else None
         if wait["ci"] and verdict is None:
             diag.transition("external_wait.resume", "skipped", "ci_pending", key=marker, **fields)
             return None
         latest = adapter.history(task.id, 0)
-        tail = park_tail(latest, last)
+        tail = park_tail(latest, last, own)
         if adapter.require_task(task.id).status != task.status or tail is None:
-            diag.transition("external_wait.resume", "skipped", "wait_changed", key=marker, **fields)
+            self._wait_superseded(marker, issue_id, task, last, fields)
             return None
-        _, first = self.store.native_intent_prepare(marker, {"issue_id": issue_id, "task_id": task.id, "block_event_id": last.id})
-        if not first:
-            return None
-        token = tail.id
+        self.store.native_intent_prepare(marker, {"issue_id": issue_id, "task_id": task.id, "block_event_id": last.id})
+        review = last.kind == "scheduled" and review_run(latest, last)
         try:
-            if verdict is not None:
-                adapter.comment(task.id, waits.verdict_comment(verdict), marker=marker)
-                since = adapter.history(task.id, last.id)
-                news = [event for event in since if not park_trail(event, last)]
-                if len(news) != 1 or news[0].kind != "commented":
-                    # Something else happened beside the verdict (a Stop, an answer): it wins.
-                    self.store.native_intent_settle(marker, {"state": "applied", "accepted": False})
-                    diag.transition("external_wait.resume", "skipped", "wait_changed", key=marker, **fields)
+            if verdict is not None or timed_out:
+                if not adapter.has_comment_by(task.id, marker):  # Once per park, whatever a retry reads.
+                    adapter.comment(task.id, waits.verdict_comment(verdict, waiting if timed_out else None,
+                                                                   wait["window"]), marker=marker)
+                latest = adapter.history(task.id, 0)
+                tail = park_tail(latest, last, own)
+                if tail is None:  # Something else happened beside the verdict (a Stop, an answer): it wins.
+                    self._wait_superseded(marker, issue_id, task, last, fields)
                     return None
-                token = since[-1].id
-            accepted = adapter.resume_wait(task.id, token)
-        except Exception as exc:  # Uncertain: the marker stays unsettled and is never replayed.
+            accepted = adapter.resume_wait(task.id, tail.id, review=review)
+        except Exception as exc:  # noqa: BLE001 - tried again at the next gap; the guard stops a double resume
             self.store.native_intent_settle(marker, {"state": "reconcile", "reason": type(exc).__name__})
             diag.warn("external_wait.resume", "failed", diag.exc_reason(exc), exc=type(exc).__name__, **fields)
             return None
-        self.store.native_intent_settle(marker, {"state": "applied", "accepted": bool(accepted),
-                                                 **({"ci": verdict["overall"]} if verdict else {})})
-        diag.transition("external_wait.resume", "applied" if accepted else "skipped",
-                        "external_wait_resumed" if accepted else "wait_changed", key=marker, **fields)
-        return {"verdict": verdict} if accepted else None
+        if not accepted:
+            current = adapter.require_task(task.id)
+            if current.status != task.status or park_tail(adapter.history(task.id, 0), last, own) is None:
+                self._wait_superseded(marker, issue_id, task, last, fields)
+            else:  # A neutral event raced the guard: the wait still stands, so the next gap tries again.
+                self.store.native_intent_settle(marker, {"state": "reconcile", "reason": "not_applied"})
+                diag.transition("external_wait.resume", "skipped", "wait_retry", key=marker, **fields)
+            return None
+        self.store.native_intent_settle(marker, {"state": "applied", "accepted": True,
+                                                 **({"ci": verdict["overall"]} if verdict else {}),
+                                                 **({"timed_out": True} if timed_out else {}),
+                                                 **({"review": True} if review else {})})
+        diag.transition("external_wait.resume", "applied", "wait_timed_out" if timed_out else "external_wait_resumed",
+                        key=marker, **fields)
+        return {"verdict": verdict, "timed_out": timed_out}
+    def _wait_superseded(self, marker: str, issue_id: str | None, task, last, fields: dict) -> None:
+        """A Stop, answer, new park or resume replaced this wait: decided, never resumed by the bridge."""
+        self.store.native_intent_prepare(marker, {"issue_id": issue_id, "task_id": task.id, "block_event_id": last.id})
+        self.store.native_intent_settle(marker, {"state": "applied", "accepted": False})
+        diag.transition("external_wait.resume", "skipped", "wait_changed", key=marker, **fields)
     def pump_unbound_waits(self) -> None:
         """Resume parks on this agent's own tasks that no Linear issue is bound to (HF-827).
 
         Workers park on CI (or a delivery gate, or other issues) on any native task, including
         follow-ups they created themselves. The binding pump only sees bound tasks, so such a park
         stayed blocked after its PR merged. One local read per board every UNBOUND_SCAN_GAP finds
-        this profile's blocked or triaged tasks with no work row; each standing wait is then decided
+        this profile's scheduled, blocked or triaged tasks with no work row; each standing wait is then decided
         exactly as a bound one (same marker, backoff, verdict comment, guarded unblock, Stop wins).
         Nothing is reported to Linear: there is no issue. Under a specialist scope a wait that names
         other issues is left for a person, since nothing authorizes reading them.
@@ -4386,7 +4552,8 @@ class Bridge:
                 adapter = self.kanban.for_board(slug)
                 with adapter.read_conn() as conn:
                     parked = [row["id"] for row in conn.execute(
-                        "SELECT id FROM tasks WHERE status IN ('blocked', 'triage') AND assignee = ? ORDER BY id", (profile,))]
+                        "SELECT id FROM tasks WHERE status IN ('blocked', 'triage', 'scheduled') AND assignee = ? ORDER BY id",
+                        (profile,))]
             except Exception as exc:  # noqa: BLE001 - an unreadable or absent board holds only itself
                 diag.warn("external_wait.resume", "held", diag.exc_reason(exc), kind="unbound_scan", exc=type(exc).__name__)
                 continue
