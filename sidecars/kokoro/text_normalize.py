@@ -675,7 +675,7 @@ def _iso_dates(text: str) -> str:
     def stamp(m: re.Match[str]) -> str:
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
         hour, minute = int(m.group(4)), int(m.group(5))
-        spoken = f"the {_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)} at "
+        spoken = f"{lead(m)}{_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)} at "
         if minute == 0:
             spoken += f"{_cardinal(hour)} o'clock"
         elif minute < 10:
@@ -686,10 +686,14 @@ def _iso_dates(text: str) -> str:
             spoken += " U T C"
         return spoken
 
+    def lead(m: re.Match[str]) -> str:
+        # "the 2026-12-05 invoice" already has its article.
+        return "" if re.search(r"\bthe[ \t]+$", m.string[: m.start()], re.IGNORECASE) else "the "
+
     def sub(m: re.Match[str]) -> str:
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
         # Day first, as an Australian listener says a full date.
-        return f"the {_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)}"
+        return f"{lead(m)}{_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)}"
 
     # Timestamps first: the date half of `2026-08-08T12:39:00Z` matches the
     # date rule and the time half matches the clock rule, and rewriting them
@@ -751,7 +755,7 @@ _YEAR_CUES = (
     r"fy|cy|" + "|".join(m.lower() for m in _MONTHS)
 )
 _BARE_YEAR_RE = re.compile(
-    r"(?<![\w])(" + _YEAR_CUES + r")([ \t]+)(19\d{2}|20\d{2})(?![\w,]|[.,]\d)", re.IGNORECASE
+    r"(?<![\w])(" + _YEAR_CUES + r")([ \t]+)(19\d{2}|20\d{2})(?![\w]|[.,]\d)", re.IGNORECASE
 )
 
 
@@ -1059,7 +1063,16 @@ _SLASH_WORDS_RE = re.compile(r"(?<![\w/])([A-Za-z]{2,})((?:/[A-Za-z]{2,})+)(?![\
 _TILDE_NUM_RE = re.compile(r"~[ \t]*(?=\d)")
 
 
+# A bare host ("github.com", as the Hermes renderer speaks a link) reads its
+# dots: "github dot com". The TLD list keeps filenames ("config.yaml") out.
+_BARE_HOST_RE = re.compile(
+    r"(?<![\w.@/])((?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|app|dev|gov|edu|co|au|nz|uk))(?![\w]|\.\w)",
+    re.IGNORECASE,
+)
+
+
 def _symbols(text: str) -> str:
+    text = _BARE_HOST_RE.sub(lambda m: m.group(1).lower().replace(".", " dot "), text)
     text = _MULT_RE.sub(lambda m: f"{_cardinal(m.group(1))} by {_cardinal(m.group(2))}", text)
     text = _MULT_TAIL_RE.sub(lambda m: f"{_cardinal(m.group(1))} times", text)
     text = _DEG_RE.sub(

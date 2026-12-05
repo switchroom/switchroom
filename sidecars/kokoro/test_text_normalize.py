@@ -497,6 +497,19 @@ class AustralianReadingTests(NormalizeCaseMixin, unittest.TestCase):
         self.assertSpoken("50 AUD", "fifty Australian dollars")
         self.assertSpoken("priced in USD", "priced in US dollars")
 
+    def test_year_before_a_comma(self) -> None:
+        self.assertSpoken("due in 2026, and paid", "due in twenty twenty-six, and paid")
+
+    def test_iso_date_keeps_one_article(self) -> None:
+        self.assertSpoken(
+            "the 2026-12-05 invoice", "the fifth of December twenty twenty-six invoice"
+        )
+
+    def test_bare_host_reads_its_dots(self) -> None:
+        self.assertSpoken("Docs are at github.com.", "Docs are at github dot com.")
+        self.assertSpoken("see example.com.au now", "see example dot com dot au now")
+        self.assertSpoken("edit config.yaml", "edit config.yaml")
+
     def test_symbols_and_abbreviations(self) -> None:
         self.assertSpoken("2 x 30min @ 10:30am", "two times thirty minutes at ten thirty a m")
         self.assertSpoken("A vs B", "A versus B")
