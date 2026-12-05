@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import time
 import unittest
 
@@ -316,8 +317,9 @@ class OverrideTableTests(unittest.TestCase):
     def test_vocab_guard_rejects_out_of_vocab_phonemes(self) -> None:
         # The failure this guard exists for: kokoro-onnx's tokenizer drops an
         # unknown symbol SILENTLY, so the word disappears from the audio.
-        path = os.path.join(HERE, "tests", "_tmp_overrides.json")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = os.path.join(tmpdir.name, "_tmp_overrides.json")
         doc = {
             "version": 1,
             "entries": [
@@ -348,8 +350,9 @@ class OverrideTableTests(unittest.TestCase):
     def test_missing_and_malformed_table_degrade(self) -> None:
         accepted, rejected = tn.load_overrides("/nonexistent/overrides.json")
         self.assertEqual((accepted, rejected), ([], []))
-        path = os.path.join(HERE, "tests", "_tmp_bad.json")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = os.path.join(tmpdir.name, "_tmp_bad.json")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("{not json")
         try:
