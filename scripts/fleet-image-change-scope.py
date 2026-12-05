@@ -38,7 +38,6 @@ IMAGE_INPUT_FILES: frozenset[str] = frozenset(
         "scripts/patch-honcho-core-imports.py",
         "scripts/promote-fleet-image.py",
         "scripts/patch-honcho-gateway-turn-filter.py",
-        "scripts/patch-honcho-kanban-observation.py",
         "scripts/patch-honcho-sdk-floor.py",
         "scripts/verify-honcho-plugin-core-seams.py",
         "scripts/verify-honcho-runtime.py",

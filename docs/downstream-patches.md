@@ -37,3 +37,14 @@ removed in its own small PR.
   `except ImportError:` old path) still matches and gets patched instead of
   failing. When bumping the plugin pin, read both import sites by hand, not just
   the bake result.
+
+## Removed: Kanban observation patch (HF-757)
+
+`scripts/patch-honcho-kanban-observation.py` stopped Honcho deriving the user
+side of Kanban worker sessions by matching `platform == "kanban"`. Current
+Hermes starts Kanban workers with `platform="cli"` (the `kanban` value is the
+policy source, `gateway/session_kanban.py`), so the patch never fired: live
+operations data showed the dispatcher peer observed in 610 sessions. Kanban
+runs write as their own `runtime_kanban-dispatcher-*` peer, never as the
+human, so the only cost is deriver spend. Removed rather than re-keyed; the
+fix belongs upstream (the plugin already skips cron by context).
