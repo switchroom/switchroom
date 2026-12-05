@@ -1,0 +1,5 @@
+name: onepassword-connect
+kind: standalone
+version: 0.1.0
+description: "1Password Connect as a headless browser-vault login source (backend op_connect): lists the Login items a Connect server serves to this profile and fills them without a master password."
+author: Hermes Fleet Contributors
