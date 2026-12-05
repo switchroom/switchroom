@@ -247,7 +247,7 @@ class WaitClaimRules(unittest.TestCase):
                     "reason": f"CI gate: {REPO}@{HEAD}", "source": "external_wait"})
 
     def test_ci_delivery_and_issue_waits_on_its_own_task_are_claimed(self):
-        for reason in (CI_PARK, f"CI gate: {REPO}@{HEAD} within 90m", "Blocked on HF-123 shipping first",
+        for reason in (CI_PARK, f"CI gate: {REPO}@{HEAD} within 90m", "Waits on: HF-123",
                        "Delivery gate: linear/waits.py contains WAIT_CLAIM_HOOK"):
             self.assertEqual(self.claim(reason), {"resumes": True}, reason)
 
@@ -262,7 +262,7 @@ class WaitClaimRules(unittest.TestCase):
         self.assertEqual(self.claim(CI_PARK), {"resumes": True})  # the 20th park still resumes by itself
         self.earlier_ci_parks(1)
         self.assertIsNone(self.claim(CI_PARK))  # the 21st alerts
-        self.assertEqual(self.claim("Blocked on HF-123"), {"resumes": True})  # an issue wait has no park limit
+        self.assertEqual(self.claim("Waits on: HF-123"), {"resumes": True})  # an issue wait has no park limit
 
     def test_registration_follows_core_and_specialist_scope(self):
         registered = []

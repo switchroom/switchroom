@@ -1113,6 +1113,10 @@ def iso_ms(raw: Any) -> float:
     except ValueError:
         return 0.0
 _HOLD_FALLBACK_LOGGED: list = []  # the default_assignee fallback is logged once per process
+def hold_kind(kanban) -> str:
+    """The adapter's creation hold (``Kanban.hold_kind``); an adapter without one parks blocked as before."""
+    choose = getattr(kanban, "hold_kind", None)
+    return choose() if callable(choose) else "blocked"
 class Kanban:
     """Adapter over core Kanban's public functions; one short-lived connection per call."""
     def __init__(self, board: str | None = None, *, profile: str | None = None,
@@ -1494,20 +1498,8 @@ class Kanban:
             return self.kb.unblock_task(conn, task_id, expected_event_id=park_event_id,
                                        request_id=self.activation_request_id(task_id, park_event_id))
 
-    def unblock_guarded(self, conn, task_id: str, expected_event_id: int) -> bool:
-        """Core's unblock from exactly ``expected_event_id`` where Core has that guard; upstream's plain
-        unblock (the caller checked the newest event on this connection just before) elsewhere."""
-        try:
-            guarded = "expected_event_id" in inspect.signature(self.kb.unblock_task).parameters
-        except (TypeError, ValueError):
-            guarded = False
-        if guarded:
-            return self.kb.unblock_task(conn, task_id, expected_event_id=expected_event_id)
-        newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
-        return newest == expected_event_id and self.kb.unblock_task(conn, task_id)
-
     def resume_wait(self, task_id: str, expected_event_id: int, *, review: bool = False) -> bool:
-        """Resume a wait whose newest event is still ``expected_event_id``.
+        """Plain upstream unblock of a wait whose newest event is still ``expected_event_id``.
 
         ``review``: a reviewer's own scheduled wait (HF-889). Core's unblock lands a scheduled card in
         ready, which would hand it to an implementer run, so it is unassigned while parked (never
@@ -1515,16 +1507,28 @@ class Kanban:
         reviewer run then claims it. Any refusal on the way puts the assignee back.
 
         A Stop that lands between that read and the unblock wins: the task is blocked again with
-        the Stop's own reason. Residual race (Cores without the event guard): in that window a
+        the Stop's own reason (and keeps this profile as assignee). Residual race: in that window a
         dispatcher tick may claim the task before it is blocked again; the Stop then ends that run
         (block_task with its run id)."""
+        profile = self.executor_profile
         with self.conn() as conn:
             newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
-            if newest != expected_event_id:
+            if newest != expected_event_id or (review and not profile):
                 return False
+            token = expected_event_id
             if review:
-                return self._resume_review(conn, task_id, expected_event_id)
-            if not self.unblock_guarded(conn, task_id, expected_event_id):
+                if not self.kb.assign_task(conn, task_id, None):
+                    return False
+                after = conn.execute("SELECT id, kind FROM task_events WHERE task_id=? AND id>? ORDER BY id",
+                                     (task_id, expected_event_id)).fetchall()
+                if [row["kind"] for row in after] != ["assigned"]:
+                    self.kb.assign_task(conn, task_id, profile)
+                    return False
+                token = after[0]["id"]
+            newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+            if newest != token or not self.kb.unblock_task(conn, task_id):
+                if review:
+                    self.kb.assign_task(conn, task_id, profile)
                 return False
         since = self.history(task_id, expected_event_id)
         resumed = next((event.id for event in reversed(since) if event.kind == "unblocked"), None)
@@ -1537,29 +1541,16 @@ class Kanban:
                 reason = next((comment.body for comment in sorted(self.comments(conn, task_id), key=lambda c: c.id, reverse=True)
                                if int(comment.created_at) in stamps and _bridge_comment_author(comment.author)
                                and (comment.body or "").startswith(OWN)), None)
-        if reason is None:
-            return True
         with self.conn() as conn:
-            self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
-        return False
-
-    def _resume_review(self, conn, task_id: str, expected_event_id: int) -> bool:
-        profile = self.executor_profile
-        if not profile or not self.kb.assign_task(conn, task_id, None):
-            return False
-        try:
-            assigned = conn.execute("SELECT id, kind FROM task_events WHERE task_id=? AND id>? ORDER BY id",
-                                    (task_id, expected_event_id)).fetchall()
-            if [row["kind"] for row in assigned] != ["assigned"] or not self.unblock_guarded(conn, task_id, assigned[0]["id"]):
-                self.kb.assign_task(conn, task_id, profile)
+            if reason is not None:
+                self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
+                if review:
+                    self.kb.assign_task(conn, task_id, profile)
                 return False
-        except BaseException:
-            self.kb.assign_task(conn, task_id, profile)
-            raise
-        # Ready and unassigned: nothing dispatches it. A Stop landing here blocks it and wins.
-        ok = self.kb.request_review(conn, task_id, summary=WAIT_REVIEW_SUMMARY, reviewer=profile)
-        if not ok:  # Stopped in between (or Core refused): keep it this profile's, as it was.
-            self.kb.assign_task(conn, task_id, profile)
+            if review:
+                # Ready and unassigned: nothing dispatches it. A Stop landing here blocks it and wins.
+                if not self.kb.request_review(conn, task_id, summary=WAIT_REVIEW_SUMMARY, reviewer=profile):
+                    self.kb.assign_task(conn, task_id, profile)  # Stopped in between: still this profile's.
         return True
 
     def has_comment_by(self, task_id: str, marker: str) -> bool:
@@ -2482,7 +2473,7 @@ class Bridge:
                            + (WORKTREE_NOTE.format(project=workspace) if workspace else ""),
                    **({"workspace_project": workspace} if workspace else {}),
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
-                   "source_ms": stamp, "parked": True, "hold": self.kanban.hold_kind(),
+                   "source_ms": stamp, "parked": True, "hold": hold_kind(self.kanban),
                    **({"requires_native_input": True} if staged else {})}
         intent_key = f"create:{issue_id}"
         prior = self.store.native_intent(intent_key)
@@ -2508,7 +2499,7 @@ class Bridge:
                 task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
                     body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
                     **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
-                    **({"hold": payload["hold"]} if payload.get("hold") else {}))
+                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
             except BaseException:
                 # The request might have committed. Preserve intent; never call create again.
                 raise
@@ -3031,7 +3022,7 @@ class Bridge:
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
                    # The request is the authority: for take_over, its proof (a person's change since then wins).
                    "source_ms": float(proven_ms) if takeover_from else self.clock() * 1000,
-                   "origin": "chat", "record_done": bool(record_done), "parked": True, "hold": self.kanban.hold_kind()}
+                   "origin": "chat", "record_done": bool(record_done), "parked": True, "hold": hold_kind(self.kanban)}
         if takeover_from:
             # The old delegate whose run a verified handover ended: routing may replace exactly
             # that delegate, never anyone else.
@@ -3062,7 +3053,7 @@ class Bridge:
                 task = self.kanban.create(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
                     idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
                     **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
-                    **({"hold": payload["hold"]} if payload.get("hold") else {}))
+                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
             except Exception:
                 # A lost reply: the key finds what it committed. Nothing found stays uncertain (the
                 # intent is kept and a retry never creates again).
