@@ -1,4 +1,4 @@
 # SDK dependencies are supplied by the Agent runtime.
-honcho-ai==2.9.0 \
-    --hash=sha256:4f211ad0ef15a23c231275fea23f98d36e9a12c779fc5a3af847ae3d995f67a7 \
-    --hash=sha256:7c0f405e67c58ee049f35413422599e049eee0285b0ad990d3b52065fc0d4962
+honcho-ai==2.11.0 \
+    --hash=sha256:4f28c1cf3f1e8f9119e60ba29b561b8f41f58e48c96a956d25d26fb9d0199f0e \
+    --hash=sha256:cae627333d5abe3d38ca45530f0427cc1074ed0b20e5cb6c1997a4b02d8f1a2e

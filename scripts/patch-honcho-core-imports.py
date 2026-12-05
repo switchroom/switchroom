@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Point the pinned Honcho plugin at the Agent core's current homes for two names.
+"""Point the pinned Honcho plugin at the Agent core's current home for one name.
 
 Nous main replaced the session store with the persistence interface and moved the
 shared message rules into ``session_rules.turns``. The pinned plastic-labs plugin
-(and its latest upstream revision) still imports the old locations:
+(1.3.0, Honcho v3.8.0 commit f7dafc6) still imports the old location:
 
 - ``agent.skill_commands.extract_user_instruction_from_skill_message`` now lives in
   ``session_rules.turns`` with the same signature.
-- ``hermes_state_common.TITLE_SOURCE_DERIVED`` / ``TITLE_SOURCE_LLM`` are gone; the
-  public contract is ``persistence.conversation.sessions.TitleSource``. The Agent
-  passes the provider ``session_title_source`` as the enum's string value, so the
-  plugin keeps comparing strings.
+
+Plugin 1.3.0 no longer imports ``hermes_state_common`` (the ``client.py`` title-source
+repoint this script used to make), so only ``__init__.py`` is patched.
 
 Each replacement is exact and the script fails closed when the expected line is
 missing, so a plugin pin that already changed these imports stops the bake for review
@@ -25,11 +24,6 @@ REPLACEMENTS = {
     "__init__.py": (
         "from agent.skill_commands import extract_user_instruction_from_skill_message\n",
         "from session_rules.turns import extract_user_instruction_from_skill_message\n",
-    ),
-    "client.py": (
-        "from hermes_state_common import TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM\n",
-        "from persistence.conversation.sessions import TitleSource\n"
-        "TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM = TitleSource.DERIVED.value, TitleSource.LLM.value\n",
     ),
 }
 
