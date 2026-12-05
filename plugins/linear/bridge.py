@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import copy
 import hashlib
+import inspect
 import logging
 import math
 import os
@@ -1225,9 +1226,19 @@ class Kanban:
     def create(self, **fields: Any):
         if self.executor_profile is not None:
             fields["assignee"] = self.executor_profile
+        if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
+            # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
+            # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
+            fields["transient_hold"] = True
         with self.conn() as conn:
             task_id = self.kb.create_task(conn, board=self.board, **fields)
         return self.get(task_id)
+    def accepts_transient_hold(self) -> bool:
+        """Core create_task takes ``transient_hold`` (older Cores do not: those park as before)."""
+        try:
+            return "transient_hold" in inspect.signature(self.kb.create_task).parameters
+        except (TypeError, ValueError):
+            return False
     def get(self, task_id: str):
         with self.read_conn() as conn:
             row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()

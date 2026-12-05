@@ -213,6 +213,37 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         self.assertEqual(self.board.get(task_id).status, "blocked")
         self.assertEqual(sum(event.kind == "unblocked" for event in self.board.history(task_id, 0)), 0)
 
+    def initial_block(self, task_id):
+        events = self.board.history(task_id, 0)
+        self.assertEqual([event.kind for event in events[:2]], ["created", "blocked"])
+        return events[1].payload or {}
+
+    def test_bridge_parked_creation_is_a_board_owned_hold_and_a_human_block_is_not(self):
+        # HF-881: the bridge's own short park must not read as "needs your input" on Desktop or the
+        # gateway; core marks it with source creation_hold. The reason the bridge checks is unchanged.
+        bridge_task = self.board.create(title="Parked until bound", initial_status="blocked")
+        self.assertEqual(self.initial_block(bridge_task.id),
+                         {"reason": "initial_status", "status": "blocked", "actor": "user", "source": "creation_hold"})
+        with self.board.conn() as conn:
+            human = scenarios.kb.create_task(conn, title="Human parked", assignee="default", initial_status="blocked")
+        self.assertNotIn("source", self.initial_block(human))
+        ready = self.board.create(title="Runnable at once")
+        self.assertNotIn("blocked", [event.kind for event in self.board.history(ready.id, 0)])
+
+    def test_a_core_without_creation_hold_still_parks_the_card_plainly(self):
+        real = scenarios.kb.create_task
+
+        def older_core(conn, *, title, board=None, assignee=None, created_by=None, body=None, idempotency_key=None,
+                       completion_contract=None, initial_status="running"):
+            return real(conn, title=title, board=board, assignee=assignee, created_by=created_by, body=body,
+                        idempotency_key=idempotency_key, completion_contract=completion_contract,
+                        initial_status=initial_status)
+        with patch.object(self.board.kb, "create_task", older_core):
+            self.assertFalse(self.board.accepts_transient_hold())
+            task = self.board.create(title="Parked on an older core", initial_status="blocked")
+        self.assertEqual(self.board.get(task.id).status, "blocked")
+        self.assertNotIn("source", self.initial_block(task.id))
+
     def test_linking_existing_parked_task_does_not_activate_it_on_upgrade(self):
         task = self.board.create(title="Previously parked", initial_status="blocked")
         self.bridge.track(scenarios.ISSUE, task.id)

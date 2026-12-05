@@ -546,6 +546,8 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertEqual(reuse["native"]["task_id"], first["native"]["task_id"])
         task_id = first["native"]["task_id"]
         self.assertEqual(self.history(task_id), ["created", "blocked", "unblocked"])  # parked until bound, then plain unblock
+        # HF-881: that short park is a board-owned creation hold, so nothing alerts "needs your input".
+        self.assertEqual(self.board.history(task_id, 0)[1].payload.get("source"), "creation_hold")
         self.assertEqual(self.board.get(task_id).idempotency_key, f"linear:{NEW_ISSUE}")
         self.flush()
         self.echo(NEW_ISSUE)
@@ -598,6 +600,7 @@ class ChatEntrustScenarios(unittest.TestCase):
         # Created parked and completed: never unblocked, claimed, spawned or run.
         events = self.history(task_id)
         self.assertEqual(events[:2], ["created", "blocked"])
+        self.assertEqual(self.board.history(task_id, 0)[1].payload.get("source"), "creation_hold")
         self.assertNotIn("unblocked", events)
         self.assertNotIn("claimed", events)
         self.assertNotIn("spawned", events)
