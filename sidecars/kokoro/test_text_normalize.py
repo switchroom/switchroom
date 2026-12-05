@@ -137,11 +137,11 @@ class NumberTests(NormalizeCaseMixin, unittest.TestCase):
 
 class DateTimeTests(NormalizeCaseMixin, unittest.TestCase):
     def test_iso_date(self) -> None:
-        self.assertSpoken("2026-08-14 release", "August fourteenth two thousand twenty-six release")
+        self.assertSpoken("2026-08-14 release", "the fourteenth of August twenty twenty-six release")
 
     def test_slash_date_needs_a_year(self) -> None:
         self.assertSpoken(
-            "14/10/2005 birthday", "the fourteenth of October two thousand five birthday"
+            "14/10/2005 birthday", "the fourteenth of October two thousand and five birthday"
         )
         # Ambiguous D/M vs M/D — left as a slash on purpose.
         self.assertSpoken("05/08 is ambiguous", "05/08 is ambiguous")
@@ -407,11 +407,11 @@ class CorpusReplayRegressionTests(NormalizeCaseMixin, unittest.TestCase):
         # the `T` welded between two words ("08Ttwelve thirty-nine").
         self.assertSpoken(
             "2026-08-08T12:39:00Z",
-            "August eighth two thousand twenty-six at twelve thirty-nine U T C",
+            "the eighth of August twenty twenty-six at twelve thirty-nine U T C",
         )
         self.assertSpoken(
             "at 2026-08-08 09:05",
-            "at August eighth two thousand twenty-six at nine oh five",
+            "at the eighth of August twenty twenty-six at nine oh five",
         )
 
     def test_identifier_exposed_by_expansion_is_resolved_in_one_pass(self) -> None:
@@ -463,6 +463,88 @@ class CorpusReplayRegressionTests(NormalizeCaseMixin, unittest.TestCase):
     def test_short_numbers_inside_an_identifier_are_counts(self) -> None:
         self.assertSpoken("Snapshot_10", "Snapshot ten")
         self.assertSpoken("run_2", "run two")
+
+
+class AustralianReadingTests(NormalizeCaseMixin, unittest.TestCase):
+    """HF-888: what an Australian listener expects to hear."""
+
+    def test_years_read_as_pairs(self) -> None:
+        self.assertSpoken("Due in 2026.", "Due in twenty twenty-six.")
+        self.assertSpoken("since 2010", "since twenty ten")
+        self.assertSpoken("back in 2009", "back in two thousand and nine")
+        self.assertSpoken("in 1984", "in nineteen eighty-four")
+        self.assertSpoken("December 2026", "December twenty twenty-six")
+
+    def test_counts_are_not_years(self) -> None:
+        self.assertSpoken("2026 rows out of 2048", "2026 rows out of 2048")
+        self.assertSpoken("in 2026.5 seconds", "in 2026.5 seconds")
+
+    def test_full_dates_are_day_first(self) -> None:
+        self.assertSpoken("2026-12-05", "the fifth of December twenty twenty-six")
+
+    def test_short_date_after_a_cue_is_day_first(self) -> None:
+        self.assertSpoken("Approve by 3pm on 5/12.", "Approve by 3pm on the fifth of December.")
+        self.assertSpoken("due 05/12", "due the fifth of December")
+        self.assertSpoken("Fri 6/12", "Fri the sixth of December")
+
+    def test_fractions_and_scores_stay(self) -> None:
+        self.assertSpoken("3/4 of the team", "3/4 of the team")
+        self.assertSpoken("16/20 passed", "16/20 passed")
+
+    def test_ticket_keys(self) -> None:
+        self.assertSpoken("Fixed HF-886.", "Fixed H F eight eight six.")
+        self.assertSpoken("see LIFE-675", "see life six seven five")
+
+    def test_fraction_after_a_date_cue_stays(self) -> None:
+        self.assertSpoken("by 3/4 of the team", "by 3/4 of the team")
+        self.assertSpoken("on 1/2 the servers", "on 1/2 the servers")
+
+    def test_standard_names_are_not_ticket_keys(self) -> None:
+        self.assertSpoken("COVID-19 rules", "covid-19 rules")
+        self.assertSpoken("SHA-256 hash", "SHA-256 hash")
+        self.assertSpoken("UTF-8 text", "UTF-8 text")
+        self.assertSpoken("ISO-8601 dates", "ISO-8601 dates")
+
+    def test_currency_codes(self) -> None:
+        self.assertSpoken("AUD 1,200", "one thousand two hundred Australian dollars")
+        self.assertSpoken("50 AUD", "fifty Australian dollars")
+        self.assertSpoken("priced in USD", "priced in US dollars")
+        self.assertSpoken("1 AUD", "one Australian dollar")
+
+    def test_currency_code_cents_follow_the_currency(self) -> None:
+        # Same shape as "$1,200.50"; "...two hundred fifty Australian dollars"
+        # is heard as 1,250.
+        self.assertSpoken(
+            "AUD 1,200.50", "one thousand two hundred Australian dollars fifty"
+        )
+        self.assertSpoken("AUD 12.50", "twelve Australian dollars fifty")
+
+    def test_currency_code_that_is_a_word_needs_an_amount(self) -> None:
+        self.assertSpoken("Open the CAD drawings.", "Open the CAD drawings.")
+        self.assertSpoken("CAD 40", "forty Canadian dollars")
+
+    def test_measurement_after_a_year_cue_is_not_a_year(self) -> None:
+        self.assertSpoken("in 1990 ms", "in one thousand nine hundred ninety milliseconds")
+        self.assertSpoken("done in 2000 ms", "done in two thousand milliseconds")
+
+    def test_year_before_a_comma(self) -> None:
+        self.assertSpoken("due in 2026, and paid", "due in twenty twenty-six, and paid")
+
+    def test_iso_date_keeps_one_article(self) -> None:
+        self.assertSpoken(
+            "the 2026-12-05 invoice", "the fifth of December twenty twenty-six invoice"
+        )
+
+    def test_bare_host_reads_its_dots(self) -> None:
+        self.assertSpoken("Docs are at github.com.", "Docs are at github dot com.")
+        self.assertSpoken("see example.com.au now", "see example dot com dot au now")
+        self.assertSpoken("edit config.yaml", "edit config.yaml")
+
+    def test_symbols_and_abbreviations(self) -> None:
+        self.assertSpoken("2 x 30min @ 10:30am", "two times thirty minutes at ten thirty a m")
+        self.assertSpoken("A vs B", "A versus B")
+        self.assertSpoken("open VS Code", "open VS Code")
+        self.assertSpoken("e.g. this", "for example this")
 
 
 class PropertyTests(unittest.TestCase):

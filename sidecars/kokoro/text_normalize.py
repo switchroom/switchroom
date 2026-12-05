@@ -201,16 +201,17 @@ def _spell_out_number(text: str) -> str:
 
 
 def _year_words(year: int) -> str:
-    """Spoken year, preserving the gateway's historical semantics.
+    """Spoken year, the Australian way.
 
-    2000-2099 read as "two thousand [n]" (num2words `to='year'` would say
-    "twenty twenty-six" — a legitimate reading, but not the one the fleet has
-    been shipping, and changing it is not this PR's business). Other 4-digit
+    2010-2099 read as pairs like every other century: 2026 → "twenty
+    twenty-six" (the US-style "two thousand twenty-six" is what Australian
+    listeners flagged). 2000-2009 keep "two thousand", with the "and" an
+    Australian speaker says: 2009 → "two thousand and nine". Other 4-digit
     years read as pairs: 1984 → "nineteen eighty-four".
     """
-    if 2000 <= year <= 2099:
+    if 2000 <= year <= 2009:
         rest = year - 2000
-        return "two thousand" if rest == 0 else f"two thousand {_cardinal(rest)}"
+        return "two thousand" if rest == 0 else f"two thousand and {_cardinal(rest)}"
     if 1000 <= year <= 9999:
         hi, lo = divmod(year, 100)
         if lo == 0:
@@ -562,8 +563,29 @@ def _dispatch_verbatim(content: str) -> str:
     return " ".join(out)
 
 
+# Ticket keys ("HF-886", "LIFE-675"): letters spelled (a 4+ letter key with a
+# vowel reads as the word), then the number digit by digit, the way people say
+# an issue key out loud. Two or more digits, and never a standard or product
+# name that shares the shape ("COVID-19", "SHA-256", "UTF-8", "ISO-8601"),
+# which already has a spoken form of its own.
+_NOT_TICKETS = frozenset(
+    "COVID SARS SHA MD UTF ISO GPT MP AES RSA DES TLS SSL HTTP IPV IP RFC ECMA "
+    "IEEE ANSI BS AS NZS EN DIN USB PCI DDR LTE WPA CAT ES AU".split()
+)
+_TICKET_RE = re.compile(r"(?<![\w-])([A-Z]{2,6})-(\d{2,6})(?![\w-]|\.\d)")
+
+
+def _ticket_words(m: re.Match[str]) -> str:
+    key, number = m.group(1), m.group(2)
+    if key in _NOT_TICKETS:
+        return m.group(0)
+    spoken_key = key.lower() if len(key) >= 4 and re.search(r"[AEIOU]", key) else _spell(key)
+    return f"{spoken_key} {_digits(number)}"
+
+
 def _identifiers(text: str) -> str:
     """Prose identifier shapes. Same dispatcher, spaces instead of commas."""
+    text = _TICKET_RE.sub(_ticket_words, text)
 
     def sub(pattern: re.Pattern[str]) -> None:
         nonlocal text
@@ -661,7 +683,7 @@ def _iso_dates(text: str) -> str:
     def stamp(m: re.Match[str]) -> str:
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
         hour, minute = int(m.group(4)), int(m.group(5))
-        spoken = f"{_MONTHS[month - 1]} {_ordinal(day)} {_year_words(year)} at "
+        spoken = f"{lead(m)}{_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)} at "
         if minute == 0:
             spoken += f"{_cardinal(hour)} o'clock"
         elif minute < 10:
@@ -672,9 +694,14 @@ def _iso_dates(text: str) -> str:
             spoken += " U T C"
         return spoken
 
+    def lead(m: re.Match[str]) -> str:
+        # "the 2026-12-05 invoice" already has its article.
+        return "" if re.search(r"\bthe[ \t]+$", m.string[: m.start()], re.IGNORECASE) else "the "
+
     def sub(m: re.Match[str]) -> str:
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        return f"{_MONTHS[month - 1]} {_ordinal(day)} {_year_words(year)}"
+        # Day first, as an Australian listener says a full date.
+        return f"{lead(m)}{_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(year)}"
 
     # Timestamps first: the date half of `2026-08-08T12:39:00Z` matches the
     # date rule and the time half matches the clock rule, and rewriting them
@@ -715,6 +742,52 @@ def _slash_dates(text: str) -> str:
         return f"the {_ordinal(day)} of {_MONTHS[month - 1]} {_year_words(yr)}"
 
     return _SLASH_DATE_RE.sub(sub, text)
+
+
+# A day/month pair with no year ("on 5/12") is day-first, as written in
+# Australia, but only after a word that makes it a date: "3/4 of the team" is
+# a fraction and "16/20 passed" a score, so neither has a cue and both stay.
+_DATE_CUES = (
+    r"on|by|due|from|until|till|before|after|since|"
+    r"mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+)
+_SHORT_DATE_RE = re.compile(
+    r"(?<![\w])(" + _DATE_CUES + r")(,?[ \t]+)(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])(?![\w/]|\.\d)"
+    r"(?![ \t]+(?:of|the|a|an)\b)",
+    re.IGNORECASE,
+)
+# A bare year is read as a year only after a word that makes it one ("in
+# 2026", "since 1998", "December 2026"); "2026 rows" stays a count.
+_YEAR_CUES = (
+    r"in|since|by|from|until|till|during|before|after|early|mid|late|year|circa|"
+    r"fy|cy|" + "|".join(m.lower() for m in _MONTHS)
+)
+# A unit or quantity after the number makes it a measurement, not a year:
+# "done in 2000 ms" is two thousand milliseconds.
+_AFTER_YEAR_UNIT = (
+    r"(?![ \t]?(?:(?i:"
+    + "|".join(sorted(_UNITS, key=len, reverse=True))
+    + r")|"
+    + "|".join(sorted(_UNITS_1))
+    + r"|m|x|%)(?![\w]))"
+)
+_BARE_YEAR_RE = re.compile(
+    r"(?<![\w])(" + _YEAR_CUES + r")([ \t]+)(19\d{2}|20\d{2})(?![\w]|[.,]\d)" + _AFTER_YEAR_UNIT,
+    re.IGNORECASE,
+)
+
+
+def _short_dates(text: str) -> str:
+    def sub(m: re.Match[str]) -> str:
+        day, month = int(m.group(3)), int(m.group(4))
+        return f"{m.group(1)}{m.group(2)}the {_ordinal(day)} of {_MONTHS[month - 1]}"
+
+    return _SHORT_DATE_RE.sub(sub, text)
+
+
+def _bare_years(text: str) -> str:
+    return _BARE_YEAR_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{_year_words(int(m.group(3)))}", text)
 
 
 # ---------------------------------------------------------------------------
@@ -817,6 +890,48 @@ def _currency(text: str) -> str:
         return spoken
 
     return _CURRENCY_RE.sub(sub, text)
+
+
+_CURRENCY_CODES = {
+    "AUD": "Australian dollars",
+    "NZD": "New Zealand dollars",
+    "USD": "US dollars",
+    "CAD": "Canadian dollars",
+    "EUR": "euros",
+    "GBP": "pounds",
+    "JPY": "yen",
+}
+_CODE_ALT = "|".join(_CURRENCY_CODES)
+_AMOUNT = r"(\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.(\d{1,2}))?"
+_CODE_BEFORE_RE = re.compile(r"(?<![\w])(" + _CODE_ALT + r")[ \t]?" + _AMOUNT + r"(?![\d,]|\.\d)")
+_CODE_AFTER_RE = re.compile(r"(?<![\w.,])" + _AMOUNT + r"[ \t]?(" + _CODE_ALT + r")(?![\w])")
+# Standing alone a code is expanded only when it cannot be a word: "CAD" is
+# also computer-aided design ("Open the CAD drawings"), so it needs an amount.
+_BARE_CODES = tuple(code for code in _CURRENCY_CODES if code != "CAD")
+_CODE_BARE_RE = re.compile(r"(?<![\w])(" + "|".join(_BARE_CODES) + r")(?![\w])")
+
+
+def _spoken_amount(code: str, whole: str, cents: str | None) -> str:
+    """Same shape as the `$` rule: whole units, the currency, then the cents.
+
+    "AUD 1,200.50" → "one thousand two hundred Australian dollars fifty",
+    never "one thousand two hundred fifty Australian dollars" (heard as 1,250).
+    """
+    amount = int(whole.replace(",", ""))
+    name = _CURRENCY_CODES[code]
+    if amount == 1 and name.endswith("s"):
+        name = name[:-1]
+    spoken = f"{_cardinal(amount)} {name}"
+    if cents and int(cents):
+        spoken += " " + _cardinal(int(cents.ljust(2, "0")))
+    return spoken
+
+
+def _currency_codes(text: str) -> str:
+    """"AUD 1,200" / "1,200 AUD" → "one thousand two hundred Australian dollars"."""
+    text = _CODE_BEFORE_RE.sub(lambda m: _spoken_amount(m.group(1), m.group(2), m.group(3)), text)
+    text = _CODE_AFTER_RE.sub(lambda m: _spoken_amount(m.group(3), m.group(1), m.group(2)), text)
+    return _CODE_BARE_RE.sub(lambda m: _CURRENCY_CODES[m.group(1)], text)
 
 
 def _percent(text: str) -> str:
@@ -965,6 +1080,8 @@ _DEG_RE = re.compile(r"[ \t]*°[ \t]*([CF])?\b")
 _ARROW_RE = re.compile(r"[ \t]*(?:[-=]>|→|⇒)[ \t]*")
 _HASH_RE = re.compile(r"#(?=[A-Za-z0-9])")
 _AT_RE = re.compile(r"(^|[\s(])@(?=[A-Za-z0-9_])", re.M)
+# "2 x 30min @ 10:30am": a free-standing @ before a time or number is "at".
+_AT_LOOSE_RE = re.compile(r"[ \t]@[ \t]+(?=\w)")
 _AMP_TIGHT_RE = re.compile(r"(?<=\w)&(?=\w)")
 _AMP_LOOSE_RE = re.compile(r"[ \t]&[ \t]")
 _PLUS_RE = re.compile(r"(?<=[\w)])[ \t]*\+[ \t]*(?=[\w(])")
@@ -973,7 +1090,16 @@ _SLASH_WORDS_RE = re.compile(r"(?<![\w/])([A-Za-z]{2,})((?:/[A-Za-z]{2,})+)(?![\
 _TILDE_NUM_RE = re.compile(r"~[ \t]*(?=\d)")
 
 
+# A bare host ("github.com", as the Hermes renderer speaks a link) reads its
+# dots: "github dot com". The TLD list keeps filenames ("config.yaml") out.
+_BARE_HOST_RE = re.compile(
+    r"(?<![\w.@/])((?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|app|dev|gov|edu|co|au|nz|uk))(?![\w]|\.\w)",
+    re.IGNORECASE,
+)
+
+
 def _symbols(text: str) -> str:
+    text = _BARE_HOST_RE.sub(lambda m: m.group(1).lower().replace(".", " dot "), text)
     text = _MULT_RE.sub(lambda m: f"{_cardinal(m.group(1))} by {_cardinal(m.group(2))}", text)
     text = _MULT_TAIL_RE.sub(lambda m: f"{_cardinal(m.group(1))} times", text)
     text = _DEG_RE.sub(
@@ -982,6 +1108,7 @@ def _symbols(text: str) -> str:
     text = _ARROW_RE.sub(" to ", text)
     text = _HASH_RE.sub(" hash ", text)
     text = _AT_RE.sub(r"\1at ", text)
+    text = _AT_LOOSE_RE.sub(" at ", text)
     text = _AMP_TIGHT_RE.sub(" and ", text)
     text = _AMP_LOOSE_RE.sub(" and ", text)
     text = _PLUS_RE.sub(" plus ", text)
@@ -1005,7 +1132,12 @@ def _slash_words(text: str) -> str:
     return _SLASH_WORDS_RE.sub(lambda m: m.group(1) + m.group(2).replace("/", " slash "), text)
 
 
+# Bare "vs" is lowercase-only: "VS Code" is a product name, not "versus".
+_VS_RE = re.compile(r"(?<![\w.])vs(?![\w.])")
+
+
 def _abbreviations(text: str) -> str:
+    text = _VS_RE.sub("versus", text)
     for src, dst in _ABBREVIATIONS.items():
         text = re.sub(
             r"(?<![\w.])" + re.escape(src) + (r"" if src.endswith("/") else r"(?![\w])"),
@@ -1091,8 +1223,11 @@ _PIPELINE: Tuple[Callable[[str], str], ...] = (
     _iso_dates,
     _month_abbrev,
     _slash_dates,
+    _short_dates,
+    _bare_years,
     _phone_runs,
     _clock,
+    _currency_codes,
     _currency,
     _percent,
     _ordinals,
