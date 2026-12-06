@@ -20,7 +20,7 @@ class WorkerProgressScenarios(unittest.TestCase):
         self.bridge, self.board, self.remote = self.fixture.bridge, self.fixture.board, self.fixture.remote
 
     def delegated(self):
-        task = self.fixture.admitted_by_delegation(turn=False)
+        task = self.fixture.admitted_by_delegation()
         claimed = self.fixture.native("claim_task", task, claimer="actual-native-worker")
         self.assertIsNotNone(claimed)
         self.bridge.flush()

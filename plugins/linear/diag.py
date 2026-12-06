@@ -50,6 +50,8 @@ ACTIONS = frozenset({
     "outbox.retry", "tool.result", "binding.held", "auth.reauth_required", "scope.fenced",
     "ingress.parked", "api.result", "diag.throttled", "diag.config", "chat.entrust", "chat.record_done",
     "session.admit", "pr_park.resume", "external_wait.resume",
+    # a person's Linear message on live work, a re-delegation resuming a Stop, one waker per task (HF-917)
+    "session.note", "session.resume", "notify.sub",
 })
 OUTCOMES = frozenset({
     "received", "routed", "ignored", "deduped", "stale", "queued", "applied", "refused",
@@ -84,11 +86,14 @@ REASONS = frozenset({
     "closed_or_elsewhere",
     # chat entrust / record_done
     "record_done_parked", "delegated_elsewhere", "contract_mismatch",
-    # delegation admission before the model turn (native_input.admit_delegation)
+    # a new Agent Session's deterministic start (native_input._start; older builds: the delegation turn)
     "delegation_started", "delegation_linked", "admission_declined", "admission_held", "admission_failed",
     "mention_conversation", "delegated_awaiting_session", "session_turn", "same_session",
     "session_adopted", "owner_session_live",
-    "finished_work_conversation",
+    "finished_work_conversation", "sender_not_allowed", "board_unavailable", "bind_refused",
+    "stopped_before_start",
+    # a note on live work, a re-delegated Stop, one waker per task (HF-917)
+    "question_answered", "stop_holds", "redelegated", "second_waker", "linear_subscription",
     # stop
     "unbound_recorded", "not_native", "not_delegate", "stale_order", "no_current_run",
     "already_stopped", "block_failed", "unverified",

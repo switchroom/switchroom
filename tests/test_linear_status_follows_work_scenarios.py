@@ -61,10 +61,8 @@ class StatusFollowsWorkScenarios(unittest.TestCase):
     def mutations(self):
         return self.fixture.mutations()
 
-    def admitted_by_delegation(self, *, turn):
+    def admitted_by_delegation(self):
         """A person delegates the issue: our own admission releases one task that awaits its first claim."""
-        if turn:
-            self.bridge.session_turn("issue-1", True)  # the Linear session turn starts as work_on routes it
         self.assertTrue(self.bridge.handle_webhook(self.fixture.human_assignment()))
         task = self.bridge.store.native_binding("issue-1")["task_id"]
         self.assertEqual(self.board.get(task).status, "ready")
@@ -100,27 +98,33 @@ class StatusFollowsWorkScenarios(unittest.TestCase):
         self.assertNotIn("In Progress", [self.remote.state("issue-1")])
 
     def test_own_admission_waiting_for_its_first_claim_never_flickers_to_todo(self):
-        # HF-629: route + session turn + unblock, turn ends, the 60 s dispatcher claims later.
-        # Linear went Backlog -> In Progress -> Todo -> In Progress within 40 s.
-        task = self.admitted_by_delegation(turn=True)
+        # HF-629: Linear went Backlog -> In Progress -> Todo -> In Progress within 40 s while a delegation's
+        # session turn ran. HF-917: no turn runs beside the work; queued work shows Todo, then In Progress
+        # once a worker claims it, and never In Progress before that.
+        task = self.admitted_by_delegation()
         self.ticks()
-        self.assertEqual(self.state(), "In Progress")  # the session turn is on it
-        self.bridge.session_turn("issue-1", False)  # the turn ends before the dispatcher's tick
-        self.ticks(after=20)
-        self.assertEqual(self.state(), "In Progress")
+        self.assertEqual(self.state(), "Todo")
         self.ticks(after=45)
-        self.assertEqual(self.state(), "In Progress")
+        self.assertEqual(self.state(), "Todo")
         self.native("claim_task", task, claimer="native-worker")
         self.ticks(after=50)
         self.assertEqual(self.state(), "In Progress")
-        self.assertEqual(self.written_states(), ["In Progress"])  # never Todo in between
+        states = self.written_states()
+        self.assertEqual(states[-1], "In Progress")
+        self.assertNotIn("In Progress", states[:-1])  # nothing to flicker back from
         self.assertEqual(self.failed(), [])
 
     def test_own_admission_never_claimed_falls_back_to_todo_after_the_bound(self):
-        # A stuck dispatcher: In Progress must not be claimed forever.
-        self.admitted_by_delegation(turn=True)
+        # A stuck dispatcher: In Progress must not be claimed forever. Since HF-917 only an earlier build
+        # showed queued work In Progress (while its delegation turn ran); an upgrade keeps that until the bound.
+        self.admitted_by_delegation()
+        row = self.bridge.store.get("issue-1")
+        self.assertTrue(self.bridge.store.reconcile_status("issue-1", {"issue_id": "issue-1", "state": "in_progress",
+            "source_ms": self.bridge.clock() * 1000, "session_turn": True, "write_started": False,
+            **self.bridge._alert_route(row)}, at=self.bridge.clock()))
+        self.bridge.flush()
+        self.assertEqual(self.state(), "In Progress")
         self.ticks()
-        self.bridge.session_turn("issue-1", False)
         self.ticks(after=self.bridge.FIRST_CLAIM_HOLD - 10)
         self.assertEqual(self.state(), "In Progress")
         self.ticks(after=self.bridge.FIRST_CLAIM_HOLD + 5)
@@ -128,14 +132,14 @@ class StatusFollowsWorkScenarios(unittest.TestCase):
         self.assertEqual(self.written_states(), ["In Progress", "Todo"])
 
     def test_own_admission_never_shown_in_progress_still_shows_todo(self):
-        self.admitted_by_delegation(turn=False)
+        self.admitted_by_delegation()
         self.ticks()
         self.assertEqual(self.state(), "Todo")
         self.assertNotIn("In Progress", self.written_states())
 
     def test_own_admission_back_in_ready_after_it_ran_shows_todo(self):
         # Back in the queue after a run (released, reclaimed): nobody is on it, so Todo as before.
-        task = self.admitted_by_delegation(turn=False)
+        task = self.admitted_by_delegation()
         self.native("claim_task", task, claimer="native-worker")
         self.ticks()
         self.assertEqual(self.state(), "In Progress")

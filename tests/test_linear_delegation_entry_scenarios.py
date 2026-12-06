@@ -1,10 +1,13 @@
-"""Entrust from Linear: a delegation starts one tracked native task before the model turn.
+"""Entrust from Linear: a delegation starts one tracked native task, with no model turn.
 
 Real upstream Kanban and the registered native Linear adapter's ingest path; the model turn
 is a recording stub and Linear is a synthetic authority. Live failures these pin down
 (3 Nov 2026 acceptance run): delegations reached the model as a conversation, so the work was
 done inline while Linear stayed Backlog (HF-612/614/615), and Linear's own authorless
-thread-root comment was read as an @mention with no request in it (HF-617 refusal).
+thread-root comment was read as an @mention with no request in it (HF-617 refusal). HF-917:
+every person delegation and every Linear prompt on live work also ran a model turn in a
+separate Linear conversation beside the worker; those turns unblocked work and subscribed
+themselves for wakes.
 """
 from __future__ import annotations
 
@@ -108,6 +111,9 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.running = registered["running"]
         self.running["bridge"] = self.bridge
         self.adapter = platform_registry.get("linear").adapter_factory(PlatformConfig(enabled=True, typing_indicator=False))
+        # Core's allowlist for this platform (LINEAR_ALLOWED_USERS), as the gateway registers it.
+        self.allowed = {USER}
+        self.adapter.set_authorization_check(lambda user_id, *_args, **_kwargs: user_id in self.allowed)
         self.turns = []
 
         async def model_turn(event):  # finite endpoint; real-ledger qualification is in worker_questions
@@ -118,10 +124,10 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.route = Route("agent", "default", "/unused", self.home / "unused-secret", self.home)
 
     # -- helpers ---------------------------------------------------------
-    def session_event(self, session_id, *, creator: str | None = USER, comment=None, action="created"):
+    def session_event(self, session_id, *, creator: str | None = USER, comment=None, action="created", at=None):
         self.authority.sessions[session_id] = {"id": session_id, "issue": {"id": ISSUE},
                                                "creator": creator and {"id": creator}, "appUser": {"id": VIEWER}}
-        stamp = time.time()
+        stamp = time.time() if at is None else at
         session = {"id": session_id, "issue": {"id": ISSUE}}
         if creator:
             session["creatorId"] = creator
@@ -131,9 +137,40 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
                 "createdAt": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                 "webhookTimestamp": int(stamp * 1000), "agentSession": session}
 
-    def delegation(self, session_id="session-1"):
+    def delegation(self, session_id="session-1", *, at=None):
         """What Linear sent for HF-617: a person delegated, no prompt, an authorless thread root."""
-        return self.session_event(session_id, comment={"id": f"root-{session_id}", "body": THREAD_ROOT, "issueId": ISSUE})
+        return self.session_event(session_id, comment={"id": f"root-{session_id}", "body": THREAD_ROOT, "issueId": ISSUE},
+                                  at=at)
+
+    def prompt(self, session_id, activity_id, body, *, user=USER, signal=None):
+        """A person's message in an existing Agent Session (Linear's ``prompted`` event)."""
+        stamp = time.time()
+        at = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+        activity = {"id": activity_id, "user": {"id": user}, "createdAt": at, "agentSession": {"id": session_id},
+                    "content": {"type": "stop" if signal else "prompt", "body": body}, **({"signal": signal} if signal else {})}
+        self.authority.activities[activity_id] = activity
+        session = {"id": session_id, "issue": {"id": ISSUE}}
+        creator = (self.authority.sessions[session_id].get("creator") or {}).get("id")
+        if creator:
+            session["creatorId"] = creator
+        return {"type": "AgentSessionEvent", "action": "prompted", "createdAt": at,
+                "webhookTimestamp": int(stamp * 1000), "agentSession": session,
+                "agentActivity": {key: activity[key] for key in ("id", "user", "content", "createdAt", "signal")
+                                  if key in activity}}
+
+    def stop(self, session_id, activity_id):
+        """A person presses Stop in the session: the bridge's own Stop of the linked task."""
+        self.assertTrue(self.bridge.handle_webhook(self.prompt(session_id, activity_id, "Stop", signal="stop")))
+
+    def comments(self, task_id):
+        with self.board.read_conn() as conn:
+            return [comment.body for comment in sorted(self.board.comments(conn, task_id), key=lambda c: c.id)]
+
+    def activities(self, session_id):
+        """(type, body) of every Agent Activity this app posted in the session, oldest first."""
+        self.bridge.flush()
+        return [(record["content"]["type"], record["content"].get("body")) for record in self.authority.activity_records
+                if record["agentSessionId"] == session_id]
 
     async def ingest(self, event, delivery_id=None):
         raw = json.dumps(event, separators=(",", ":")).encode()
@@ -214,77 +251,70 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(notices), 1)
         self.assertIn("/sethome", notices[0].args[1])
 
-    async def test_delegation_without_prompt_starts_one_tracked_task_before_the_model_turn(self):
-        remember, parked = self.bridge.store.remember_conversation_input, []
-        def at_commit(*args, **kwargs):  # no worker can start before this session's input commits
-            task_id = self.bridge.store.get(ISSUE)["task_id"]
-            with self.board.conn() as conn:
-                from hermes_cli.kanban_db_dispatch import dispatch_once
-                task = self.board.get(task_id)
-                parked.append((task.status, task.assignee, task_id in dispatch_once(conn, dry_run=True).skipped_unassigned))
-            return remember(*args, **kwargs)
-        with patch.object(self.bridge.store, "remember_conversation_input", side_effect=at_commit):
-            await self.ingest(self.delegation())
-        self.assertEqual(parked, [("ready", None, True)])  # HF-889: held unassigned, the dispatcher skips it
-        self.assertEqual(len(self.tasks()), 1)
-        task = self.board.get(self.tasks()[0])
-        self.assertEqual(task.status, "ready")  # released once the session input committed; the dispatcher claims it
-        self.assertEqual(self.history(task.id), ["created", "assigned"])  # held unassigned until then (HF-889)
+    async def test_person_delegation_starts_one_task_with_no_model_turn(self):
+        # HF-917 (R1-3): a person's delegation used to run a Linear conversation turn beside the worker
+        # ("reply briefly that the work is under way"). The bridge starts the work itself and says so.
+        delivery = await self.ingest(self.delegation())
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        task = self.board.get(self.assert_one_owner())
+        self.assertEqual(task.status, "ready")  # runnable at once: the dispatcher claims it
+        self.assertEqual(self.history(task.id), ["created", "assigned"])  # held unassigned only until bound (HF-889)
         self.assertEqual(task.idempotency_key, f"linear:{ISSUE}")
         # No prompt: the issue title is the request the worker receives.
         self.assertIn("Requested outcome (the issue title): Count lines of code per directory", task.body)
-        # The model turn runs once, after admission, told the work is already running as that task.
-        self.assertEqual(len(self.turns), 1)
-        context = self.turns[0].channel_context
-        self.assertIn("Tracked delegated work is staged", context)
-        self.assertIn(task.id, context)
-        self.assertIn("Do not perform the issue work in this conversation", context)
-        self.assertNotIn("@mention", context)
-        said = self.said("session-1")
-        self.assertIn("Got it. Checking the issue and any existing work now; updates will appear here.", said)
-        self.assertIn("On it: this is queued for the next free worker and shows In Progress once one picks it up; "
-                      "updates appear here.", said)
-
-        # While the session turn runs, Linear shows In Progress: the agent is on it now.
-        self.reconcile()
-        self.assertEqual(self.authority.state(), "In Progress")
-        # The turn ends before the dispatcher's first claim: our own just-admitted work keeps
-        # In Progress (HF-629, no In Progress -> Todo -> In Progress flicker).
-        await self.adapter.on_processing_complete(self.turns[0], None)
-        self.reconcile()
-        self.assertEqual(self.authority.state(), "In Progress")
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-1")
+        self.assertIsNone(self.bridge.store.conversation_input(ISSUE, "session-1"))  # no conversation exists
+        # The early acknowledgment, then exactly one fixed "On it" thought; nothing closes the session.
+        activities = self.activities("session-1")
+        self.assertEqual(activities, [
+            ("thought", "Got it. Checking the issue and any existing work now; updates will appear here."),
+            ("thought", "On it: this is queued for the next free worker and shows In Progress once one picks it up; "
+                        "updates appear here.")])
+        # A redelivery of the same delegation starts nothing and says nothing again.
+        await self.ingest(self.delegation(), "redelivered")
+        self.assertEqual(self.activities("session-1"), activities)
+        self.assertEqual(self.history(task.id), ["created", "assigned"])
         # A worker picks it up: In Progress follows the work.
         with self.board.conn() as conn:
             self.assertIsNotNone(kb.claim_task(conn, task.id, claimer="native-test-worker"))
         self.reconcile()
         self.assertEqual(self.authority.state(), "In Progress")
         self.assertEqual(self.tasks(), [task.id])
+        self.assertEqual(self.turns, [])
+
+    async def test_a_delegation_from_a_person_outside_the_allowlist_writes_nothing(self):
+        # Core's allowlist gates a delegation as it gates a Stop: before any acknowledgment or task.
+        self.allowed.clear()
+        delivery = await self.ingest(self.delegation())
+        self.assertEqual(self.tasks(), [])
+        self.assertIsNone(self.bridge.store.get(ISSUE))
+        self.assertIsNone(self.bridge.store.native_intent(f"create:{ISSUE}"))
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.activities("session-1"), [])
+        self.assertEqual(self.inbox_status(delivery), "imported")  # answered by nobody, and not retried for a day
 
     async def test_redelivery_echo_and_second_delegation_never_start_a_second_task(self):
         event = self.delegation()
         await self.ingest(event, "first")
         task_id = self.tasks()[0]
-        self.assertEqual(len(self.turns), 1)
         # The same provider input redelivered (a lost ack, a reconnect): the same task, no second admission.
         await self.ingest(event, "redelivered")
         self.assertEqual(self.tasks(), [task_id])
         self.assertEqual(self.history(task_id), ["created", "assigned"])
-        self.assertIn(task_id, self.turns[-1].channel_context)
-        turns = len(self.turns)
         # This app's own delegation echo (no creator) keeps the dispatcher path: the same work.
         echo = await self.ingest(self.session_event("echo-session", creator=None), "echo")
         self.assertEqual(self.inbox_status(echo), "imported")
         # A second person-made delegation of the same issue is answered as the same work, without a turn.
         second = await self.ingest(self.delegation("session-2"), "second")
         self.assertEqual(self.inbox_status(second), "imported")
-        self.assertEqual(len(self.turns), turns)
         self.assertEqual(self.tasks(), [task_id])
         self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.said("session-2")[-1],
                          "The agent is already working on this, so nothing new was started.")
-        # One owner throughout: the first session still owns it, and only one model turn ran on it.
+        # One owner throughout: the first session still owns it, and no model turn ran on it at all.
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-1")
-        self.assertEqual({turn.message_id for turn in self.turns}, {self.turns[0].message_id})
+        self.assertEqual(self.turns, [])
         self.assertEqual(self.assert_one_owner(), task_id)
 
     async def test_chat_started_work_then_human_delegation_is_one_task(self):
@@ -421,7 +451,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         task_id = self.assert_one_owner()
         self.assertEqual(self.history(task_id), ["created", "assigned"])
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-a")
-        self.assertEqual(len(self.turns), 1)  # only the session that started it gets a model turn
+        self.assertEqual(self.turns, [])  # neither session runs a model turn beside the work
         self.assertIn("nothing new was started", self.said("session-b")[-1])
 
     async def test_mention_question_stays_a_conversation_and_starts_nothing(self):
@@ -439,6 +469,221 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("reason=mention_conversation" in line for line in logs.output), logs.output)
         self.reconcile()
         self.assertEqual(self.authority.state(), "Todo")  # nobody is working on it
+
+    # -- a person's message on live work is a note on its task, never a second model session (HF-917 R1-4) --
+    def assert_note_only(self, session_id, task_id, comments, *, before):
+        """No model turn ran; the task got exactly ``comments``; the session's newest activity is a thought."""
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.comments(task_id), comments)
+        self.assertEqual(self.assert_one_owner(), task_id)
+        activities = self.activities(session_id)
+        self.assertEqual(len(activities), before + 1, activities)  # one answer, never a second one
+        self.assertEqual(activities[-1][0], "thought")  # the session stays open for the work's own updates
+        return activities[-1][1]
+
+    async def test_a_prompt_in_the_adopted_echo_session_becomes_a_task_comment_without_a_turn(self):
+        task_id = self.work_on()
+        await self.ingest(self.session_event("echo-session", creator=None), "own-echo")
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "echo-session")
+        before = len(self.activities("echo-session"))
+        prompt = self.prompt("echo-session", "note-1", "Please also count blank lines separately.")
+        delivery = await self.ingest(prompt, "note-1")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        answer = self.assert_note_only("echo-session", task_id, ["Please also count blank lines separately."], before=before)
+        self.assertEqual(answer, "Got it. Your note was passed to the agent working on this; it reads it at its next step.")
+        self.assertEqual(self.board.get(task_id).status, "ready")  # nothing about running work changed
+        # A redelivered prompt (a lost ack, a second webhook) saves nothing twice and answers once.
+        await self.ingest(prompt, "note-1-redelivered")
+        self.assert_note_only("echo-session", task_id, ["Please also count blank lines separately."], before=before)
+        self.assertEqual(self.inbox_status("note-1-redelivered"), "imported")
+
+    async def test_a_note_redelivered_after_the_work_finished_starts_no_turn(self):
+        task_id = self.work_on()
+        await self.ingest(self.session_event("echo-session", creator=None), "own-echo")
+        prompt = self.prompt("echo-session", "note-1", "Please also count blank lines separately.")
+        await self.ingest(prompt, "note-1")
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id, claimer="native-test-worker")
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=claim.current_run_id, result="Counted."))
+        self.reconcile()
+        # A second webhook delivery of the same Linear message, after the work finished: it was answered.
+        delivery = await self.ingest(prompt, "note-1-late")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.comments(task_id), ["Please also count blank lines separately."])
+
+    async def test_an_at_mention_on_live_work_becomes_a_task_comment_without_a_turn(self):
+        task_id = self.work_on()
+        comment = {"id": "mention-comment", "body": "@agent use the staging database for this", "userId": USER,
+                   "issueId": ISSUE}
+        delivery = await self.ingest(self.session_event("mention-session", comment=comment), "mention")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assert_note_only("mention-session", task_id, ["@agent use the staging database for this"], before=0)
+        self.assertEqual(self.history(task_id), ["created", "assigned", "commented"])
+
+    async def test_a_prompt_after_the_issue_was_closed_is_answered_once_and_not_retried(self):
+        # Plan review point 1: such a reply raised inside followup and was retried for a day.
+        task_id = self.work_on()
+        await self.ingest(self.session_event("echo-session", creator=None), "own-echo")
+        self.authority.issues[ISSUE]["state"] = {"id": "state-done", "name": "Done", "type": "completed"}
+        before = len(self.activities("echo-session"))
+        delivery = await self.ingest(self.prompt("echo-session", "late-note", "One more thing."), "late-note")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.comments(task_id), [])
+        self.assertEqual(self.activities("echo-session")[before:],
+                         [("thought", "This issue is closed or assigned elsewhere, so your note wasn't passed on.")])
+
+    async def test_a_prompt_from_a_person_outside_the_allowlist_writes_nothing(self):
+        task_id = self.work_on()
+        await self.ingest(self.session_event("echo-session", creator=None), "own-echo")
+        before, history = self.activities("echo-session"), self.history(task_id)
+        delivery = await self.ingest(self.prompt("echo-session", "stranger-1", "Delete the staging data.",
+                                                 user="someone-else"), "stranger")
+        self.assertEqual(self.inbox_status(delivery), "imported")  # consumed once, not retried for a day
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.comments(task_id), [])
+        self.assertEqual(self.history(task_id), history)
+        self.assertEqual(self.activities("echo-session"), before)
+
+    async def test_a_prompt_on_finished_work_keeps_the_conversation(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id, claimer="native-test-worker")
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=claim.current_run_id,
+                                             result="Counted every directory."))
+        self.reconcile()
+        delivery = await self.ingest(self.prompt("session-1", "after-done", "How many directories were there?"), "late")
+        # Finished work is history: the person's question reaches the agent as before (one turn, its
+        # committed input acknowledges the delivery), and nothing is written on the finished task.
+        self.assertEqual([turn.message_id for turn in self.turns], ["after-done"])
+        self.assertIn("It is history now", self.turns[0].channel_context)
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.comments(task_id), [])
+        self.assertEqual(self.board.get(task_id).status, "done")
+
+    async def test_a_reply_to_a_worker_question_resumes_the_same_task(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id, claimer="native-test-worker")
+            self.assertTrue(kb.block_task(conn, task_id, reason="Which database should the counts use: staging or production?",
+                                          kind="needs_input", expected_run_id=claim.current_run_id))
+        self.reconcile()
+        question = self.activities("session-1")[-1]
+        self.assertEqual(question[0], "elicitation")
+        self.assertIn("Waiting on you", question[1])
+        self.assertIn("reply here", question[1])  # what the person does next, and it is what works
+        before = len(self.activities("session-1"))
+        delivery = await self.ingest(self.prompt("session-1", "answer-1", "Use staging."), "answer")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        answer = self.assert_note_only("session-1", task_id, ["Use staging."], before=before)
+        self.assertEqual(answer, "Got it. Your reply was passed to the agent, and the work continues.")
+        # The same task continues: unblocked right after the reply, ready for the dispatcher's next claim.
+        self.assertEqual(self.board.get(task_id).status, "ready")
+        self.assertEqual(self.history(task_id)[-3:], ["blocked", "commented", "unblocked"])
+
+    async def test_a_note_after_a_linear_stop_keeps_the_work_stopped(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        self.stop("session-1", "stop-1")
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.reconcile()
+        before = len(self.activities("session-1"))
+        await self.ingest(self.prompt("session-1", "after-stop", "Actually, carry on."), "after-stop")
+        answer = self.assert_note_only("session-1", task_id, ["Actually, carry on."], before=before)
+        self.assertEqual(answer, "Your note is saved with this work. It was stopped in Linear and stays stopped; "
+                                 "delegate the issue to the agent again to resume it.")
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assertEqual(self.history(task_id)[-1], "commented")
+
+    async def test_a_late_delegation_made_before_a_stop_never_undoes_it(self):
+        await self.ingest(self.delegation(at=time.time() - 60))
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        self.stop("session-1", "stop-1")
+        self.reconcile()
+        delivery = await self.ingest(self.delegation("session-old", at=time.time() - 30), "old-session")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assertEqual(self.history(task_id)[-1], "blocked")
+        self.assertFalse(any("Resumed" in body for body in self.said("session-old")))
+        self.assertEqual(self.turns, [])
+
+    async def test_delegating_stopped_work_again_resumes_the_same_task(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        self.stop("session-1", "stop-1")
+        self.reconcile()
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        # Delegating it again is the person's deterministic resume: the same task, no turn.
+        delivery = await self.ingest(self.delegation("session-2", at=time.time() + 2), "redelegated")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.assert_one_owner(), task_id)
+        self.assertEqual(self.board.get(task_id).status, "ready")
+        self.assertEqual(self.history(task_id)[-1], "unblocked")
+        self.assertEqual(self.turns, [])
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-2")
+        self.assertIn("Resumed", self.said("session-2")[-1])
+
+    async def test_a_task_staged_by_the_previous_build_is_released_after_a_restart(self):
+        # HF-917 (plan review point 5): the previous build created a delegated task parked until its
+        # Linear conversation input committed (``requires_native_input``). A restart while that input
+        # was in flight left a bound task that nothing would ever release.
+        from hermes_fleet_linear_plugin.bridge import TASK_BODY
+        stamp = time.time() * 1000
+        task = self.board.create(title="OPS-1: Count lines of code per directory", created_by="linear",
+                                 body=TASK_BODY.format(ident="OPS-1", url="", context="Count the lines."),
+                                 idempotency_key=f"linear:{ISSUE}", completion_contract="local-only", hold="unassigned")
+        payload = {"kind": "create", "issue_id": ISSUE, "profile": "default", "board": "default",
+                   "external_key": f"linear:{ISSUE}", "title": task.title, "body": task.body, "created_by": "linear",
+                   "completion_contract": "local-only", "source_ms": stamp, "parked": True, "hold": "unassigned",
+                   "requires_native_input": True}
+        self.bridge.store.native_intent_prepare(f"create:{ISSUE}", payload)
+        self.assertTrue(self.bridge.store.bind_native(ISSUE, task.id, "default", "default", owner_ref="session-1",
+                                                      completion_scope=Bridge._completion_scope(self.board, task, "outcome"),
+                                                      at=stamp))
+        self.bridge.store.native_intent_settle(f"create:{ISSUE}", {"state": "applied", "task_id": task.id})
+        self.assertEqual(self.history(task.id), ["created"])
+        # The restarted service: a new bridge over the same state, and Linear redelivers the delegation.
+        self.bridge = Bridge(Store(self.home / "linear.db"), self.authority.api(scope=None), self.board, profile="default")
+        self.bridge.profile_home = self.home
+        self.running["bridge"] = self.bridge
+        delivery = await self.ingest(self.delegation(), "redelivered-after-restart")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.assert_one_owner(), task.id)
+        self.assertEqual(self.history(task.id), ["created", "assigned"])
+        self.assertEqual(self.board.get(task.id).status, "ready")
+        self.assertEqual(self.turns, [])
+        self.assertIn("On it", self.said("session-1")[-1])
+
+    async def test_a_staged_task_with_no_redelivery_is_released_by_the_service_loop(self):
+        from hermes_fleet_linear_plugin.bridge import TASK_BODY
+        stamp = time.time() * 1000
+        task = self.board.create(title="OPS-1: Count lines of code per directory", created_by="linear",
+                                 body=TASK_BODY.format(ident="OPS-1", url="", context="Count the lines."),
+                                 idempotency_key=f"linear:{ISSUE}", completion_contract="local-only", hold="unassigned")
+        self.bridge.store.native_intent_prepare(f"create:{ISSUE}", {
+            "kind": "create", "issue_id": ISSUE, "profile": "default", "board": "default",
+            "external_key": f"linear:{ISSUE}", "title": task.title, "body": task.body, "created_by": "linear",
+            "completion_contract": "local-only", "source_ms": stamp, "parked": True, "hold": "unassigned",
+            "requires_native_input": True})
+        self.assertTrue(self.bridge.store.bind_native(ISSUE, task.id, "default", "default", owner_ref="session-1",
+                                                      completion_scope=Bridge._completion_scope(self.board, task, "outcome"),
+                                                      at=stamp))
+        self.bridge.store.native_intent_settle(f"create:{ISSUE}", {"state": "applied", "task_id": task.id})
+        self.authority.sessions["session-1"] = {"id": "session-1", "issue": {"id": ISSUE}, "creator": {"id": USER},
+                                                "appUser": {"id": VIEWER}}
+        restarted = Bridge(Store(self.home / "linear.db"), self.authority.api(scope=None), self.board, profile="default")
+        restarted.recover(None)  # the service's first pass after a restart
+        self.assertEqual(self.history(task.id), ["created", "assigned"])
+        self.assertEqual(self.board.get(task.id).status, "ready")
 
     async def test_start_failure_explains_the_wait_once_and_the_retry_starts_one_task(self):
         event = self.delegation()
@@ -458,12 +703,91 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         # The retry starts the one task; neither the acknowledgment nor the wait is repeated.
         await self.ingest(event, "held")
         self.assertEqual(len(self.tasks()), 1)
-        self.assertEqual(len(self.turns), 1)
+        self.assertEqual(self.turns, [])
         said = self.said("session-1")
         self.assertEqual(sum("couldn't start yet" in body for body in said), 1)
         self.assertEqual(sum(body.startswith("Got it.") for body in said), 1)
         wait = self.bridge.store.outbox_row(stable_uuid4("native-delegation-wait", "default", ISSUE, "session-1"))
         self.assertEqual(wait["state"], "sent")
+
+    def age_delivery(self, delivery_id, *, attempts, seconds):
+        """The inbox's own retry bookkeeping for a delivery tried ``attempts`` times over ``seconds``."""
+        with self.inbox._connect() as db:
+            db.execute("UPDATE deliveries SET attempts=?, received_at=? WHERE delivery_id=?",
+                       (attempts, time.time() - seconds, delivery_id))
+
+    async def test_a_board_lock_at_start_is_retried_then_parked_with_one_notice(self):
+        # HF-917 (plan review point 8): a 0.1 s board read timeout used to answer the person with a final
+        # "couldn't safely act" and consume the delegation. It is transient: the inbox retries it.
+        from hermes_fleet_linear_plugin.api import LinearError
+        locked = LinearError("Existing native history is unavailable; inspect it before admitting replacement work",
+                             retryable=False)
+        event = self.delegation()
+        with patch.object(self.board, "discover", side_effect=locked):
+            with self.assertRaises(LinearError):
+                await self.ingest(event, "locked")
+        self.assertEqual(self.inbox_status("locked"), "pending")
+        self.assertEqual(self.tasks(), [])
+        self.assertEqual(self.said("session-1"), [
+            "Got it. Checking the issue and any existing work now; updates will appear here.",
+            "This work couldn't start yet. The agent retries on its own and updates appear here; nothing is running yet."])
+        # The lock clears: the next try starts the one task, and nobody was told it had failed.
+        await self.ingest(event, "locked")
+        self.assertEqual(self.inbox_status("locked"), "imported")
+        self.assertEqual(len(self.tasks()), 1)
+        self.assertFalse(any("couldn't safely act" in body for body in self.said("session-1")))
+        self.assertEqual(self.turns, [])
+
+    async def test_a_start_held_for_ten_minutes_is_parked_and_said_once(self):
+        from hermes_fleet_linear_plugin.api import LinearError
+        locked = LinearError("Existing native history is unavailable; inspect it before admitting replacement work",
+                             retryable=False)
+        event = self.delegation()
+        with patch.object(self.board, "discover", side_effect=locked):
+            with self.assertRaises(LinearError):
+                await self.ingest(event, "stuck")
+            # Four tries, but the first was only seconds ago: still retried.
+            self.age_delivery("stuck", attempts=4, seconds=30)
+            with self.assertRaises(LinearError):
+                await self.ingest(event, "stuck")
+            self.assertEqual(self.inbox_status("stuck"), "pending")
+            # Ten minutes and five tries later it is set aside for an operator, and the person is told once.
+            self.age_delivery("stuck", attempts=4, seconds=601)
+            await self.ingest(event, "stuck")
+        self.assertEqual(self.inbox_status("stuck"), "failed")
+        self.assertEqual(self.tasks(), [])
+        said = self.said("session-1")
+        self.assertEqual(sum("still couldn't start" in body for body in said), 1, said)
+        self.assertIn("An operator needs to check", said[-1])
+        self.assertEqual(self.turns, [])
+
+    async def test_a_delegation_reassigned_while_it_starts_is_answered_once_and_consumed(self):
+        # Decided, not transient: the delegate changed between the start's first read and its re-read.
+        discover = self.board.discover
+        def reassigned_meanwhile(issue):
+            self.authority.issues[ISSUE]["delegate"] = {"id": "another-agent"}
+            return discover(issue)
+        with patch.object(self.board, "discover", side_effect=reassigned_meanwhile):
+            delivery = await self.ingest(self.delegation(), "reassigned-meanwhile")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.tasks(), [])
+        said = self.said("session-1")
+        self.assertEqual(said[-1], "Not starting: this issue is closed or assigned elsewhere.")
+        self.assertFalse(any("couldn't start yet" in body for body in said), said)
+        self.assertEqual(self.turns, [])
+
+    async def test_a_stop_before_the_start_is_answered_once_and_consumed(self):
+        # Decided: a Stop pressed before the work existed holds it. The answer is final for both a
+        # person's delegation and this app's own creator-less session.
+        from hermes_fleet_linear_plugin.bridge import event_ms
+        event = self.session_event("automation-session", creator=None)
+        self.bridge.store.record_unbound_stop(ISSUE, event_ms(event) + 1000, session_id="automation-session",
+                                              activity_id="early-stop", actor=USER)
+        delivery = await self.ingest(event, "stopped-first")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.tasks(), [])
+        self.assertEqual(self.said("automation-session"),
+                         ["Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready."])
 
     async def test_redelegation_after_finished_work_reaches_the_agent_instead_of_a_dead_end(self):
         await self.ingest(self.delegation())
@@ -475,7 +799,8 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.reconcile()
         delivery = await self.ingest(self.delegation("session-2"), "redelegated")
         # The person is answered by the agent with the finished work in context; nothing restarts on its own.
-        self.assertEqual(len(self.turns), 2)
+        # (The first delegation started its work with no turn; this conversation is the only one.)
+        self.assertEqual(len(self.turns), 1)
         context = self.turns[-1].channel_context
         self.assertNotIn("Tracked work already started", context)
         self.assertIn("It is history now", context)
@@ -491,7 +816,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         for delivery in ("first", "retry-1", "retry-2"):
             await self.ingest(event, delivery)
         self.assertEqual(self.tasks(), [existing.id])
-        self.assertIn("Existing native work", self.turns[0].channel_context)
+        self.assertEqual(self.turns, [])  # linked deterministically, with its own fixed thought
         said = self.said("session-1")
         self.assertEqual(sum(body.startswith("Linked to the agent's existing task") for body in said), 1, said)
         self.assertFalse(any("nothing new was started." in body and not body.startswith("Linked") for body in said), said)

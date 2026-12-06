@@ -1,7 +1,12 @@
-"""A real dispatched worker asks through the native registry and verified Linear input.
+"""A real dispatched worker's question is answered in Linear and the same task continues.
 
 Only the provider HTTP and model decisions are fixtures. No live account or user
 answer is fabricated: the disposable provider supplies a clearly scoped test reply.
+
+HF-917: a delegation runs no Linear conversation, so a worker has no conversation to
+``clarify`` into. It blocks with its question; the bridge shows it in the Agent Session
+("Waiting on you"); the person's reply there becomes a native comment on the task and
+resumes it, and the next run reads the reply. A Stop is never undone by a reply.
 """
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,13 +24,16 @@ from unittest.mock import patch
 if os.environ.get("HERMES_AGENT_SRC"):
     sys.path.insert(0, os.environ["HERMES_AGENT_SRC"])
 
+REPLY = "Blue, please (palette-reply-7)."
+REPLY_TOKEN = "palette-reply-7"  # only the person's reply carries it, so a run that read the reply is visible
+
 
 @unittest.skipUnless(os.environ.get('HERMES_AGENT_SRC'), 'requires explicit native source')
 class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
-    async def test_real_worker_question_and_bound_reply_keep_one_run(self):
+    async def test_real_worker_question_is_answered_in_linear_and_the_same_task_continues(self):
         await self.isolated_flow(False)
 
-    async def test_stop_retires_real_worker_question_without_accepting_late_choice(self):
+    async def test_a_reply_after_stop_keeps_a_real_worker_question_stopped(self):
         await self.isolated_flow(True)
 
     async def isolated_flow(self, stop):
@@ -36,9 +44,10 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PYTHONDONTWRITEBYTECODE", "HERMES_AGENT_SRC",
         ) if key in os.environ}
         environment["HERMES_WORKER_QUESTION_CHILD"] = "stop" if stop else "complete"
-        name = "test_stop_retires_real_worker_question_without_accepting_late_choice" if stop else "test_real_worker_question_and_bound_reply_keep_one_run"
+        name = ("test_a_reply_after_stop_keeps_a_real_worker_question_stopped" if stop else
+                "test_real_worker_question_is_answered_in_linear_and_the_same_task_continues")
         result = await asyncio.to_thread(subprocess.run, [sys.executable, str(Path(__file__).resolve()),
-            "WorkerQuestions." + name], env=environment, capture_output=True, text=True, timeout=90)
+            "WorkerQuestions." + name], env=environment, capture_output=True, text=True, timeout=150)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-6000:])
 
     async def flow(self, stop=False):
@@ -51,16 +60,14 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(fixture.doCleanups)
         self.addAsyncCleanup(fixture.asyncTearDown)
         from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_workspace import resolve_workspace, set_workspace_path
         from gateway.session_contract import SessionActor, Submission
         from gateway.session_authority import SessionAuthority
         from gateway.session_kanban import build_kanban_policy
         from gateway.session_kanban_prompts import bind_consumer
         from gateway.session_local import create_local_session
-        from tools.clarify_gateway import get_pending
 
         requests = []
-        worker_waiting, release_worker = threading.Event(), threading.Event()
-        self.addCleanup(release_worker.set)
         class Model(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
@@ -69,16 +76,13 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
                 requests.append(body)
                 messages = body.get('messages') or []
                 tools = {item['function']['name'] for item in body.get('tools', [])}
-                if tools and not worker_waiting.is_set():
-                    worker_waiting.set()
-                    assert release_worker.wait(40), "follow-up coordinator did not release the worker"
-                returned = any(item.get('role') == 'tool' and 'Blue' in str(item.get('content')) for item in messages)
-                name = 'kanban_complete' if returned else 'clarify'
-                args = ({'summary': 'Confirmed Blue; no files or settings changed.'} if returned else
-                        {'questions': [{'question': 'Choose Blue or Green.', 'choices': ['Blue', 'Green']}]})
-                message = {'role': 'assistant', 'content': 'Verified bounded result.'}
-                finish = 'stop'
-                if tools:
+                acted = any(item.get('role') == 'tool' for item in messages)
+                message, finish = {'role': 'assistant', 'content': 'Verified bounded result.'}, 'stop'
+                if tools and not acted:
+                    # The worker's task context carries the reply as a native comment once a person answered.
+                    name, args = (('kanban_complete', {'summary': 'Confirmed Blue from the reply; no files or settings changed.'})
+                                  if REPLY_TOKEN in json.dumps(messages) else
+                                  ('kanban_block', {'reason': 'Choose Blue or Green for the palette.', 'kind': 'needs_input'}))
                     assert name in tools, (name, tools)
                     message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0,
                         'id': 'choice-' + str(len(requests)), 'type': 'function',
@@ -109,35 +113,18 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
                'approvals': {'single_query_mode': 'deny'}, 'terminal': {'backend': 'local'}}
         (fixture.home / 'config.yaml').write_text(json.dumps(cfg))
         fixture.adapter.set_authorization_check(lambda actor, *_a, **_k: actor == fixture.USER)
-        remember = fixture.bridge.store.remember_conversation_input
-        def commit_consumer(*args, **kwargs):
-            staged = fixture.bridge.store.get(fixture.ISSUE)
-            held = fixture.board.get(staged['task_id'])  # HF-889: held unassigned, the dispatcher skips it
-            self.assertEqual((held.status, held.assignee), ('ready', None))
-            from hermes_cli.kanban_db_dispatch import dispatch_once
-            with fixture.board.conn() as conn:
-                self.assertIn(staged['task_id'], dispatch_once(conn, dry_run=True).skipped_unassigned)
-            return remember(*args, **kwargs)
-        with patch.object(fixture.bridge.store, 'remember_conversation_input', side_effect=commit_consumer):
-            await fixture.deliver('delegated-choice', 'Use clarify to choose Blue or Green, then confirm.', action='created')
-            await fixture.until(lambda: fixture.receipts and fixture.inbox_row('delegated-choice')[2] == 'imported')
-        await fixture.until(lambda: fixture.receipts and fixture.inbox_row('delegated-choice')[2] == 'imported')
+
+        def linear_inputs():
+            """Admitted Linear conversation inputs; a worker's own local session is not one."""
+            return [row for row in fixture.rows() if row['payload'].get('native_text_v1')]
+        await fixture.deliver('delegated-choice', 'Use clarify to choose Blue or Green, then confirm.', action='created')
+        await fixture.until(lambda: fixture.inbox_row('delegated-choice')[2] == 'imported')
+        self.assertEqual(linear_inputs(), [])  # the delegation started the work with no conversation beside it
         task_id = fixture.bridge.store.get(fixture.ISSUE)['task_id']
-        with fixture.board.conn() as conn:
-            task = kb.claim_task(conn, task_id)
-            from hermes_cli.kanban_db_workspace import resolve_workspace, set_workspace_path
-            workspace = resolve_workspace(task, board=fixture.board.board)
-            set_workspace_path(conn, task_id, workspace)
-            task = kb.get_task(conn, task_id)
+        self.assertEqual(fixture.board.get(task_id).status, 'ready')
+
         actor = SessionActor('owner', str(fixture.home), frozenset({'session:create', 'session:submit'}), 'test-owner')
         connection = type('Connection', (), {'authority': fixture.authority, 'actor': actor, 'native_owner': True})()
-        params = {'board': fixture.board.board or 'default', 'task_id': task.id,
-                  'run_id': task.current_run_id, 'claim_lock': task.claim_lock}
-        policy, secrets = build_kanban_policy(connection, params, cfg)
-        policy = await bind_consumer(fixture.authority, policy)
-        self.assertIn('prompt_consumer_admission_id', json.loads(policy.kanban_json))
-        ref = create_local_session(fixture.authority, actor, {'request_id': 'real-choice-worker'},
-                                   trusted_policy=policy, trusted_secrets=secrets)
         # Use the ordinary authenticated runtime endpoints for worker adoption;
         # persistence never falls back to a fixture connection or direct writes.
         from gateway.control_socket import GatewayControlServer, build_identify_payload
@@ -157,76 +144,79 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_gateway_api, api)
         descriptor.update(state='ready', api_origin=api.api_origin)
         fixture.authority._schedule = MethodType(SessionAuthority._schedule, fixture.authority)
-        await fixture.authority.submit(actor, Submission('real-choice-worker', ref,
-            {'text': f'work kanban task {task.id}', 'finite': True}, 'queue'))
-        self.assertTrue(await asyncio.to_thread(worker_waiting.wait, 25))
-        # Inspect the complete request received by the provider before the scripted
-        # model supplies clarify. A forced tool call alone cannot prove that a
-        # genuinely bound Linear worker was told it may ask its human a question.
+
+        async def run_worker(request_id, until_status):
+            """The dispatcher's claim and a real managed worker run, until the task reaches ``until_status``."""
+            with fixture.board.conn() as conn:
+                task = kb.claim_task(conn, task_id)
+                self.assertIsNotNone(task)
+                set_workspace_path(conn, task_id, resolve_workspace(task, board=fixture.board.board))
+                task = kb.get_task(conn, task_id)
+            params = {'board': fixture.board.board or 'default', 'task_id': task.id,
+                      'run_id': task.current_run_id, 'claim_lock': task.claim_lock}
+            policy, secrets = build_kanban_policy(connection, params, cfg)
+            policy = await bind_consumer(fixture.authority, policy)
+            # No Linear conversation exists for this work, so the worker gets no clarify consumer.
+            self.assertNotIn('prompt_consumer_admission_id', json.loads(policy.kanban_json))
+            ref = create_local_session(fixture.authority, actor, {'request_id': request_id},
+                                       trusted_policy=policy, trusted_secrets=secrets)
+            await fixture.authority.submit(actor, Submission(request_id, ref,
+                {'text': f'work kanban task {task.id}', 'finite': True}, 'queue'))
+            try:
+                await fixture.until(lambda: fixture.board.get(task_id).status == until_status)
+                await fixture.until(lambda: ref.session_id not in getattr(fixture.authority, '_managed_workers', {}))
+            except BaseException:
+                print("MODEL_REQUEST_COUNT", len(requests))
+                for log in fixture.home.glob("**/*.log"):
+                    print("WORKER_LOG", log.name, log.read_text()[-12000:])
+                raise
+            return task
+
+        first = await run_worker('first-worker-run', 'blocked')
         worker_requests = [body for body in requests if body.get('tools')]
         self.assertTrue(worker_requests)
         for body in worker_requests:
-            system_messages = [item for item in body['messages']
-                               if item.get('role') in ('system', 'developer')]
-            self.assertTrue(system_messages)
             system_prompt = '\n'.join(
                 item['content'] if isinstance(item['content'], str) else
                 '\n'.join(block['text'] for block in item['content'] if block.get('type') == 'text')
-                for item in system_messages)
+                for item in body['messages'] if item.get('role') in ('system', 'developer'))
             self.assertIn('Kanban task execution protocol', system_prompt)
-            self.assertIn('trusted human conversation for `clarify`', system_prompt)
-            self.assertIn('use `clarify` to ask the human in this task\'s bound conversation and wait', system_prompt)
-            self.assertIn('Continue this same task after the answer', system_prompt)
-            self.assertNotIn('Do not call `clarify`', system_prompt)
-            self.assertNotIn('there is no live user to answer', system_prompt)
-            self.assertNotIn('Block on genuine ambiguity', system_prompt)
-        frozen_consumer = json.loads(policy.kanban_json)['prompt_consumer_admission_id']
-        async def coordinate_status(event):
-            from gateway.session_results import execution_result
-            execution_result.get()['result'] = {'completed': True, 'final_response': 'The worker is still working.'}
-            return 'The worker is still working.'
-        fixture.model = coordinate_status
-        await fixture.deliver('ordinary-status-before-question', 'What is the status?')
-        await fixture.until(lambda: fixture.inbox_row('ordinary-status-before-question')[2] == 'imported')
-        newest = fixture.bridge.store.conversation_input(fixture.ISSUE, fixture.SESSION)
-        self.assertNotEqual(newest['admission_id'], frozen_consumer)
-        self.assertEqual(fixture.board.get(task_id).current_run_id, task.current_run_id)
-        release_worker.set()
-        try:
-            await fixture.until(lambda: any(row.get('native_prompt', {}).get('producer')
-                for row in fixture.bridge.store.conversation_questions(fixture.ISSUE, fixture.SESSION)))
-        except BaseException:
-            print("MODEL_REQUEST_COUNT", len(requests))
-            for log in fixture.home.glob("**/*.log"):
-                print("WORKER_LOG", log.name, log.read_text()[-12000:])
-            raise
-        question = next(row for row in fixture.bridge.store.conversation_questions(fixture.ISSUE, fixture.SESSION)
-                        if row['native_prompt'].get('producer'))
-        pending = get_pending(question['native_prompt']['clarify_id'])
-        self.assertIsNotNone(pending)
-        from tools.clarify_tool import strip_recommended
-        self.assertEqual([strip_recommended(choice) for choice in pending.choices], ['Blue', 'Green'])
-        self.assertEqual(pending.producer['session_id'], ref.session_id)
-        from gateway.session_kanban_prompts import require_consumer
-        from linear_native_db import RuntimeStoreError
-        fixture.fixture.allowed.remove(fixture.USER)
-        with self.assertRaises(RuntimeStoreError):
-            await require_consumer(fixture.authority, policy)
-        fixture.fixture.allowed.add(fixture.USER)
+            # The worker asks by blocking: no live conversation is offered to clarify into.
+            self.assertIn('Block on genuine ambiguity', system_prompt)
+            self.assertNotIn('trusted human conversation for `clarify`', system_prompt)
+        # The bridge shows the worker's question in the Agent Session, with what the person does next.
+        for _ in range(2):
+            await asyncio.to_thread(fixture.bridge.pump_kanban)
+            await asyncio.to_thread(fixture.bridge.flush)
+        questions = [item['content']['body'] for item in fixture.provider.activities.values()
+                     if item.get('content', {}).get('type') == 'elicitation']
+        self.assertEqual(len(questions), 1, questions)
+        self.assertIn('Choose Blue or Green for the palette', questions[0])
+        self.assertIn('reply here', questions[0])
+
         if stop:
             await fixture.deliver('stop-worker-choice', 'Stop', signal='stop')
-            await fixture.until(lambda: fixture.board.get(task_id).status == 'blocked')
-            await fixture.until(lambda: get_pending(pending.clarify_id) is None)
-            from tools.clarify_gateway import resolve_gateway_clarify
-            self.assertFalse(resolve_gateway_clarify(pending.clarify_id, 'Blue'))
-            self.assertEqual(fixture.board.get(task_id).status, 'blocked')
+            await fixture.until(lambda: fixture.inbox_row('stop-worker-choice')[2] == 'imported')
+            await fixture.deliver('late-blue-reply', REPLY)
+            await fixture.until(lambda: fixture.inbox_row('late-blue-reply')[2] == 'imported')
+            self.assertEqual(fixture.board.get(task_id).status, 'blocked')  # a reply never undoes a Stop
+            with fixture.board.read_conn() as conn:
+                self.assertIn(REPLY, [comment.body for comment in fixture.board.comments(conn, task_id)])
+                self.assertEqual(kb.latest_run(conn, task_id).id, first.current_run_id)
+            self.assertEqual(linear_inputs(), [])
             return
-        await fixture.deliver('bound-blue-answer', question['signal_metadata']['options'][0]['value'])
-        await fixture.until(lambda: fixture.board.get(task_id).status == 'done')
+
+        await fixture.deliver('blue-reply', REPLY)
+        await fixture.until(lambda: fixture.inbox_row('blue-reply')[2] == 'imported')
+        self.assertEqual(fixture.board.get(task_id).status, 'ready')  # the reply resumed the same task
+        self.assertEqual(linear_inputs(), [])  # and ran no Linear conversation turn
+        second = await run_worker('second-worker-run', 'done')
+        self.assertNotEqual(first.current_run_id, second.current_run_id)
         with fixture.board.read_conn() as conn:
-            self.assertEqual(kb.latest_run(conn, task_id).id, task.current_run_id)
-        await fixture.until(lambda: ref.session_id not in getattr(fixture.authority, '_managed_workers', {}))
-        self.assertTrue(any('Blue' in str(item.get('messages')) for item in requests[1:]))
+            self.assertEqual(kb.latest_run(conn, task_id).id, second.current_run_id)
+            tasks = [row[0] for row in conn.execute("SELECT id FROM tasks")]
+        self.assertEqual(tasks, [task_id])
+        self.assertTrue(any(REPLY_TOKEN in json.dumps(body.get('messages')) for body in requests))
         self.assertFalse(any(event.kind == 'block_loop_detected' for event in fixture.board.history(task_id, 0)))
         for _ in range(2):
             await asyncio.to_thread(fixture.bridge.pump_kanban)
@@ -249,6 +239,7 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Blue', responses[0]['content']['body'])
         self.assertEqual(responses[0]['content']['body'],
             'Completed. The result and checks are in the issue comment.')
+        self.assertEqual(linear_inputs(), [])
 
 
 if __name__ == "__main__":
