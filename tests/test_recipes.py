@@ -40,7 +40,8 @@ FRAGMENTS = {
     "agent-to-agent": RECIPES / "a2a" / "compose.a2a.yaml",
     "artifact-publishing": ARTIFACT / "compose.artifact-publishing.yaml",
 }
-CONFIG_RECIPES = {name: RECIPES / name / "fleet-config.yaml" for name in ("coding-plans", "openrouter", "perplexity-search")}
+CONFIG_RECIPES = {name: RECIPES / name / "fleet-config.yaml"
+                  for name in ("coding-plans", "openrouter", "perplexity-search", "trusted-unattended-work")}
 STARTER = OVERLAY / "fleet-config"
 # Which starter agents each recipe may touch. Everyone else stays unchanged.
 OPTED_IN = {"agent-to-agent": {"ops", "worker"}, "artifact-publishing": {"ops"}}
@@ -497,11 +498,13 @@ class ConfigRecipeTests(unittest.TestCase):
         self.assertNotIn("web.search_backend", rendered.leaves)
         self.assertNotIn("_switchroom.recipes", rendered.leaves)
         self.assertEqual(set(rendered.plan_decisions), set(self.sd.PLANS))
+        for leaf in ("approvals.cron_mode", "approvals.single_query_mode", "approvals.unattended_mode"):
+            self.assertEqual(rendered.leaves[leaf], "deny", leaf)
 
     def test_each_recipe_alone_and_all_together_render(self) -> None:
         env = dict(CODING_ENV, **OPENROUTER_ENV, **PERPLEXITY_ENV)
-        for recipes in (["coding-plans"], ["openrouter"], ["perplexity-search"],
-                        ["coding-plans", "openrouter", "perplexity-search"]):
+        for recipes in (["coding-plans"], ["openrouter"], ["perplexity-search"], ["trusted-unattended-work"],
+                        ["coding-plans", "openrouter", "perplexity-search", "trusted-unattended-work"]):
             with self.subTest(recipes=recipes):
                 rendered, _, paths = self.render(recipes, env)
                 self.assertEqual(rendered.leaves["_switchroom.recipes"], recipes)
@@ -521,6 +524,12 @@ class ConfigRecipeTests(unittest.TestCase):
                 web = "web-search: on" in lines
                 self.assertEqual(web, "perplexity-search" in recipes, lines)
                 self.assertEqual(rendered.leaves.get("web.search_backend") == "perplexity", web)
+                trusted = "trusted-unattended-work" in recipes
+                self.assertEqual("trusted-unattended-approvals: on" in lines, trusted, lines)
+                self.assertIn("doctrine-config: on", lines)
+                for leaf in ("approvals.cron_mode", "approvals.single_query_mode"):
+                    self.assertEqual(rendered.leaves[leaf], "approve" if trusted else "deny", leaf)
+                self.assertEqual(rendered.leaves["approvals.unattended_mode"], "deny")
                 blob = self.sd.dump_config(rendered)
                 for value in env.values():
                     if "SECRET" in value:
@@ -624,6 +633,61 @@ class ConfigRecipeTests(unittest.TestCase):
         self.assertNotIn("web-perplexity", rendered.leaves["plugins.enabled"])
         lines, _ = self.sd.diagnose(rendered.config, env, CONTRACT, check_files=True, paths=paths)
         self.assertIn("web-search: off: turned off in this agent's config", lines)
+
+    def test_trusted_unattended_work_changes_only_cron_and_single_query(self) -> None:
+        starter, _, _ = self.render()
+        rendered, env, paths = self.render(["trusted-unattended-work"])
+        changed = {leaf for leaf in set(starter.leaves) | set(rendered.leaves)
+                   if starter.leaves.get(leaf) != rendered.leaves.get(leaf)}
+        self.assertEqual(changed, {"approvals.cron_mode", "approvals.single_query_mode", "_switchroom.recipes"})
+        self.assertEqual(rendered.provenance["approvals.cron_mode"], "defaults.yaml defaults.trusted-unattended-approvals")
+        self.assertEqual(rendered.leaves["approvals.mode"], "smart")
+        # One line per agent to opt out: that agent keeps the doctrine's deny.
+        off, env, paths = self.render(["trusted-unattended-work"],
+                                      agent_body="defaults:\n  trusted-unattended-approvals: false\nvalues: {}\n")
+        self.assertFalse(off.decisions["trusted-unattended-approvals"].on)
+        for leaf in ("approvals.cron_mode", "approvals.single_query_mode", "approvals.unattended_mode"):
+            self.assertEqual(off.leaves[leaf], "deny", leaf)
+        lines, _ = self.sd.diagnose(off.config, env, CONTRACT, check_files=True, paths=paths)
+        self.assertIn("trusted-unattended-approvals: off: turned off in this agent's config", lines)
+        self.assertIn("doctrine-config: on", lines)
+
+    def test_trusted_unattended_work_never_widens(self) -> None:
+        # The default may set exactly cron_mode and single_query_mode to approve, whichever
+        # order defaults.yaml lists it in; unattended_mode and every other leaf stay out of it.
+        approve = "      approvals.cron_mode: approve\n      approvals.single_query_mode: approve\n"
+        cases = {
+            "unattended turns": approve + "      approvals.unattended_mode: approve\n",
+            "a deny value": "      approvals.cron_mode: deny\n      approvals.single_query_mode: approve\n",
+            "another leaf": approve + "      terminal.cwd: /tmp\n",
+            "one leaf only": "      approvals.cron_mode: approve\n",
+        }
+        for label, values in cases.items():
+            with self.subTest(case=label):
+                config_dir = self.tmp / f"widen-{len(list(self.tmp.iterdir()))}"
+                shutil.copytree(STARTER, config_dir)
+                path = config_dir / "defaults.yaml"
+                path.write_text(path.read_text(encoding="utf-8")
+                                + "  trusted-unattended-approvals:\n    values:\n" + values, encoding="utf-8")
+                with self.assertRaisesRegex(self.sd.DefaultsError, "trusted-unattended-approvals: may only set"):
+                    self.render(config_dir=config_dir)
+        # Listed by hand before the doctrine, it still wins over the doctrine's deny.
+        config_dir = self.tmp / "by-hand"
+        shutil.copytree(STARTER, config_dir)
+        path = config_dir / "defaults.yaml"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("defaults:\n  doctrine-config:\n",
+                                     "defaults:\n  trusted-unattended-approvals:\n    values:\n" + approve
+                                     + "  doctrine-config:\n", 1), encoding="utf-8")
+        rendered, _, _ = self.render(config_dir=config_dir)
+        self.assertEqual(rendered.leaves["approvals.single_query_mode"], "approve")
+        self.assertEqual(rendered.leaves["approvals.unattended_mode"], "deny")
+        # Another default can still not take a doctrine leaf.
+        pinned = "      gateway.multiplex_profiles: false\n"
+        self.assertIn(pinned, text)
+        path.write_text(text.replace(pinned, pinned + "      approvals.cron_mode: approve\n", 1), encoding="utf-8")
+        with self.assertRaisesRegex(self.sd.DefaultsError, "already set by"):
+            self.render(config_dir=config_dir)
 
     def test_each_recipe_has_docs_that_name_its_one_line_switch(self) -> None:
         guide = (RECIPES / "README.md").read_text(encoding="utf-8")
