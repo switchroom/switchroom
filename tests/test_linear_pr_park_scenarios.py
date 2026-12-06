@@ -255,9 +255,9 @@ class PrParkScenarios(unittest.TestCase):
         task, _ = self.parked()
         with self.board.conn() as db:  # The PR comment ages out of core's 24 h window ...
             db.execute("UPDATE task_comments SET created_at = created_at - 3 * 86400 WHERE task_id = ?", (task,))
-            if guard_wait:
+            if guard_wait and hasattr(guard_wait, "release_parked"):
                 self.assertEqual(guard_wait.release_parked(db), 1)  # ... and core releases the park itself.
-            else:  # Older Core: the release core would write.
+            else:  # Core without the release sweep (pre-guard or after HF-903): the release it wrote.
                 with self.board.kb.write_txn(db):
                     db.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (task,))
                     self.board.kb._append_event(db, task, "promoted", {"source": "respawn_guard"})
