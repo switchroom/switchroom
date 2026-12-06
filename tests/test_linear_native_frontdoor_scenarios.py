@@ -71,7 +71,11 @@ class NativeFrontdoorTests(unittest.TestCase):
         self.home = Path(self.temp.name)
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith("HERMES_KANBAN_") and key != "HERMES_DELEGATED_CHILD_CONTEXT"}
-        environment.update(HERMES_HOME=str(self.home), HERMES_KANBAN_HOME=str(self.home / "kanban"), _HERMES_GATEWAY="")
+        # An empty managed scope: a host's /etc/hermes layer would otherwise replace this test's plugin
+        # settings (identity, state and inbox paths) in every config read. Core skips it only under pytest.
+        (self.home / "managed-scope").mkdir()
+        environment.update(HERMES_HOME=str(self.home), HERMES_KANBAN_HOME=str(self.home / "kanban"), _HERMES_GATEWAY="",
+                           HERMES_MANAGED_DIR=str(self.home / "managed-scope"))
         self.env = patch.dict(os.environ, environment, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -556,38 +560,138 @@ class NativeFrontdoorTests(unittest.TestCase):
         with self.board.conn() as conn:
             self.assertEqual(self.board.kb.list_comments(conn, task.id), [])
 
-    def test_official_plugin_unload_reload_stops_single_reporting_host(self):
-        from hermes_cli.plugins import PluginContext, PluginManifest
-        # Use the actual reporting loop and native plugin ownership ledger. No runtime
-        # profile-service method is supplied by the test or required by the plugin.
+    def reporting_host(self, *, settings=None, **config):
+        """Run the plugin's own reporting loop and ownership ledger against the fake Linear. No runtime
+        profile-service method is supplied by the test or required by the plugin."""
         self.manager.unload()
         self.server.close()
         settings = {"enabled": True, "identity": {"viewer_id": "app-self", "organization_id": "org-1"},
-                    "api_url": self.remote.url, "tick_seconds": 0.05}
-        (self.home / "config.yaml").write_text(json.dumps({"plugins": {"entries": {"linear": {"settings": settings}}}}))
+                    "api_url": self.remote.url, "tick_seconds": 0.05, **(settings or {})}
+        (self.home / "config.yaml").write_text(json.dumps({**config, "plugins": {"entries": {"linear": {"settings": settings}}}}))
         original = self.remote._apply
         def identity(query, variables):
             if "IdentityBinding" in query:
                 return 200, {"data": {"viewer": {"id": "app-self"}, "organization": {"id": "org-1"}}}
             return original(query, variables)
         self.remote._apply = identity
-        def wait_ready():
-            until = time.monotonic() + 5
-            while time.monotonic() < until:
-                try:
-                    if transport.request(self.home, {"op": "status"})["ready"]:
-                        return
-                except transport.Unavailable:
-                    threading.Event().wait(0.02)
-            self.fail("official plugin reporting host did not become ready")
-        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}), patch.object(plugin, "token_provider", return_value=lambda: "synthetic-token"):
+        token = patch.object(plugin, "token_provider", return_value=lambda: "synthetic-token")
+        token.start()
+        self.addCleanup(token.stop)
+
+    def wait_ready(self):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            try:
+                if transport.request(self.home, {"op": "status"})["ready"]:
+                    return
+            except transport.Unavailable:
+                threading.Event().wait(0.02)
+        self.fail("official plugin reporting host did not become ready")
+
+    def hold_gateway_runtime_lock(self):
+        """This process becomes the profile's running gateway the way Core's gateway does: it holds
+        the gateway runtime lock that Core grants to one process."""
+        from gateway.runtime_ownership import process_ownership
+        process_ownership.reserve([self.home])
+        self.addCleanup(process_ownership.release, self.home)
+
+    @staticmethod
+    def reporting_services():
+        return sum(t.name == "linear-reporting" for t in threading.enumerate())
+
+    def test_official_plugin_unload_reload_stops_single_reporting_host(self):
+        from hermes_cli.plugins import PluginContext, PluginManifest
+        self.reporting_host()
+        self.hold_gateway_runtime_lock()
+        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}):
             for _ in range(2):
                 plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
-                wait_ready()
-                self.assertEqual(sum(t.name == "linear-reporting" for t in threading.enumerate()), 1)
+                self.wait_ready()
+                self.assertEqual(self.reporting_services(), 1)
                 self.manager.unload()
                 self.assertFalse(transport.endpoint(self.home).exists())
-                self.assertFalse(any(t.name == "linear-reporting" for t in threading.enumerate()))
+                self.assertEqual(self.reporting_services(), 0)
+
+    def test_a_shell_that_inherited_the_gateway_marker_starts_no_reporting_service(self):
+        """F11: every shell the gateway's terminal tool spawns inherits _HERMES_GATEWAY=1, and CLI chat,
+        `hermes serve` and the dashboard import gateway.run, which sets it. A `hermes` command there used
+        to start a second reporting service, which takes the socket whenever the gateway lets it go."""
+        from hermes_cli.plugins import PluginContext, PluginManifest
+        self.reporting_host()
+        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}):
+            import gateway.run  # noqa: F401 - imported, as in those processes; this one holds no gateway lock
+            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
+            self.assertEqual(self.reporting_services(), 0)
+
+    def test_a_starting_gateway_runs_the_service_once_it_holds_the_runtime_lock(self):
+        """Core loads plugins while `hermes gateway run` starts, before it claims the runtime lock and
+        before gateway.log exists: the service waits for that claim before any Linear call or socket."""
+        from hermes_cli.observability import shared_metrics_process
+        from hermes_cli.plugins import PluginContext, PluginManifest
+        self.reporting_host()
+        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}), \
+                patch.object(shared_metrics_process, "current_process_kind", return_value="gateway"):
+            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
+            self.assertEqual(self.reporting_services(), 1)
+            threading.Event().wait(0.5)
+            self.assertEqual(self.remote.requests, [])  # no Linear call and no socket before the claim
+            self.assertFalse(transport.endpoint(self.home).exists())
+            self.hold_gateway_runtime_lock()
+            self.wait_ready()
+        self.assertEqual(self.reporting_services(), 1)
+
+    def test_plugin_reload_keeps_the_connected_linear_adapter_with_its_reporting_service(self):
+        """R4 N1: after an in-process plugin reload on Dec 5 every Agent Session delivery stayed pending
+        ("receiver is starting") for 2.5 h: the new registration ran a service beside no adapter, while
+        Core kept the adapter connected to the old, emptied one. The adapter now owns its service."""
+        import asyncio
+        import logging
+        from hermes_cli.plugins import PluginContext, PluginManifest
+        from gateway.config import PlatformConfig
+        from gateway.platform_registry import platform_registry
+        from hermes_fleet_linear_plugin import diag
+        from linear_ingress_fixture import IngressStore, Route
+        inbox = self.home / "linear-inbox.db"
+        producer = IngressStore(inbox)
+        self.reporting_host(settings={"ingress_database": str(inbox)}, platforms={"linear": {"enabled": True}})
+        self.hold_gateway_runtime_lock()
+        diag.reset()  # the line limiter and hourly cap are process-wide; this case reads the start line
+        self.addCleanup(diag.reset)
+        lines = []
+        capture = logging.Handler(logging.INFO)
+        capture.emit = lambda record: lines.append(record.getMessage())
+        logger = logging.getLogger(diag.LOGGER_NAME)
+        level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(capture)
+        self.addCleanup(logger.setLevel, level)
+        self.addCleanup(logger.removeHandler, capture)
+        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}):
+            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
+            # Core builds the platform's adapter from the registered factory and connects it.
+            adapter = platform_registry.get("linear").adapter_factory(PlatformConfig(enabled=True, typing_indicator=False))
+            routed = []
+            adapter.route = lambda delivery: routed.append(delivery.delivery_id) or True  # reached the adapter
+            self.assertTrue(asyncio.run(adapter.connect()))
+            self.addCleanup(lambda: asyncio.run(adapter.disconnect()))
+            self.wait_ready()
+            # A plugin reload: the unload callbacks run and the plugin registers again. Core keeps the
+            # connected adapter; its build print (config and environment) did not change.
+            self.manager.unload()
+            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
+            event = {"type": "AgentSessionEvent", "action": "prompted", "createdAt": "2026-12-05T12:15:05Z",
+                     "agentSession": {"id": "session-1", "issue": {"id": "issue-1", "identifier": "ABC-1"}},
+                     "agentActivity": {"id": "activity-1", "content": {"body": "Status?"}}}
+            producer.enqueue(Route("default", "default", "/unused", self.home / "unused-secret", inbox),
+                             "session-event-1", json.dumps(event).encode())
+            until = time.monotonic() + 10
+            while not routed and time.monotonic() < until:
+                threading.Event().wait(0.02)
+        self.assertEqual(routed, ["session-event-1"], lines)
+        self.assertEqual(self.reporting_services(), 1)  # the adapter's; the reload started no second one
+        started = [line for line in lines if "action=service.start outcome=started" in line]
+        self.assertEqual(len(started), 1, lines)
+        self.assertIn(" adapter=present", started[0])
 
     def test_removed_ceremonies_are_not_registered_actions(self):
         actions = chat.SCHEMA["parameters"]["properties"]["action"]["enum"]

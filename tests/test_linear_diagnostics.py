@@ -120,6 +120,36 @@ class FieldSafetyTests(DiagCase):
         self.assertIn("reason=native_crashed", self.capture.lines()[1])
         self.assertIn("outcome=?", self.capture.lines()[2])
 
+    def test_external_wait_resume_lines_name_their_action(self) -> None:
+        # R2 F22: 142 live lines printed action=? for the wait engine's resumes.
+        diag.evt("external_wait.resume", "applied", "external_wait_resumed", task=TASK, evt=28938)
+        self.assertEqual(self.capture.lines(), ["linear.evt action=external_wait.resume outcome=applied "
+                                                "reason=external_wait_resumed task=t_1234abcd evt=28938"])
+
+    def test_issue_reads_and_webhooks_name_the_issue_key_on_later_lines(self) -> None:
+        # R2 F22: lines named an issue only by an 8-hex prefix until something cached its key.
+        other = "ffffffff-0000-4000-8000-000000000000"
+        issue = {"id": ISSUE, "identifier": "ABC-584"}
+        api = linear_api.LinearAPI(lambda: "token", transport=lambda url, body, headers: (
+            200, {}, json.dumps({"data": {"issue": issue}}).encode()))
+        api.issue(ISSUE)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        from linear_ingress_fixture import IngressStore, Route
+        inbox = Path(tmp.name) / "ingress.db"
+        IngressStore(inbox).enqueue(Route("default", "default", "/webhook", Path(tmp.name) / "unused", inbox), "d-1",
+                                    json.dumps({"type": "Issue", "action": "update",
+                                                "data": {"id": other, "identifier": "ABC-7"}}).encode())
+        bridge = Bridge(Store(Path(tmp.name) / "state.db"), SimpleNamespace(), SimpleNamespace(executor_profile="default"),
+                        profile="default")
+        with patch.object(bridge, "handle_webhook", return_value=None):
+            bridge.drain_ingress(inbox)
+        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE)
+        diag.evt("status.write", "refused", "updated_after_source", iss=other)
+        read, delivered = self.capture.lines()[-2:]
+        self.assertIn(" issue=ABC-584 iss=0a1b2c3d", read)  # from the issue read
+        self.assertIn(" issue=ABC-7 iss=ffffffff", delivered)  # from the delivered webhook
+
 
 class VolumeTests(DiagCase):
     def test_warning_once_per_fifteen_minutes_then_suppressed_count(self) -> None:
@@ -179,6 +209,59 @@ class VolumeTests(DiagCase):
         lines = self.capture.lines()
         self.assertEqual(len(lines), 3)
         self.assertTrue(all("action=service.health" in line and "n_bindings=18" in line for line in lines))
+
+    def test_a_line_held_by_the_hourly_cap_keeps_its_suppressed_count(self) -> None:
+        # R2 F22: the limiter reset a key before the cap dropped its line, so the count was lost.
+        for _ in range(6):  # written once, then five repeats inside the hour
+            diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)
+            self.now[0] += 10
+        self.now[0] = 1000.0 + 3600  # a new hour, filled to the cap by other issues
+        for index in range(diag.PER_ISSUE_CAP):
+            diag.evt("status.write", "applied", "-", iss=f"{index:08x}")
+        self.now[0] += 100
+        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)  # held by the cap
+        self.now[0] += 3600  # the cap lifts
+        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)
+        refusals = [line for line in self.capture.lines() if "outcome=refused" in line]
+        self.assertEqual(len(refusals), 2)
+        self.assertNotIn("suppressed=", refusals[0])
+        self.assertIn(" suppressed=6", refusals[1])  # five repeats plus the one the cap held
+        self.assertEqual(len([line for line in self.capture.lines(logging.WARNING) if "hourly_cap" in line]), 1)
+
+    def test_health_line_names_the_running_build_and_the_linear_adapter(self) -> None:
+        # R4 N1/N3: a reload left the service without its adapter for 2.5 h while every health line looked normal.
+        bridge = Bridge.__new__(Bridge)
+        bridge.store = SimpleNamespace(diag_counts=lambda now: {"n_bindings": 3, "n_pending": 0, "n_held": 0,
+                                                                 "n_failed_unreported": 0})
+        bridge.clock = lambda: self.wall[0]
+        for stage in ("_recover_stops", "pump_kanban", "pump_unbound_waits", "recheck", "flush"):
+            setattr(bridge, stage, lambda: None)
+        connected = [True]
+        bridge.service_gauges = lambda: {"adapter": "present" if connected[0] else "absent"}
+        with patch.object(time, "monotonic", lambda: self.now[0]):
+            bridge.tick()  # the first tick starts the hourly clock
+            for state in (True, False):
+                connected[0] = state
+                self.now[0] += diag.HEALTH_EVERY_S
+                bridge.tick()
+        health = [line for line in self.capture.lines() if "action=service.health" in line]
+        self.assertEqual(len(health), 2, health)
+        self.assertIn(f" sha={diag.version()['sha']} adapter=present n_bindings=3", health[0])
+        self.assertIn(" adapter=absent ", health[1])
+
+    def test_failure_gauge_counts_only_what_an_operator_is_shown(self) -> None:
+        # R4 N3: the gauge also counted retired thoughts, so it read 6 forever.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "state.db")
+            store.bind_native(ISSUE, TASK, "default", "default", at=0)
+            thought = store.enqueue("activity", {"issue_id": ISSUE, "task_id": TASK, "session_id": "s-1",
+                                                 "content": {"type": "thought", "body": "Working"}}, at=100)
+            store.retire_advisory(thought, 200)  # due and never sent: retired, never reported
+            comment = store.enqueue("comment", {"issue_id": ISSUE, "task_id": TASK, "body": "evidence"}, at=100)
+            store.mark(comment, "failed")
+            self.assertEqual(store.outbox_row(thought)["state"], "failed")
+            self.assertEqual([row["id"] for row in store.unreported_failed()], [comment])
+            self.assertEqual(store.diag_counts(300)["n_failed_unreported"], 1)
 
     def test_routine_background_work_never_triggers_a_summary(self) -> None:
         for _ in range(1800):  # one hour of heartbeats and keepalive comments on running work
@@ -646,8 +729,10 @@ class DemotedErrorTests(DiagCase):
         constants = types.ModuleType("hermes_constants")
         constants.get_hermes_home = lambda: Path(home.name)
         context = Context()
+        # This process stands in for the gateway: only the holder of Core's gateway runtime lock runs the
+        # service (an inherited _HERMES_GATEWAY no longer does; see the frontdoor scenarios).
         with patch.dict(sys.modules, {"hermes_constants": constants}), \
-                patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}), \
+                patch.object(plugin, "_owns_gateway", return_value=True), \
                 patch.object(plugin, "_reporting_loop", failing):
             os.environ.pop("HERMES_KANBAN_TASK", None)
             plugin.register(context)

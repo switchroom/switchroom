@@ -489,6 +489,27 @@ class BoundLinearAPI(LinearAPI):
         left, right = self.issue(issue_id), self.issue(related_issue_id)
         return super().link_issue(left["id"], right["id"], relation)
 
+def _owns_gateway() -> bool:
+    """Whether this process is the running gateway: Core grants its gateway runtime lock to one process.
+
+    ``_HERMES_GATEWAY`` is no proof: every shell, CLI and worker the gateway starts inherits it, and
+    CLI chat, ``hermes serve`` and the dashboard import gateway.run, which sets it."""
+    try:
+        from gateway.status import owns_gateway_runtime_lock
+    except ImportError:
+        return False  # no Core gateway in this interpreter
+    return owns_gateway_runtime_lock()
+
+
+def _gateway_starting() -> bool:
+    """``hermes gateway run`` loads plugins before it claims that lock; Core marks the process kind first."""
+    try:
+        from hermes_cli.observability.shared_metrics_process import current_process_kind
+    except ImportError:
+        return False
+    return current_process_kind() == "gateway"
+
+
 def _handled(running: dict, reply: Any) -> Any:
     """A tool call may have queued Linear writes: wake the loop so an idle wait does not delay them."""
     loop, wake = running.get("loop"), running.get("wake")
@@ -576,12 +597,17 @@ async def _reporting_loop(ctx: Any, home: Path, stop_requested: threading.Event,
                                             profile_home=home), profile=profile_name,
                     settings=settings)
     bridge.profile_home = home
-    await asyncio.to_thread(diag.service_start, bridge.store, float(settings.get("tick_seconds", 2)), bridge.recheck_every)
+    gauges: Callable[[], dict] = dict
     if running.get("native_requested"):
         from .native_input import route_delivery, committed_conversation_state
         bridge.native_ingress = lambda delivery: route_delivery(running, delivery)
         bridge.native_conversation_state = lambda payload: committed_conversation_state(
             running.get("native_adapter"), bridge, payload)
+        # The start and health lines say whether the Linear adapter this service routes to is connected.
+        gauges = lambda: {"adapter": "present" if getattr(running.get("native_adapter"), "_running", False) else "absent"}
+        bridge.service_gauges = gauges
+    await asyncio.to_thread(diag.service_start, bridge.store, float(settings.get("tick_seconds", 2)),
+                            bridge.recheck_every, **gauges())
     ingress = Path(settings.get("ingress_database") or home / "workspace" / "linear" / "ingress.db")
     server = None
     try:
@@ -626,7 +652,11 @@ async def _reporting_loop(ctx: Any, home: Path, stop_requested: threading.Event,
             idle = 0 if busy else idle + 1
             await _wait_for_change(running["wake"], idle_wait(tick_s, idle), watched, baseline, board_gap=tick_s)
     finally:
-        running.clear()
+        # Only what this loop set: the adapter and its service starter outlive one service run, and a
+        # later service of this registration may already own these once the socket is free.
+        if running.get("bridge") is bridge:
+            for key in ("bridge", "loop", "wake"):
+                running.pop(key, None)
         if server is not None:
             await asyncio.to_thread(server.close)
 
@@ -710,32 +740,47 @@ def register(ctx: Any) -> None:
     # A worker's CI / issue / delivery wait this bridge resumes is quiet board state (Core kanban_wait_claim).
     waits.register_wait_claim(ctx)
 
-    stop_requested = threading.Event()
-
     # Official upstream has on_unload/spawn_task, not the fork's profile-service API.
-    # gateway.run stamps this startup hint; it is never authorization. Detached native
-    # workers and API-only plugin discovery never start another reporting service.
-    if os.environ.get("_HERMES_GATEWAY") != "1" or os.environ.get("HERMES_KANBAN_TASK"):
-        return
-    home = active_home()
     scope = contextvars.copy_context()
-    def serve() -> None:
-        try:
-            asyncio.run(_reporting_loop(ctx, home, stop_requested, running))
-        except transport.Unavailable:
-            log.info("linear: another profile reporting service already owns the socket")
-        except Exception as exc:
-            if stop_requested.is_set() or (isinstance(exc, RuntimeError) and "after shutdown" in str(exc)):
-                diag.evt("service.stop", "stopped", "shutdown", exc=type(exc).__name__)  # normal gateway shutdown race
+
+    def start_service() -> Callable[[], None] | None:
+        """Start this registration's reporting service in the gateway process only; returns its stop.
+
+        Detached native workers, CLI commands and the shells the gateway spawns (which inherit
+        ``_HERMES_GATEWAY``) never start another one."""
+        if os.environ.get("HERMES_KANBAN_TASK") or not (_owns_gateway() or _gateway_starting()):
+            return None
+        stop_requested = threading.Event()
+        def serve() -> None:
+            try:
+                while not _owns_gateway():  # a starting gateway claims its runtime lock after loading plugins
+                    if stop_requested.wait(WATCH_POLL_S):
+                        return
+                asyncio.run(_reporting_loop(ctx, active_home(), stop_requested, running))
+            except transport.Unavailable:
+                log.info("linear: another profile reporting service already owns the socket")
+            except Exception as exc:
+                if stop_requested.is_set() or (isinstance(exc, RuntimeError) and "after shutdown" in str(exc)):
+                    diag.evt("service.stop", "stopped", "shutdown", exc=type(exc).__name__)  # normal gateway shutdown race
+                else:
+                    diag.evt("service.stop", "failed", "crash", level=logging.ERROR, exc_info=True, exc=type(exc).__name__)
             else:
-                diag.evt("service.stop", "failed", "crash", level=logging.ERROR, exc_info=True, exc=type(exc).__name__)
-        else:
-            diag.evt("service.stop", "stopped", "shutdown")
-    thread = threading.Thread(target=lambda: scope.run(serve), name="linear-reporting", daemon=True)
-    def close() -> None:
-        stop_requested.set()
-        native_hint()
-        if thread.is_alive():
-            thread.join(timeout=5)
-    ctx.on_unload(close)
-    thread.start()
+                diag.evt("service.stop", "stopped", "shutdown")
+        thread = threading.Thread(target=lambda: scope.copy().run(serve), name="linear-reporting", daemon=True)
+        def stop() -> None:
+            stop_requested.set()
+            native_hint()
+            if thread.is_alive():
+                thread.join(timeout=5)
+        thread.start()
+        return stop
+
+    if running.get("native_requested"):
+        # The Linear adapter owns the service: connect() starts it and disconnect() stops it, so the
+        # service always has the adapter its deliveries route to. Core connects adapters only in the
+        # gateway, and a plugin reload keeps the connected adapter (with its service) in place.
+        running["service"] = start_service
+        return
+    stop = start_service()
+    if stop is not None:
+        ctx.on_unload(stop)

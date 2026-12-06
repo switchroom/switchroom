@@ -826,7 +826,7 @@ class LinearAPI:
         data = self.graphql(f"query Issue($id: String!) {{ issue(id: $id) {{ {ISSUE_FIELDS} }} }}", {"id": ref})
         if not data.get("issue"):
             raise LinearError(f"Linear issue {ref} not found", retryable=False)
-        return data["issue"]
+        return diag.remember(data["issue"])  # later lines about this issue name its key
     def issue_with_thread(self, issue_id: str, limit: int = 50, *, progress: bool = False,
                           activities: bool = False) -> tuple[dict[str, Any], list[dict[str, str]]]:
         """Read one bounded page; ordinary threads retain creation-time chronology.
@@ -859,6 +859,7 @@ class LinearAPI:
             data = read("")
         if not data.get("issue"):
             raise LinearError(f"Linear issue {issue_id} not found", retryable=False)
+        diag.remember(data["issue"])
         nodes = (data["issue"].get("comments") or {}).get("nodes") or []
         comments = []
         for node in nodes:

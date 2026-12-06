@@ -339,7 +339,10 @@ acts; the receiver's allowlist is an outer gate, not a replacement.
    a `linear-receiver.<agent>: off: ...` line for each agent without its secret. The receiver
    prints the same line when it starts (`docker compose logs linear-receiver`), with the webhook
    URL for each agent it serves, and exits when it is off.
-8. **Check it end to end**: delegate a test issue to the agent. The receiver logs nothing for a
+8. **Check it end to end**: after the restart, `gateway.log` has a `service.start` line with
+   `adapter=present`. `adapter=absent` there or on the hourly `service.health` line means no
+   Agent Session delivery can be accepted; restart the gateway. Then delegate a test issue to the
+   agent. The receiver logs nothing for a
    filed delivery and one `outcome=...` line for anything it refused or ignored. Within seconds
    the plugin starts one native task (`session.admit` in `gateway.log`). Repeating the
    delegation never starts a second task.

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import threading
 import time
@@ -48,7 +49,7 @@ ACTIONS = frozenset({
     "stop.decision", "native.event", "status.write", "delegate.write", "content.write",
     "outbox.retry", "tool.result", "binding.held", "auth.reauth_required", "scope.fenced",
     "ingress.parked", "api.result", "diag.throttled", "diag.config", "chat.entrust", "chat.record_done",
-    "session.admit", "pr_park.resume",
+    "session.admit", "pr_park.resume", "external_wait.resume",
 })
 OUTCOMES = frozenset({
     "received", "routed", "ignored", "deduped", "stale", "queued", "applied", "refused",
@@ -135,6 +136,8 @@ FIELDS: dict[str, re.Pattern | None] = {  # None means integer
     "code": re.compile(r"[A-Z0-9_]{1,80}"), "exc": re.compile(r"[A-Z][A-Za-z0-9]{0,63}"),
     "ver": re.compile(r"[0-9]{1,4}(?:\.[0-9A-Za-z-]{1,16}){0,3}"), "sha": re.compile(r"[0-9a-f]{7,40}"),
     "commit": re.compile(r"[0-9a-f]{7,40}"),
+    # Whether the Linear platform adapter the reporting service routes Agent Sessions to is connected.
+    "adapter": re.compile(r"present|absent"),
 "suppressed": None, "next_s": None, "tick_s": None,
     "recheck_s": None, "oldest_pending_s": None, "max_tick_ms": None, "waited_s": None,
     # Slowest tick parts (own work, Linear requests, blocked on another holder) and most requests in one tick.
@@ -227,6 +230,15 @@ def remember(issue: Any) -> Any:
     return issue
 
 
+def remember_event(event: Any) -> None:
+    """Cache the key of the issue a webhook names (an Issue's data, an Agent Session's issue)."""
+    if isinstance(event, dict):
+        session = event.get("agentSession")
+        remember(session.get("issue") if isinstance(session, dict) else None)
+        if event.get("type") == "Issue":
+            remember(event.get("data"))
+
+
 def _value(key: str, value: Any) -> str:
     pattern = FIELDS[key]
     if pattern is None:
@@ -285,17 +297,11 @@ def evt(action: str, outcome: str, reason: str = "-", *, level: int = logging.IN
     now = _now()
     with _state.lock:
         key = _limit_key(action, outcome, reason, level, fields)
-        if key is not None and action not in EXEMPT:
-            window = WARN_WINDOW_S if key[0] == "w" else REPEAT_WINDOW_S
-            seen = _state.limits.get(key)
-            if seen is not None and now - seen[0] < window:
-                seen[1] += 1
-                return False
-            if seen is not None and seen[1]:
-                fields["suppressed"] = seen[1]
-            _state.limits[key] = [now, 0]
-            if len(_state.limits) > 8192:
-                _state.limits.clear()
+        limited = key is not None and action not in EXEMPT
+        seen = _state.limits.get(key) if limited else None
+        if seen is not None and now - seen[0] < (WARN_WINDOW_S if key[0] == "w" else REPEAT_WINDOW_S):
+            seen[1] += 1
+            return False
         throttle_line = None
         if level < logging.WARNING:
             if _state.window_start is None or now - _state.window_start >= 3600.0:
@@ -303,6 +309,10 @@ def evt(action: str, outcome: str, reason: str = "-", *, level: int = logging.IN
             if action not in EXEMPT:
                 if _state.window_count >= PER_ISSUE_CAP:
                     _state.throttled += 1
+                    if limited:  # not written: the key keeps counting until its next written line
+                        _state.limits.setdefault(key, [-math.inf, 0])[1] += 1
+                        if len(_state.limits) > 8192:
+                            _state.limits.clear()
                     if _state.throttled != 1:
                         return False
                     throttle_line = render("diag.throttled", "held", "hourly_cap",
@@ -311,6 +321,12 @@ def evt(action: str, outcome: str, reason: str = "-", *, level: int = logging.IN
                     _state.window_count += 1
             else:
                 _state.window_count += 1
+        if limited and throttle_line is None:  # only a written line resets its key
+            if seen is not None and seen[1]:
+                fields["suppressed"] = seen[1]
+            _state.limits[key] = [now, 0]
+            if len(_state.limits) > 8192:
+                _state.limits.clear()
         line = None if throttle_line else render(action, outcome, reason, **fields)
     if throttle_line:
         log.warning("%s", throttle_line)
@@ -606,18 +622,21 @@ def tick_done(started: float, gauges: Callable[[], dict[str, Any]] | None = None
     if summary_due:
         evt("reconcile.summary", "-", n_bindings=values.get("n_bindings"), **counters)
     if health_due and (values.get("n_bindings") or values.get("n_pending")):
-        evt("service.health", "-", **{key: values.get(key) for key in (
-            "n_bindings", "n_pending", "oldest_pending_s", "n_held", "n_failed_unreported")})
+        # The running build (a reload can leave an older one serving) and, with the Linear platform
+        # on, whether its adapter is connected: without it no Agent Session delivery is accepted.
+        evt("service.health", "-", sha=version().get("sha"), adapter=values.get("adapter"),
+            **{key: values.get(key) for key in (
+                "n_bindings", "n_pending", "oldest_pending_s", "n_held", "n_failed_unreported")})
 
 
-def service_start(store: Any, tick_s: float, recheck_s: float) -> None:
+def service_start(store: Any, tick_s: float, recheck_s: float, **fields: Any) -> None:
     """The startup line: which plugin build is running and what it inherited. Never breaks startup."""
     try:
         counts = store.diag_counts(_wall())
         counts = counts if isinstance(counts, dict) else {}
     except Exception:  # noqa: BLE001 - diagnostics never break reporting
         counts = {}
-    evt("service.start", "started", **version(), tick_s=tick_s, recheck_s=recheck_s,
+    evt("service.start", "started", **version(), tick_s=tick_s, recheck_s=recheck_s, **fields,
         **{key: counts.get(key) for key in ("n_bindings", "n_pending", "n_held", "n_failed_unreported")})
 
 

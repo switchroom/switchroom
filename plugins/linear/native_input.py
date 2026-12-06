@@ -947,6 +947,7 @@ def create_adapter(config, running):
             self._step_session_keys = {}
             self._admission_locks = {}  # event key -> lock over consumed-check, admit and record
             self._stop_activities = {}  # recent provider Stop activities (ordered); the bridge posts their notice
+            self._stop_service = None  # stops the reporting service this connection started
 
         async def connect(self, *, is_reconnect=False):
             if not native_supported():
@@ -957,6 +958,9 @@ def create_adapter(config, running):
             if bridge := running.get("bridge"):
                 bridge.native_conversation_state = lambda payload: committed_conversation_state(
                     running.get("native_adapter"), bridge, payload)
+            # The reporting service that routes deliveries here lives exactly as long as this connection.
+            if self._stop_service is None and (start := running.get("service")) is not None:
+                self._stop_service = start()
             return True
 
         def kanban_prompt_consumer(self, card):
@@ -991,6 +995,9 @@ def create_adapter(config, running):
 
         async def disconnect(self):
             self._running = False
+            stop, self._stop_service = self._stop_service, None
+            if stop is not None:
+                await asyncio.to_thread(stop)
             await self.cancel_background_tasks()
 
         @staticmethod

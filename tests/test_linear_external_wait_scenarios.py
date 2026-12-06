@@ -134,8 +134,15 @@ class ExternalWaitScenarios(unittest.TestCase):
         self.assertEqual(self.status(), "blocked")
 
         self.remote.set_state("issue-532", "Canceled")
-        self.pump_after_gap()
+        from hermes_fleet_linear_plugin import diag
+        diag.reset()  # the line limiter and hourly cap are process-wide; this case reads the resume line
+        self.addCleanup(diag.reset)
+        with self.assertLogs(diag.LOGGER_NAME, "INFO") as logs:
+            self.pump_after_gap()
         self.assertEqual(self.status(), "ready")
+        resumed = [line for line in logs.output if "reason=external_wait_resumed" in line]
+        self.assertEqual(len(resumed), 1, logs.output)
+        self.assertIn("action=external_wait.resume outcome=applied", resumed[0])  # R2 F22: was action=?
         unblocked = [e for e in self.board.history(self.task_id, 0) if e.kind == "unblocked"]
         self.assertEqual(len(unblocked), 2)  # setup's resume, then this one (upstream's plain unblock)
         events = self.board.history(self.task_id, 0)
