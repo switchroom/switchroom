@@ -73,6 +73,32 @@ def providers_in(config_text: str) -> set[str]:
 
 @unittest.skipUnless(HAVE_YAML, "PyYAML is required for overlay YAML")
 class SubscriptionPlanTests(unittest.TestCase):
+    def test_shared_chat_fallbacks_require_explicit_model_roles_opt_out(self):
+        chain = [{"provider": "openai-codex", "model": "test-sol"},
+                 {"provider": "xai-oauth", "model": "test-grok"},
+                 {"provider": "openrouter", "model": "test-last-resort"}]
+        def shared(text):
+            return text.replace("  web.use_gateway: false\n",
+                                "  web.use_gateway: false\n  fallback_providers: " + json.dumps(chain) + "\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = overlay_copy(tmp, "defaults: {model-roles: false}\nvalues: {}\n", shared)
+            rendered = self.render(None, config_dir=cfg)
+            self.assertEqual(rendered.leaves["fallback_providers"], chain)
+            self.assertEqual(rendered.provenance["fallback_providers"], "defaults.yaml values")
+            self.assertNotIn("model.default", rendered.leaves)
+            # Lists replace, including an empty opt-out and a subscription-only chain.
+            for replacement in ([{"provider": "claude-acp", "model": "test-claude"}], []):
+                (cfg / "agents" / "ops.yaml").write_text(
+                    "profile: ops\nrole: operator\napply_mode: merge\n"
+                    "defaults: {model-roles: false}\nvalues:\n  fallback_providers: "
+                    + json.dumps(replacement) + "\n")
+                self.assertEqual(self.render(None, config_dir=cfg).leaves["fallback_providers"], replacement)
+            for opt in ("", "defaults: {model-roles: true}\n"):
+                (cfg / "agents" / "ops.yaml").write_text(
+                    "profile: ops\nrole: operator\napply_mode: merge\n" + opt + "values: {}\n")
+                with self.assertRaisesRegex(self.sd.DefaultsError, "shared fallback_providers.*model-roles.*false"):
+                    self.render(None, config_dir=cfg)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.sd = _load("switchroom_defaults", SCRIPTS / "switchroom_defaults.py")
