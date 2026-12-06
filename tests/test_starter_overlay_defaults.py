@@ -150,7 +150,36 @@ class StarterOverlayRenderTests(unittest.TestCase):
         self.assertEqual(leaves["web.search_backend"], "perplexity")
         expected_plugins = [p for d in CONFIGURED for p in PLUGINS_BY_DEFAULT.get(d, [])]
         self.assertEqual(leaves["plugins.enabled"], expected_plugins)
-        self.assertEqual(rendered.config["gateway"], {"multiplex_profiles": False})
+        self.assertEqual(rendered.config["gateway"], {"multiplex_profiles": False, "session_store_max_age_days": 60})
+
+    def test_mobile_channel_defaults(self) -> None:
+        """Telegram and Slack read on a phone: quiet routine sends, compact progress, raw cron results."""
+        leaves = self.render().leaves
+        expected = {
+            "display.platforms.telegram.tool_progress": "off",
+            "display.platforms.telegram.interim_assistant_messages": False,
+            "display.platforms.telegram.long_running_notifications": True,
+            "display.platforms.telegram.busy_ack_detail": False,
+            "display.platforms.telegram.cleanup_progress": True,
+            "display.platforms.telegram.notifications": "important",
+            "display.platforms.telegram.suppress_warning_notifications": True,
+            "telegram.reactions": True,
+            "display.platforms.slack.tool_progress": "off",
+            "display.platforms.slack.live_status": "verb",
+            "platforms.slack.extra.native_task_cards": True,
+            "platforms.slack.extra.rich_blocks": True,
+            "platforms.slack.ignore_other_user_mentions": True,
+            "agent.gateway_notify_interval": 210,
+            "streaming.fresh_final_after_seconds": 60,
+            "gateway.session_store_max_age_days": 60,
+            "cron.wrap_response": False,
+            "cron.mirror_delivery": False,
+        }
+        for leaf, value in expected.items():
+            with self.subTest(leaf=leaf):
+                self.assertEqual(leaves[leaf], value)
+        # The bot-profile status indicator rewrites the global bot description; it stays opt-in.
+        self.assertNotIn("telegram.extra.status_indicator", leaves)
 
     def test_system_prompt_is_generic_doctrine(self) -> None:
         prompt = self.render().leaves["agent.system_prompt"]

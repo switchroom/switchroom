@@ -63,3 +63,21 @@ managed_leaves:
   voice.auto_tts: bool
   web.search_backend: str
   web.use_gateway: bool
+  agent.gateway_notify_interval: int
+  cron.mirror_delivery: bool
+  cron.wrap_response: bool
+  display.platforms.slack.live_status: str
+  display.platforms.slack.tool_progress: bool|str
+  display.platforms.telegram.busy_ack_detail: bool
+  display.platforms.telegram.cleanup_progress: bool
+  display.platforms.telegram.interim_assistant_messages: bool
+  display.platforms.telegram.long_running_notifications: bool
+  display.platforms.telegram.notifications: str
+  display.platforms.telegram.suppress_warning_notifications: bool
+  display.platforms.telegram.tool_progress: bool|str
+  gateway.session_store_max_age_days: int
+  platforms.slack.extra.native_task_cards: bool
+  platforms.slack.extra.rich_blocks: bool
+  platforms.slack.ignore_other_user_mentions: bool
+  streaming.fresh_final_after_seconds: int
+  telegram.reactions: bool
