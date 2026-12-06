@@ -61,20 +61,23 @@ class RetryQuotaScenarios(unittest.TestCase):
 
     def test_final_capture_quota_propagates_without_consuming_event_and_recovers(self):
         fixture = events.EventDataScenarios()
-        with fixture.event_case("heartbeat", {"note": "Current progress"}, invalid=False) as case:
+        # A checkpoint writes an issue comment, so its capture first proves the task's scope with a Linear read
+        # (an event that writes nothing, like this session-less link's heartbeat note, needs no read at all).
+        with fixture.event_case("checkpoint", {"body": "Current progress", "request_id": "quota-checkpoint"},
+                                invalid=False) as case:
             self.mark_issue(case)
             original = case.reporter._native_effect_task
             calls = []
             def read(issue_id, *args, **kwargs):
                 if issue_id == native.ISSUE:
                     calls.append(issue_id)
-                    if len(calls) == 2:
+                    if len(calls) == 1:
                         case.remote.rate_limited_until = case.clock() + 60
                 return original(issue_id, *args, **kwargs)
             with patch.object(case.reporter, "_native_effect_task", side_effect=read):
                 with self.assertRaises(RateLimited):
                     case.reporter.pump_kanban()
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 1)
             self.assertEqual(case.reporter.store.get(native.ISSUE), case.before)
             self.assertEqual(case.reporter.store.native_binding(native.ISSUE), case.binding)
             self.assertFalse(case.reporter.store.pending(native.ISSUE))

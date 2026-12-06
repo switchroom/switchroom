@@ -37,7 +37,7 @@ HISTORY_PAGES = 5  # IssueHistory pages (50, then 100 entries each) read before 
 STOP_RETRY_GAP = 600
 ISSUE_RECHECK_GAP = 30.0  # seconds: Issue webhooks for one tracked issue coalesce into at most one read per gap
 PUMP_AUTHORIZED_TTL = 300.0  # seconds: an idle native row re-proves specialist scope at most this often while pumping
-RECHECKED_STATUSES = ("running", "ready", "blocked")  # finished or parked native work is not polled
+RECHECKED_STATUSES = ("running", "ready")  # the keepalive's states: finished or parked (blocked) work is not polled
 # Finished work whose PR GitHub would not let us check is asked again on a widening, persisted gap
 # (2 min doubling to 1 h, jittered), never per tick: a few GitHub reads per issue per hour at most.
 ACCEPTANCE_RECHECK_BASE, ACCEPTANCE_RECHECK_CAP = 120.0, 3600.0
@@ -2358,14 +2358,18 @@ class Bridge:
         """A captured intent is not completion: its exact status must have been applied."""
         status = self._session_completion_status(row)
         return not status or not self.store.terminal_status_applied(status["id"])
+    def _keepalive_due(self, row: dict[str, Any]) -> bool:
+        """Local check (no Linear read): an Agent Session that showed nothing for most of Linear's 30 min stale window.
+
+        Ordinary linked issues have no Agent Session keepalive contract."""
+        return bool(row.get("owner_ref")) and (
+            self.clock() - self.store.last_activity_at(row["issue_id"], row["owner_ref"]) >= 25 * 60 - self.recheck_every)
     def _keepalive(self, row: dict[str, Any], issue: dict | None = None) -> None:
         """Best-effort reporting only; never touch native execution or wake a worker."""
-        if not row.get("owner_ref"):
-            return  # Ordinary linked issues have no Agent Session keepalive contract.
-        if self.clock() - self.store.last_activity_at(row["issue_id"], row["owner_ref"]) < 25 * 60 - self.recheck_every:
+        if not self._keepalive_due(row):
             return
         task = self._native_effect_task(row["issue_id"], issue)
-        if task.status in ("running", "ready"):
+        if task.status in RECHECKED_STATUSES:
             kind, payload = self._progress_activity(row, self._alert_route(row), *(("Working", "Still on this; nothing is needed from you") if task.status == "running"
                                                       else ("Queued", "Waiting for a free worker to pick this up")), ephemeral=True)
             self.store.enqueue(kind, payload, at=self.clock())
@@ -3216,6 +3220,10 @@ class Bridge:
         return task
 
     def _capture_native_event(self, issue_id, event_id, writes, *, at):
+        if not writes:
+            # Nothing to report (a note-less heartbeat, a claim): only the cursor moves, so no Linear
+            # read. Every write is still verified here, before it is sent and in the send guard.
+            return self.store.capture_event(issue_id, event_id, [], at=at)
         try:
             task = self._native_effect_task(issue_id)
             writes = [(kind, {**payload, "native_history": True, "native_history_event_id": event_id, "write_started": False})
@@ -3966,7 +3974,6 @@ class Bridge:
         payload, issue_id = native_event_payload(event), row["issue_id"]
         if not self.authorize_specialist_effect(issue_id):
             return
-        self._native_effect_task(issue_id)
         if event.kind == "archived":
             if task_status == "archived":
                 self._unfinished(row, event_id=event.id)
@@ -4696,8 +4703,10 @@ class Bridge:
                     self._retire_untracked(row)
                     return
                 _, task = self._native_task(row["issue_id"])
-                if task.status not in RECHECKED_STATUSES:
-                    return  # Finished or parked work: no Linear polling while nothing can change our report.
+                if task.status not in RECHECKED_STATUSES or not self._keepalive_due(row):
+                    # The read below serves only the keepalive: finished, parked, session-less or recently
+                    # active work makes no Linear read.
+                    return
                 issue = self._effect_issue(row["issue_id"])
                 if (issue.get("state") or {}).get("type") not in CLOSED and self._report_delegate_allowed(issue):
                     self._keepalive(row, issue)
@@ -4846,8 +4855,9 @@ class Bridge:
 
     def _recover_stops(self) -> None:
         """Carry a Stop recorded before its binding committed into that work, and lift a staged park
-        left after binding by a crash (the service loop)."""
-        for row in self.store.active("native"):
+        left after binding by a crash (the service loop). Runs every tick, so it reads only the bindings
+        that have such a Stop or park; for any other binding both steps are no-ops."""
+        for row in self.store.stop_or_park_pending():
             with self.lock(row["issue_id"]):
                 try:
                     if self.authorize_specialist_effect(row["issue_id"]):

@@ -137,11 +137,18 @@ class EventDataScenarios(unittest.TestCase):
                 native.kb.edit_task(conn, case.task_id,
                     body=f"Linear issue {native.ISSUE}: {case.remote.issues[native.ISSUE]['url']}")
             case.remote.rate_limited_until = case.clock() + 60
+            pending = case.reporter.store.pending(native.ISSUE)
             with self.assertRaises(RateLimited):
                 case.reporter.pump_kanban()
             with self.assertRaises(RateLimited):
                 case.reporter.recheck(force=True)
-            self.assertEqual(case.reporter.store.get(native.ISSUE), case.before)
+            # Events that write nothing need no Linear read, so the limit does not hold them; the binding is
+            # left as it was (not held, not fenced) and nothing was queued while Linear refused.
+            after = case.reporter.store.get(native.ISSUE)
+            self.assertEqual({**after, "last_event_id": case.before["last_event_id"]}, case.before)
+            self.assertEqual(case.reporter.store.native_binding(native.ISSUE), case.binding)
+            self.assertFalse(case.reporter.store.scope_fenced(native.ISSUE))
+            self.assertEqual(case.reporter.store.pending(native.ISSUE), pending)
             self.assertEqual(case.reporter.store.outbox_row(case.content_id)["state"], "pending")
             case.clock.now += 61
             case.remote.rate_limited_until = 0

@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import random
+import re
 import socket
 import sqlite3
 import tempfile
@@ -35,6 +36,14 @@ from hermes_fleet_linear_plugin.store import Store
 def holds(path: Path) -> dict[str, str | None]:
     with closing(sqlite3.connect(path)) as db:
         return dict(db.execute("SELECT id, hold_reason FROM outbox ORDER BY rowid"))
+
+
+# What a send records on its outbox row (JSON values): the attempt marker, the outcome, reason codes,
+# the failure kind, the operator alert and the status write receipt. None of it is read by a hold rule.
+SEND_RECORDS = (("write_started", "true"), ("applied", "1"), ("applied", "0"), ("outcome_reason", '"same_state"'),
+                ("failure_reason", '"rejected"'), ("failure_kind", '"rejected"'), ("reported", "1"),
+                ("issue_write_receipt", '{"task_id": "task-1", "profile": "default", "board": "default"}'))
+OUTCOME_KEYS = r",'\$\.(?:applied|outcome_reason|failure_reason|failure_kind|reported|issue_write_receipt)'"
 
 
 class HoldMemoTests(unittest.TestCase):
@@ -98,9 +107,10 @@ class HoldMemoTests(unittest.TestCase):
             elif action == 7 and rows:
                 self.raw("UPDATE outbox SET payload=json_set(payload, '$.task_id', ?) WHERE id=?", task, rng.choice(rows))
             elif action == 8 and rows:
-                # Send bookkeeping only: the memo may skip, and must still agree with a full scan.
-                self.raw("UPDATE outbox SET payload=json_set(payload, '$.write_started', json('true')), "
-                         "attempts=attempts+1 WHERE id=?", rng.choice(rows))
+                # Send bookkeeping and outcomes only: the memo may skip, and must still agree with a full scan.
+                key, value = SEND_RECORDS[step % len(SEND_RECORDS)]
+                self.raw(f"UPDATE outbox SET payload=json_set(payload, '$.{key}', json(?)), "
+                         "attempts=attempts+1 WHERE id=?", value, rng.choice(rows))
             elif action == 9 and rows:
                 self.raw("UPDATE outbox SET state=? WHERE id=?", rng.choice(("pending", "sent", "failed")), rng.choice(rows))
             if rows:
@@ -120,21 +130,44 @@ class HoldMemoTests(unittest.TestCase):
         self.assertFalse(self.store.delivery_allowed(row))
         self.assertIn("binding", holds(self.path)[row] or "")
 
-    def test_unchanged_inputs_scan_once_and_any_input_change_scans_again(self):
-        self.bind("issue-1", "task-1")
-        row = self.report("issue-1", "task-1")
-        original = Store._hold_scan.__func__
-        scans = []
+    def counted_scans(self) -> tuple[list, object]:
+        """Count full hold scans while the returned patch is active."""
+        original, scans = Store._hold_scan.__func__, []
         def counting(cls, db):
             scans.append(1)
             return original(cls, db)
-        with patch.object(Store, "_hold_scan", classmethod(counting)):
+        return scans, patch.object(Store, "_hold_scan", classmethod(counting))
+
+    def trigger_sql(self) -> str:
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                              "AND name='hold_inputs_outbox_update'").fetchone()[0]
+
+    def test_unchanged_inputs_scan_once_and_any_input_change_scans_again(self):
+        self.bind("issue-1", "task-1")
+        row = self.report("issue-1", "task-1")
+        refused = self.report("issue-1", "task-1")
+        scans, counting = self.counted_scans()
+        with counting:
             for _ in range(20):
                 self.assertTrue(self.store.delivery_allowed(row))
             self.assertEqual(len(scans), 1)
             self.raw("UPDATE outbox SET payload=json_set(payload, '$.write_started', json('false')) WHERE id=?", row)
             self.store.delivery_allowed(row)
             self.assertEqual(len(scans), 1)  # Send bookkeeping is not a hold input.
+            # Nor is what a send records afterwards: its outcome and reason, the status write receipt,
+            # a refusal's kind and reason, and the operator alert mark.
+            self.store.mark_sent(row, True)
+            self.store.note_reason(row, "outcome_reason", "same_state")
+            receipt = {"task_id": "task-1", "profile": "default", "board": "default", "issue": {"id": "issue-1"}}
+            self.store.rewrite(row, {**self.store.outbox_row(row)["payload"], "issue_write_receipt": receipt}, 0)
+            self.store.mark(refused, "failed", "Linear refused the write")
+            self.store.note_reason(refused, "failure_reason", "rejected")
+            self.store.report(refused)
+            self.store.delivery_allowed(row)
+            self.assertEqual(len(scans), 1)  # was 5: those writes forced four more full rescans
+            self.assertEqual(self.store.outbox_row(row)["payload"]["issue_write_receipt"], receipt)
+            self.assertEqual(self.store.outbox_row(refused)["payload"]["reported"], 1)
             self.report("issue-1", "task-1")
             self.store.delivery_allowed(row)
             self.assertEqual(len(scans), 2)
@@ -151,6 +184,31 @@ class HoldMemoTests(unittest.TestCase):
             self.store.delivery_allowed(row)
             self.store.delivery_allowed(row)
             self.assertEqual(len(scans), 5)  # A missing counter scans, then counts again.
+
+    def test_an_older_store_gets_the_current_outbox_trigger_once(self):
+        """An older build's trigger counted send outcomes as hold inputs. Opening its store replaces that
+        trigger once; later opens leave the schema alone."""
+        current = self.trigger_sql()
+        older = re.sub(OUTCOME_KEYS, "", current)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(f"DROP TRIGGER hold_inputs_outbox_update; {older};")
+        self.bind("issue-1", "task-1")
+        row = self.report("issue-1", "task-1")
+        upgraded = Store(self.path)
+        scans, counting = self.counted_scans()
+        with counting:
+            self.assertTrue(upgraded.delivery_allowed(row))
+            upgraded.mark_sent(row, True)
+            upgraded.note_reason(row, "outcome_reason", "same_state")
+            upgraded.delivery_allowed(row)
+        self.assertEqual(len(scans), 1)  # the older trigger rescanned after each outcome
+        self.assertEqual(self.trigger_sql(), current)
+        self.assertNotEqual(older, current)
+        with closing(sqlite3.connect(self.path)) as db:
+            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+        Store(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)  # not rewritten per open
 
     def test_a_rolled_back_scan_leaves_no_marker(self):
         self.bind("issue-1", "task-1")
