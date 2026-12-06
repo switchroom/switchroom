@@ -137,7 +137,7 @@ class ImageTests(unittest.TestCase):
             'state=${CAMOFOX_STATE_DIR:-$home_dir/camofox-browser}',
             'export CAMOFOX_PROFILE_DIR="$state/profiles"',
             "SESSION_TIMEOUT_MS=${SESSION_TIMEOUT_MS:-0}",
-            "TAB_INACTIVITY_MS=${TAB_INACTIVITY_MS:-28800000}",
+            "TAB_INACTIVITY_MS=${TAB_INACTIVITY_MS:-3600000}",
             "trap stop TERM INT",
             'kill -TERM "$child"',
             "unset ENABLE_VNC",

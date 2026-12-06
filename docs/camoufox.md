@@ -51,10 +51,11 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
 - If the state directory cannot be written (a read-only or not-yet-owned volume), the service waits
   30 s before s6 retries it, instead of restarting every second. An empty or short access key is
   replaced on the next start; the plugin picks the new key up on the next tool call.
-- A session never expires on idleness and a quiet window stays open for 8 hours, because a human
-  may be using it. The browser itself starts on the first request (about 4 s) and, because sessions
-  do not expire, runs until the Bot Desktop stops (`bot_desktop.idle_stop_minutes`). Measured: about
-  0.6 GB for the browser with a few light pages, plus about 0.2 GB per heavy news page, on top of
+- A session never expires on idleness, and a quiet tab stays open for 1 hour, long enough for a
+  person to answer a handoff link (while they hold the screen the plugin keeps the tabs alive). When
+  the last tab of a session closes, the server checkpoints and closes that session, and the browser
+  shuts down once no session is left. The browser starts again on the next request (about 4 s).
+  Measured: about 0.6 GB for the browser with a few light pages, plus about 0.2 GB per heavy news page, on top of
   about 0.15 GB for Node and 0.16 GB for the desktop.
 
 ## The plugins
@@ -104,9 +105,9 @@ adds the Bot Desktop behaviour without patching it:
   - `browser_tabs` (toolset `camofox`, so it is fenced during Take over) lists, switches and closes
     the task's own tabs: its userId and session-key group only. Its output is password-scrubbed.
   - Orphans and the idle reaper: the server closes a tab that has had no tool call for
-    `TAB_INACTIVITY_MS` (8 h in this image, set by `service-run`; 5 min upstream), and the per-session
+    `TAB_INACTIVITY_MS` (1 h in this image, set by `service-run`; 5 min upstream), and the per-session
     tab cap refuses new tabs once reached. The password scrub now evaluates only the tracked tab, so
-    an orphan's tool-call count stops moving and it can idle out. Because 8 h is long, agent popups the
+    an orphan's tool-call count stops moving and it can idle out. Because an hour is still long, agent popups the
     session no longer uses are also closed at the end of each turn (the tracked tab and its opener
     stay, a sign-in popup posts back to its opener; tabs a human opened stay; nothing is closed while
     the agent waits for a hand-back or a human holds the screen). When a session finalizes, its group's
