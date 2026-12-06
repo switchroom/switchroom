@@ -127,7 +127,11 @@ class ScopeEffectScenarios(unittest.TestCase):
         self.edit_scope(task_id, mixed=True)
         self.fixture.fixture.complete_reported_task(clock, task_id)
         reporter.pump_kanban()
-        self.assertEqual(reporter.store.get(native.ISSUE), previous)
+        # Events that report nothing move the cursor; the completion, which would report, is held before it.
+        completed = next(event.id for event in self.board.history(task_id, 0) if event.kind == "completed")
+        after = reporter.store.get(native.ISSUE)
+        self.assertLess(after["last_event_id"], completed)
+        self.assertEqual({**after, "last_event_id": previous["last_event_id"]}, previous)
         self.assertFalse(reporter.store.pending(native.ISSUE))
         remote.add_issue("unaffected", "OPS-2", project=None)
         with self.board.conn() as conn:
@@ -170,7 +174,10 @@ class ScopeEffectScenarios(unittest.TestCase):
             native.kb.add_comment(conn, task_id, "operator", "Sensitive progress for the other issue")
             native.kb.archive_task(conn, task_id)
         reporter.pump_kanban()
-        self.assertEqual(reporter.store.get(native.ISSUE)["last_event_id"], before)
+        # The edit and the operator's comment report nothing, so they pass; the archive closeout is held.
+        archived = next(event.id for event in self.board.history(task_id, 0) if event.kind == "archived")
+        self.assertGreaterEqual(reporter.store.get(native.ISSUE)["last_event_id"], before)
+        self.assertLess(reporter.store.get(native.ISSUE)["last_event_id"], archived)
         self.assertFalse(reporter.store.pending(native.ISSUE))
         self.assertEqual(self.board.get(task_id).status, "archived")
 

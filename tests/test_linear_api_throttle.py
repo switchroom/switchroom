@@ -340,10 +340,92 @@ class BridgeLoopTests(unittest.TestCase):
                 bridge.recheck(force=True)
                 counts.append(len(authority.requests) - before)
             self.assertEqual(counts, [0, 0, 0])
-            status["value"] = "running"
-            authority.issues.update({f"issue-{i}": {**authority.issues[ISSUE], "id": f"issue-{i}"} for i in range(3)})
-            bridge.recheck(force=True)
-            self.assertGreater(len(authority.requests), 0)
+            # The recheck's Linear read only serves the Agent Session keepalive, which needs a session, a quiet
+            # session and running or queued work: parked work and work no session owns are not polled either.
+            authority.issues.update({f"issue-{i}": {**authority.issues[ISSUE], "id": f"issue-{i}"} for i in range(200)})
+            for issue_id in ("session-quiet", "session-busy"):
+                store.bind_native(issue_id, f"task-{issue_id}", "synthetic", "default", owner_ref=SESSION, at=0)
+                authority.issues[issue_id] = {**authority.issues[ISSUE], "id": issue_id}
+            store.enqueue("activity", {"issue_id": "session-busy", "session_id": SESSION, "task_id": "task-session-busy",
+                                       "content": {"type": "thought", "body": "Working on it."}}, at=clock())
+            for value, expected in (("blocked", 0), ("running", 1)):
+                status["value"] = value
+                before = len(authority.requests)
+                bridge.recheck(force=True)
+                reads = [query for query in authority.requests[before:] if "query Issue(" in query]
+                with self.subTest(status=value):
+                    # Blocked work gets no keepalive. Running work: only the quiet session row is due one.
+                    self.assertEqual(len(reads), expected)  # was one read per row (202)
+            keepalives = [row["payload"]["content"]["parameter"] for row in store.pending("session-quiet")]
+            self.assertEqual(keepalives, ["Still on this; nothing is needed from you"])
+            self.assertEqual(len(store.pending("session-busy")), 1)  # its own recent activity is the keepalive
+
+    def test_a_rate_limited_keepalive_read_ends_the_recheck_pass(self):
+        """A global rate limit is not one binding's fault: it ends the pass instead of being logged as held."""
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Clock()
+            bridge, _, store, kanban = self.bridge(directory, clock)
+            task = kanban.create(title="OPS-1")
+            task.status, task.current_run_id = "running", 1
+            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
+            bridge._last_unbound_sweep = clock()
+            transport = bridge.api.transport
+            def limited(url, body, headers):
+                if "query Issue(" in json.loads(body)["query"]:
+                    return 429, {}, json.dumps({"errors": [{"message": "limited",
+                                                            "extensions": {"code": "RATELIMITED"}}]}).encode()
+                return transport(url, body, headers)
+            bridge.api.transport = limited
+            with self.assertRaises(RateLimited):
+                bridge.recheck(force=True)  # the session showed nothing for 25 min: its keepalive read is due
+            self.assertEqual(store.pending(), [])
+
+    def test_stop_recovery_looks_only_at_bindings_it_can_act_on(self):
+        """_recover_stops runs every tick. A binding with no early Stop and no unreleased park of our own
+        creation is a no-op there; live, 326 such bindings cost about 1,000 store transactions a tick."""
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Clock()
+            bridge, authority, store, kanban = self.bridge(directory, clock)
+            def parked(issue_id, *, receipt="applied", released=False, bound=None, **request):
+                """Our own parked creation for ``issue_id``, bound to its task (or to ``bound``)."""
+                task_id = f"task-{issue_id}"
+                kanban.tasks[task_id] = SimpleNamespace(
+                    id=task_id, status="blocked", completion_contract=None, result="", title="OPS-1: task", body="",
+                    current_run_id=None, assignee="synthetic", idempotency_key=f"linear:{issue_id}")
+                kanban.histories[task_id] = [SimpleNamespace(id=1, kind="blocked", created_at=0,
+                                                             payload={"reason": "initial_status"})]
+                authority.issues[issue_id] = issue_record(id=issue_id, delegate={"id": VIEWER})
+                store.native_intent_prepare(f"create:{issue_id}", {"issue_id": issue_id, "parked": True, "source_ms": 0,
+                                                                   "external_key": f"linear:{issue_id}", **request})
+                if receipt == "applied":
+                    store.native_intent_settle(f"create:{issue_id}", {"state": "applied", "task_id": task_id})
+                store.bind_native(issue_id, bound or task_id, "synthetic", "default", at=0)
+                if released:
+                    key = f"release:{issue_id}:{task_id}"
+                    store.native_intent_prepare(key, {"issue_id": issue_id, "task_id": task_id, "park_event_id": 1})
+                    store.native_intent_settle(key, {"state": "applied"})
+                return task_id
+            for index in range(200):
+                store.put(f"idle-{index}", "native", "", task_id=f"task-idle-{index}")
+            released = [parked(f"released-{index}", released=True) for index in range(3)]
+            recorded = [parked(f"record-done-{index}", record_done=True) for index in range(2)]
+            rebound = parked("rebound", bound="task-linked-later")  # an operator linked other work since
+            interrupted = parked("interrupted")  # bound, then a crash before its release
+            unreceipted = parked("unreceipted", receipt="attempting")  # bound before its creation receipt was saved
+            def recover():
+                with patch.object(store, "native_intent", wraps=store.native_intent) as intents, \
+                        patch.object(store, "get", wraps=store.get) as gets:
+                    bridge._recover_stops()
+                return [call.args[0] for call in intents.call_args_list + gets.call_args_list]
+            looked = recover()
+            self.assertEqual([key for key in looked if "interrupted" not in key and "unreceipted" not in key], [])
+            self.assertLessEqual(len(looked), 12)  # was 2 per binding plus 1 per creation: 600+
+            self.assertEqual(store.native_intent("create:unreceipted")["state"], "applied")
+            for task_id in (interrupted, unreceipted):
+                self.assertEqual(kanban.tasks[task_id].status, "ready")
+            for task_id in released + recorded + [rebound]:
+                self.assertEqual(kanban.tasks[task_id].status, "blocked")
+            self.assertEqual(recover(), [])  # both released now: nothing left to look at
 
     def test_failing_pump_step_backs_off_instead_of_reading_every_tick(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -427,6 +509,66 @@ class BridgeLoopTests(unittest.TestCase):
             self.assertEqual(scope_read.call_count, 0)
             self.assertEqual(len(authority.requests) - before, 0)
             self.assertFalse(any(row['payload'].get('worker_step') for row in store.pending()))
+
+    def test_running_worker_without_current_tool_is_asked_again_after_a_minute(self):
+        """No tool in flight: the owner lookup and its gateway RPCs are not repeated every 2 s tick for that run."""
+        from hermes_fleet_linear_plugin import worker_progress
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Clock()
+            bridge, authority, store, kanban = self.bridge(directory, clock)
+            issue = authority.issues[ISSUE]
+            task = kanban.create(title="OPS-1", body=f"Linear issue {issue['identifier']}: {issue['url']}")
+            task.status, task.current_run_id = "running", 1
+            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
+            tool = [None]
+            def steps():
+                return [row["payload"]["worker_step"] for row in store.pending() if row["payload"].get("worker_step")]
+            with patch.object(worker_progress, "current", side_effect=lambda adapter, task: tool[0] and {
+                    **tool[0], "run_id": task.current_run_id}) as current:
+                for _ in range(30):  # one minute of 2 s ticks
+                    worker_progress.queue(bridge, store.get(ISSUE), kanban)
+                    clock.now += 2
+                self.assertLessEqual(current.call_count, 2)  # was 30
+                task.current_run_id = 2  # a new run is asked at once
+                worker_progress.queue(bridge, store.get(ISSUE), kanban)
+                self.assertEqual(current.call_count, 2)
+                tool[0] = dict(worker_session_id="actual-worker", execution_generation=1,
+                               admission_id="worker-admission", phrase="Running a command")
+                clock.now += 30
+                worker_progress.queue(bridge, store.get(ISSUE), kanban)
+                self.assertEqual(steps(), [])  # the same run, asked 30 s ago
+                clock.now += 30
+                worker_progress.queue(bridge, store.get(ISSUE), kanban)
+            self.assertEqual([step["run_id"] for step in steps()], [2])  # shown within the minute
+
+    def test_events_that_write_nothing_read_no_issue(self):
+        """Core records a note-less heartbeat about once a minute per worker. Consuming one only moves the
+        cursor: it costs no Linear read (was 2 per event on marked tasks), and a write is still verified."""
+        from hermes_fleet_linear_plugin import worker_progress
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Clock()
+            bridge, authority, store, kanban = self.bridge(directory, clock)
+            issue = authority.issues[ISSUE]
+            # Every task this bridge creates names its issue; that line needs Linear to prove its scope.
+            task = kanban.create(title="OPS-1", body=f"Linear issue {ISSUE}: {issue['url']}")
+            task.status, task.current_run_id = "running", 1
+            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
+            kanban.histories[task.id] = [SimpleNamespace(id=n, kind="heartbeat", payload=None, created_at=0, run_id=1)
+                                         for n in range(1, 31)]
+            def issue_reads():
+                return sum("query Issue(" in query for query in authority.requests)
+            with patch.object(worker_progress, "current", return_value=None):
+                bridge.pump_kanban()
+                self.assertEqual(store.get(ISSUE)["last_event_id"], 30)
+                self.assertEqual(issue_reads(), 0)  # was 60
+                self.assertEqual(store.pending(), [])
+                kanban.histories[task.id].append(SimpleNamespace(id=31, kind="heartbeat", created_at=0, run_id=1,
+                                                                 payload={"note": "checking the failing build"}))
+                bridge.pump_kanban()
+            self.assertEqual(store.get(ISSUE)["last_event_id"], 31)
+            self.assertEqual(issue_reads(), 1)  # the note's capture proves the task's scope first
+            self.assertEqual([row["payload"]["content"]["parameter"] for row in store.pending()],
+                             ["checking the failing build"])
 
     def test_running_current_tool_keeps_status_backoff_across_reporter_replacement(self):
         """A valid worker waits on the existing reporting pause before any scope/provider read."""

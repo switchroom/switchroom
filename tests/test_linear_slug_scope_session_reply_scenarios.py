@@ -80,15 +80,22 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
                        if isinstance(url, str) and url else set())
             return bool(markers & allowed), bool(markers - allowed)
         task_id = self.session_task()
+        with self.board.conn() as conn:
+            self.fixture.checkpoint(conn, task_id, "worker", "Reproduced the slug hold on the bound task.")
+        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
         self.rename()
         with patch.object(bridge_module, "task_issue_scope", exact_url_scope):
             for _ in range(2):
                 self.bridge.pump_kanban()
-        self.assertEqual(self.store.get(native.ISSUE)["last_event_id"], 0)  # HF-627's held state
+        # HF-627's held state: events that report nothing move the cursor without a scope check, and
+        # the first one that writes is held there.
+        self.assertLess(self.store.get(native.ISSUE)["last_event_id"], checkpoint)
+        self.assertNotIn("Reproduced the slug hold on the bound task.", self.outbox_bodies())
         restarted = self.fixture.make_bridge()
         restarted.pump_kanban()
-        self.assertGreater(restarted.store.get(native.ISSUE)["last_event_id"], 0)
+        self.assertGreaterEqual(restarted.store.get(native.ISSUE)["last_event_id"], checkpoint)
         self.assertEqual(restarted.store.latest_status(native.ISSUE)["state"], "in_progress")
+        self.assertIn("Reproduced the slug hold on the bound task.", self.outbox_bodies())
         self.assertEqual(self.board.get(task_id).status, "running")
 
     def test_link_line_naming_another_issue_still_conflicts(self):
@@ -114,9 +121,15 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
         with self.board.conn() as conn:
             self.assertTrue(native.kb.edit_task(conn, task_id,
                 body="Linear issue OPS-2: https://linear.example/ws/issue/OPS-2/a-11-synthetic-issue"))
+            self.fixture.checkpoint(conn, task_id, "worker", "Progress on the other issue.")
+        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
         self.rename()
+        before = self.store.pending()
         self.bridge.pump_kanban()
-        self.assertEqual(self.store.get(native.ISSUE)["last_event_id"], 0)
+        # Events that report nothing move the cursor; the first one that writes is held, and nothing is queued.
+        self.assertLess(self.store.get(native.ISSUE)["last_event_id"], checkpoint)
+        self.assertEqual(self.store.pending(), before)
+        self.assertNotIn("Progress on the other issue.", self.outbox_bodies())
 
     def reply(self, text):
         from hermes_fleet_linear_plugin.native_input import queue_reply

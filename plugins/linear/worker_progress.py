@@ -17,6 +17,9 @@ from .transport import Unavailable
 # How long a worker's own kanban_heartbeat note stays on the Agent Session before a generic
 # tool step may replace it. Workers are asked for a note per sub-step (HF-775).
 NOTE_HOLD_SECONDS = 600
+# A run found with no tool in flight is asked again after this long, not every 2 s tick: each ask
+# reads its history and makes gateway RPCs. A live step is shown at most once a minute anyway.
+IDLE_ASK_SECONDS = 60
 
 
 async def _read(home, adapter, task, session_id):
@@ -97,6 +100,11 @@ def queue(bridge, row, adapter):
         return
     claim = (task.id, task.current_run_id, getattr(task, "claim_lock", None))
     now = bridge.clock()
+    idle = bridge.__dict__.setdefault("_worker_step_idle", {})  # issue -> (run, when it had no tool in flight)
+    run = (getattr(adapter, "board", None), claim)
+    asked = idle.get(row["issue_id"])
+    if asked is not None and asked[0] == run and 0 <= now - asked[1] < IDLE_ASK_SECONDS:
+        return  # This run had no tool in flight a moment ago; a new run is asked at once.
     last = bridge.store.latest_session_action(row["issue_id"], row["owner_ref"])
     if last and now - last["enqueued_at"] < 60:
         return
@@ -107,7 +115,9 @@ def queue(bridge, row, adapter):
     with bridge.api.optional_work():
         step = current(adapter, task)
         if not step:
+            idle[row["issue_id"]] = (run, now)
             return  # No actual admitted tool means no Linear scope read is needed.
+        idle.pop(row["issue_id"], None)
         if (last and last["_presentation_current"] and now - last["enqueued_at"] < 600
                 and last.get("worker_step") == step):
             return

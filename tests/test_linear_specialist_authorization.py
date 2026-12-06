@@ -785,7 +785,9 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         for _ in range(2 if second_lookup else 1):
             self.bridge.handle_webhook({"type": "Issue", "updatedFrom": {"delegateId": "other"},
                                         "data": {"id": ISSUE}})
-            now[0] += 31  # Issue webhooks for one issue coalesce to one recheck per 30 s
+            # A recheck looks the issue up only when the session keepalive is due; the first one queued
+            # a keepalive, so the next is due 20 min later (Issue webhooks also coalesce per 30 s).
+            now[0] += 25 * 60
         self.assertEqual(calls, 2 if second_lookup else 1)
         self.assertEqual(self.store.get(other), work)
         self.assertEqual(self.store.outbox_row(outbox_id), outbox)

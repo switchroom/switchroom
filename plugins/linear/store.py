@@ -43,8 +43,10 @@ RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
 # reruns only after one. Bump HOLD_RULES_VERSION whenever the hold rules change.
 HOLD_RULES_VERSION = 1
 HOLD_INPUTS, HOLD_SCANNED = "hold-inputs-version", "hold-scanned-version"
-# Send bookkeeping that the hold rules never read; a change only to these keys is not an input.
-_HOLD_VOLATILE = "'$.write_started','$.mutation_attempt_id','$.conversation_attempt_id','$.last_error','$.attempts'"
+# Send bookkeeping and outcomes that the hold rules never read (they read a row's request fields,
+# targets, task and dependencies); a change only to these keys is not an input.
+_HOLD_VOLATILE = ("'$.write_started','$.mutation_attempt_id','$.conversation_attempt_id','$.last_error','$.attempts',"
+                  "'$.applied','$.outcome_reason','$.failure_reason','$.failure_kind','$.reported','$.issue_write_receipt'")
 _HOLD_BUMP = (f"INSERT INTO metadata(key,value) VALUES ('{HOLD_INPUTS}','1') ON CONFLICT(key) DO UPDATE SET "
               "value=CAST(CAST(value AS INTEGER)+1 AS TEXT)")
 _HOLD_PAYLOAD_CHANGED = (
@@ -52,13 +54,14 @@ _HOLD_PAYLOAD_CHANGED = (
     f"THEN json_remove(OLD.payload,{_HOLD_VOLATILE}) IS NOT json_remove(NEW.payload,{_HOLD_VOLATILE}) "
     "ELSE OLD.payload IS NOT NEW.payload END)")
 _SCANNED_STATES = "('pending','failed','sent')"
+# Its text follows _HOLD_VOLATILE, so opening a store replaces an older build's version (Store._current_trigger).
+HOLD_OUTBOX_UPDATE = f"""CREATE TRIGGER hold_inputs_outbox_update AFTER UPDATE OF kind, payload, state, hold_reason ON outbox
+WHEN OLD.kind IS NOT NEW.kind OR OLD.hold_reason IS NOT NEW.hold_reason
+  OR (OLD.state IN {_SCANNED_STATES}) IS NOT (NEW.state IN {_SCANNED_STATES}) OR {_HOLD_PAYLOAD_CHANGED}
+BEGIN {_HOLD_BUMP}; END"""
 HOLD_TRIGGERS = f"""
 CREATE TRIGGER IF NOT EXISTS hold_inputs_outbox_insert AFTER INSERT ON outbox BEGIN {_HOLD_BUMP}; END;
 CREATE TRIGGER IF NOT EXISTS hold_inputs_outbox_delete AFTER DELETE ON outbox BEGIN {_HOLD_BUMP}; END;
-CREATE TRIGGER IF NOT EXISTS hold_inputs_outbox_update AFTER UPDATE OF kind, payload, state, hold_reason ON outbox
-WHEN OLD.kind IS NOT NEW.kind OR OLD.hold_reason IS NOT NEW.hold_reason
-  OR (OLD.state IN {_SCANNED_STATES}) IS NOT (NEW.state IN {_SCANNED_STATES}) OR {_HOLD_PAYLOAD_CHANGED}
-BEGIN {_HOLD_BUMP}; END;
 CREATE TRIGGER IF NOT EXISTS hold_inputs_work_insert AFTER INSERT ON work BEGIN {_HOLD_BUMP}; END;
 CREATE TRIGGER IF NOT EXISTS hold_inputs_work_delete AFTER DELETE ON work BEGIN {_HOLD_BUMP}; END;
 CREATE TRIGGER IF NOT EXISTS hold_inputs_work_update AFTER UPDATE OF issue_id, origin, task_id ON work
@@ -152,6 +155,7 @@ class Store:
                 db.execute("ALTER TABLE outbox ADD COLUMN hold_reason TEXT")
             db.commit()
             db.executescript(HOLD_TRIGGERS)
+            self._current_trigger(db, "hold_inputs_outbox_update", HOLD_OUTBOX_UPDATE)
             db.executescript(QUIET_TRIGGERS)
             db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES (?, '1')", (QUIET_INPUTS,))
             db.commit()
@@ -166,6 +170,23 @@ class Store:
                 db.execute("ALTER TABLE work ADD COLUMN last_event_id INTEGER NOT NULL DEFAULT 0")
             db.commit()
             self._drop_retired_tables(db)
+    @staticmethod
+    def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
+        """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
+
+        A store that already has this exact definition is left alone: opening it changes no schema."""
+        stored = "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?"
+        if (db.execute(stored, (name,)).fetchone() or (None,))[0] == sql:
+            return
+        db.execute("BEGIN IMMEDIATE")  # another process opening the same store may have replaced it meanwhile
+        try:
+            if (db.execute(stored, (name,)).fetchone() or (None,))[0] != sql:
+                db.execute(f"DROP TRIGGER IF EXISTS {name}")
+                db.execute(sql)
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
     @staticmethod
     def _drop_retired_tables(db: sqlite3.Connection) -> None:
         """Drop each retired table that exists and is empty; tables with rows are kept and named on each open."""
@@ -1391,6 +1412,25 @@ class Store:
     def active(self, origin: str | None = None) -> list[dict[str, Any]]:
         with self._tx() as db:
             rows = db.execute("SELECT * FROM work WHERE ? IS NULL OR origin = ?", (origin, origin)).fetchall()
+        return [dict(row) for row in rows]
+    def stop_or_park_pending(self) -> list[dict[str, Any]]:
+        """Native bindings with a Stop recorded before binding, or with this bridge's own parked creation not
+        yet released (one still attempting may only need its receipt settled). The service loop's recovery
+        (Bridge._recover_stops) is a no-op for every other binding, so one query replaces three per binding.
+        A malformed intent is kept: the per-binding check reports it as before."""
+        with self._tx() as db:
+            rows = db.execute(
+                "SELECT w.* FROM work w WHERE w.origin = 'native' AND ("
+                "EXISTS (SELECT 1 FROM metadata WHERE key = 'native-intent:unbound-stop:' || w.issue_id) OR "
+                "EXISTS (SELECT 1 FROM metadata c WHERE c.key = 'native-intent:create:' || w.issue_id AND CASE "
+                "WHEN NOT json_valid(c.value) THEN 1 "
+                "WHEN COALESCE(json_type(c.value, '$.payload.parked'), 'null') IN ('null', 'false') THEN 0 "
+                "WHEN json_extract(c.value, '$.state') = 'attempting' THEN 1 "
+                "WHEN json_extract(c.value, '$.state') IS NOT 'applied' OR json_extract(c.value, '$.task_id') IS NOT w.task_id "
+                "OR json_type(c.value, '$.payload.record_done') = 'true' THEN 0 "
+                "ELSE NOT EXISTS (SELECT 1 FROM metadata r WHERE r.key = 'native-intent:release:' || w.issue_id || ':' "
+                "|| w.task_id AND CASE WHEN json_valid(r.value) THEN json_extract(r.value, '$.state') = 'applied' "
+                "ELSE 0 END) END))").fetchall()
         return [dict(row) for row in rows]
     def captured_task_activities(self, issue_id: str, task_id: str, session_id: str) -> Counter[tuple[str, str]]:
         """Count captured alerts; legacy rows used issue and session without a task id."""
