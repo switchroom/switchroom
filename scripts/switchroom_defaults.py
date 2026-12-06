@@ -65,6 +65,13 @@ REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "disk-cleanup": (),
     "shared-skill-pack": (),
 }
+# Unattended approvals (docs/unattended-approvals.md). The doctrine pins cron
+# and single-query runs to deny; the opt-in trusted-unattended-approvals default
+# (recipes/trusted-unattended-work/) is the one reviewed way to switch exactly
+# those two leaves to approve. unattended_mode is never part of it.
+DOCTRINE_DEFAULT = "doctrine-config"
+TRUSTED_UNATTENDED_DEFAULT = "trusted-unattended-approvals"
+TRUSTED_UNATTENDED_VALUES = {"approvals.cron_mode": "approve", "approvals.single_query_mode": "approve"}
 # Overlay-only declarations live under one top-level key Hermes treats as
 # internal (a leading underscore) and never reads.
 CONNECT_DEFAULT = "secrets-connect"
@@ -678,7 +685,19 @@ def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[di
         stray = _env_refs(values) - set(requires)
         if stray or _env_refs(off_values):
             raise DefaultsError(f"{label}: may only reference its own requires_env variables")
+        if default_id == TRUSTED_UNATTENDED_DEFAULT and (
+                values != TRUSTED_UNATTENDED_VALUES or off_values or requires or plugins or entry.get("model")):
+            raise DefaultsError(f"{label}: may only set "
+                                + ", ".join(f"{k}: {v}" for k, v in TRUSTED_UNATTENDED_VALUES.items())
+                                + " (unattended_mode stays with doctrine-config)")
         for path in set(values) | set(off_values):
+            # The one reviewed override: trusted unattended work takes over the
+            # doctrine's cron and single-query deny (it renders after the doctrine,
+            # in contract order), whichever of the two defaults.yaml lists first.
+            if path in TRUSTED_UNATTENDED_VALUES and {default_id, owned.get(path)} == {
+                    DOCTRINE_DEFAULT, TRUSTED_UNATTENDED_DEFAULT}:
+                owned[path] = TRUSTED_UNATTENDED_DEFAULT
+                continue
             if path in owned and owned[path] != default_id:
                 raise DefaultsError(f"{label}: {path} is already set by {owned[path]}")
             owned[path] = default_id
@@ -1135,8 +1154,11 @@ def configured_on(default_id: str, config: Mapping[str, Any]) -> bool | None:
         "doctrine-config": lambda: bool(_get(config, "agent.system_prompt"))
         and _get(config, "agent.verify_on_stop") is True
         and _get(config, "approvals.mode") == "smart"
-        and all(_get(config, f"approvals.{k}") == "deny" for k in ("cron_mode", "unattended_mode", "single_query_mode"))
+        and _get(config, "approvals.unattended_mode") == "deny"
         and _get(config, "display.busy_input_mode") == "queue",
+        # cron and single-query runs approve flagged commands; unattended turns still deny.
+        TRUSTED_UNATTENDED_DEFAULT: lambda: all(_get(config, k) == v for k, v in TRUSTED_UNATTENDED_VALUES.items())
+        and _get(config, "approvals.unattended_mode") == "deny",
         "gateway-per-agent": lambda: _get(config, "gateway.multiplex_profiles") is False,
         "secrets-connect": lambda: _get(config, SECRETS_SOURCE_LEAF) == CONNECT_SOURCE,
         "coding-clis": lambda: bool(_coding_clis(config)),

@@ -1,0 +1,16 @@
+# Opt-in recipe: trusted unattended work. Turn it on with one line in your
+# overlay's fleet-config/defaults.yaml:
+#
+#   recipes: [trusted-unattended-work]
+#
+# It adds the reviewed trusted-unattended-approvals default: cron jobs and
+# single-query runs (hermes chat -q, which Kanban workers use) approve a flagged
+# command instead of refusing it. Turns Hermes starts by itself, webhooks and
+# api_server keep approvals.unattended_mode: deny. Read
+# docs/unattended-approvals.md before you layer it. An agent turns it off with
+# `trusted-unattended-approvals: false` under defaults: in its agents/<name>.yaml.
+defaults:
+  trusted-unattended-approvals:
+    values:
+      approvals.cron_mode: approve
+      approvals.single_query_mode: approve

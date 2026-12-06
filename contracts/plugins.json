@@ -39,6 +39,23 @@
         "blocks_agent_start": false
       },
       {
+        "id": "trusted-unattended-approvals",
+        "status": "planned",
+        "starter_overlay": "opt_in",
+        "summary": "Cron jobs and single-query runs (hermes chat -q, which Kanban workers use) approve flagged commands instead of refusing them; unattended turns stay denied. Opt-in: on only when the trusted-unattended-work recipe is layered.",
+        "covers": [],
+        "credential": {
+          "kind": "none"
+        },
+        "degrade": {
+          "when": "never_missing",
+          "behaviour": "always_on"
+        },
+        "billing": "none",
+        "blocks_agent_start": false,
+        "recipe": "recipes/trusted-unattended-work/"
+      },
+      {
         "id": "gateway-per-agent",
         "status": "shipped",
         "starter_overlay": "configured",
@@ -393,6 +410,12 @@
         "covers": [],
         "reason": "an operator-supplied search key the principal chooses",
         "recipe": "recipes/perplexity-search/"
+      },
+      {
+        "id": "trusted-unattended-work",
+        "covers": [],
+        "reason": "lets runs nobody watches execute flagged commands without a person approving them",
+        "recipe": "recipes/trusted-unattended-work/"
       }
     ],
     "bundled_capabilities": [
