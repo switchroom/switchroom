@@ -190,9 +190,10 @@ without asking for human input. Reporting never starts the task. Genuine subsequ
 retain their existing block/needs-input reporting.
 
 Use existing native Kanban tools, Desktop controls or CLI for task creation, explicit resume,
-cancellation and routing. Questions, short commands and bounded investigations work without
-Linear. To continue active linked work, resolve its task and send a native operator comment;
-opening another conversation does not replace its executor. Passive progress uses native
+cancellation and routing; closing a bound issue in Linear also ends its unfinished task, which
+is archived, never completed (see Configuration). Questions, short commands and bounded
+investigations work without Linear. To continue active linked work, resolve its task and send
+a native operator comment; opening another conversation does not replace its executor. Passive progress uses native
 notification subscriptions with `notify`, never `wake` as an execution workaround. At most
 one chat is woken per task: the oldest waking subscription (normally the chat that asked)
 keeps waking, every later one (another chat's `work_on`, or the chat whose turn resumed the
@@ -482,7 +483,9 @@ a new Agent Session (our own creator-less self-delegation echo, a redelivery, a 
 again) is adopted onto it with a compare-and-set on the owner, or answered; it never gets a
 second task or a model turn redoing the work; a person delegating Stopped work again resumes
 it. Otherwise, after the admission checks (delegate, open issue, no newer Stop), one task is
-created ready with that key. The user does not need a
+created ready with that key. Work archived because its issue was closed in Linear no longer
+holds the issue: once it is reopened, a new delegation or `work_on` starts one fresh task with
+that key (Core's key lookup skips archived tasks). The user does not need a
 separate activation step. Native scheduling, capacity and dependencies decide when the worker
 runs. A lost creation reply is reconciled by that key, never by creating again. A Stop recorded
 while the task was being created is applied to it as soon as it is bound.
@@ -705,7 +708,22 @@ working on it now, including after an older build's Blocked closeout.
 Backlog, Todo, Done and Canceled stay as they are. A team without a named state uses its first state of
 the same type (unstarted, started, completed); without Blocked or In Review the state stays
 and the plain blocker sentence still posts. A newer human state, assignee or delegate change
-in Linear's issue history wins. The reporting recheck retires records whose native task no
+in Linear's issue history wins.
+
+Closing a bound issue in Linear ends its unfinished work here (HF-917; live, HF-912 stayed
+blocked three hours after it was canceled). A person's Canceled or Duplicate, or a Done set
+by anyone but this app (its own Done follows the finished task), stops a live run the way a
+Linear Stop does (the block fenced on that run, so its worker exits), leaves one comment on
+the task naming the state, and archives it; it is never completed, since that would claim a
+delivery. Nothing is written back to Linear: the person's state stands, and the session gets
+one thought saying so. The Issue webhook does this at once with one fresh read. For a missed
+webhook, each full reporting recheck reads the states of every bound issue whose task is
+unfinished (blocked, scheduled and queued work too) in one request and applies the same rule;
+finished work costs no request. Unlike a Linear Stop, it leaves the tasks that work started
+alone. A repeat changes nothing, and reopening the issue and delegating it again starts fresh
+work.
+
+The reporting recheck retires records whose native task no
 longer exists (including pre-rebuild chat records): a started state this app set becomes
 Todo once, unless someone else changed it since. Once an hour it also lists issues delegated
 to this app in a started state that have no link in this store and no native task (work from
@@ -772,7 +790,11 @@ accepted. `n_failed_unreported` counts failed writes nobody was told about yet; 
 and actions are not among them. A delegation's deterministic start logs `session.start` (held
 starts say `board_unavailable`, `native_changed` or `bind_refused`), a note on live work
 `session.note`, a re-delegation that lifted a Stop `session.resume`, and each subscription the
-one-waker rule changed `notify.sub` (`second_waker`, `linear_subscription`).
+one-waker rule changed `notify.sub` (`second_waker`, `linear_subscription`). Work a close in
+Linear ended logs `work.closed` with `reason=closed_in_linear` and the Linear `state` type:
+`applied` when its task was archived, `released` when a later start on the reopened issue
+dropped that link. A close that could not be applied yet is `binding.held` with
+`kind=closure`; the next full recheck tries again.
 
 ## Migration and delivery limits
 
@@ -872,7 +894,8 @@ webhook never posts it twice. Then:
   is the way to resume Stopped work from Linear; only a delegation made after the Stop counts.
 - Already finished: a new delegation of an issue whose work is done reaches a conversation
   turn with that history, so the agent explains the result or takes a separately requested
-  increment; nothing restarts on its own.
+  increment; nothing restarts on its own. Work that ended because the issue was closed in
+  Linear is not finished work: after a reopen, a new delegation starts one fresh task.
 - Not decided yet (`admission_held`: the board was locked for a moment, the work changed
   between two reads, or the bind was refused; `admission_failed`: an error): one plain wait
   notice is posted (once per session) and the delivery stays pending, so the inbox retries

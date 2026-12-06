@@ -241,6 +241,10 @@ class BoundLinearAPI(LinearAPI):
         """Listing only; every issue is re-read through issue() (scoped) before any effect."""
         with self._permit_specialist_operation():
             return super().delegated_started_issues(delegate_id, after=after, limit=limit)
+    def issue_states(self, issue_ids):
+        """Listing only, like delegated_started_issues: each effect is authorized through issue() (scoped) first."""
+        with self._permit_specialist_operation():
+            return super().issue_states(issue_ids)
     def issue_thread(self, issue_id, limit=50):
         """Issue and comments in one read, scoped like any issue read. Under specialist_scope only allowed
         requesters and this app are passed on, so a refused requester's words never reach the worker."""

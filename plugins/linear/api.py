@@ -955,6 +955,16 @@ class LinearAPI:
         page = issues.get("pageInfo") or {}
         cursor = page.get("endCursor") if page.get("hasNextPage") else None
         return [node for node in issues["nodes"] if isinstance(node, dict)], cursor if isinstance(cursor, str) and cursor else None
+    def issue_states(self, issue_ids: list[str]) -> list[dict[str, Any]]:
+        """The current state of each issue, in one request (callers send at most 100 ids). Linear leaves
+        out archived and deleted issues, so those are simply not answered."""
+        data = self.graphql("query IssueStates($ids: [ID!]!) { issues(first: %d, filter: { id: { in: $ids } }) "
+                            "{ nodes { id identifier url state { id name type } } } }" % len(issue_ids),
+                            {"ids": list(issue_ids)})
+        issues = data.get("issues")
+        if not isinstance(issues, dict) or not isinstance(issues.get("nodes"), list):
+            raise LinearError("Linear issue state listing unavailable")
+        return [diag.remember(node) for node in issues["nodes"] if isinstance(node, dict) and isinstance(node.get("id"), str)]
     def update_issue(self, issue_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
         data = self.graphql("mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) "
                             "{ issueUpdate(id: $id, input: $input) { success issue { " + ISSUE_FIELDS + " } } }",
