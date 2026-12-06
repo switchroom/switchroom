@@ -33,6 +33,8 @@ granted_providers:
 #   coding-plans       Kimi Code, GLM Coding Plan and Alibaba Coding Plan keys
 #   openrouter         OpenRouter, pay per token, never a fallback
 #   perplexity-search  Perplexity web search with your own key
+#   trusted-unattended-work  cron jobs and single-query runs (Kanban workers)
+#                      approve flagged commands; read docs/unattended-approvals.md
 recipes: []
 
 # The reviewed default set (contracts/plugins.json public_base.default_set).
@@ -58,6 +60,9 @@ defaults:
         progress, and finish with the result, the evidence and what remains.
       agent.verify_on_stop: true
       approvals.mode: smart
+      # Runs nobody watches refuse flagged commands (docs/unattended-approvals.md).
+      # To let cron jobs and single-query runs such as Kanban workers run them,
+      # layer the trusted-unattended-work recipe; unattended_mode stays deny.
       approvals.cron_mode: deny
       approvals.unattended_mode: deny
       approvals.single_query_mode: deny

@@ -402,6 +402,9 @@ class SwitchroomDoctorTests(unittest.TestCase):
         self.assertEqual(list(lines), [d["id"] for d in contract_defaults()])
         for entry in contract_defaults():
             expected = "on" if entry["id"] in CONFIGURED else "off: not configured by the starter overlay yet"
+            if entry["id"] == "trusted-unattended-approvals":
+                expected = ("off: opt-in; add trusted-unattended-work to recipes in defaults.yaml "
+                            "(recipes/trusted-unattended-work/)")
             self.assertEqual(lines[entry["id"]], expected, entry["id"])
         for value in FULL_ENV.values():
             self.assertNotIn(value, result.stdout + result.stderr)
@@ -601,7 +604,8 @@ class StarterOverlayContractTests(unittest.TestCase):
         self.assertEqual(base["starter_overlay_values"], ["configured", "not_configured", "opt_in"])
         configured = {d["id"] for d in base["default_set"] if d["starter_overlay"] == "configured"}
         opt_in = {d["id"]: d["recipe"] for d in base["default_set"] if d["starter_overlay"] == "opt_in"}
-        self.assertEqual(opt_in, {"web-search": "recipes/perplexity-search/"})
+        self.assertEqual(opt_in, {"web-search": "recipes/perplexity-search/",
+                                  "trusted-unattended-approvals": "recipes/trusted-unattended-work/"})
         for entry in base["default_set"]:
             self.assertIn(entry["starter_overlay"], base["starter_overlay_values"])
         # The starter configures exactly the configured defaults; an opt-in one
@@ -615,15 +619,19 @@ class StarterOverlayContractTests(unittest.TestCase):
         lines, _ = self.sd.diagnose(starter.config, FULL_ENV, CONTRACT)
         self.assertIn("web-search: off: opt-in; add perplexity-search to recipes in defaults.yaml "
                       "(recipes/perplexity-search/)", lines)
-        declared = configured | set(opt_in)
+        self.assertIn("trusted-unattended-approvals: off: opt-in; add trusted-unattended-work to recipes in "
+                      "defaults.yaml (recipes/trusted-unattended-work/)", lines)
+        declared = configured | {"web-search"}
         with tempfile.TemporaryDirectory() as tmp:
             rendered = self.sd.render(FLEET_CONFIG, "ops", self.sd.env_names(FULL_ENV), CONTRACT, environ=FULL_ENV,
                                       paths=full_paths(self.sd, tmp, FULL_ENV))
         self.assertEqual({d for d, x in rendered.decisions.items() if x.on}, declared)
         for entry in base["default_set"]:
             with self.subTest(default=entry["id"]):
-                self.assertIs(self.sd.configured_on(entry["id"], rendered.config),
-                              True if entry["id"] in declared else None)
+                expected = True if entry["id"] in declared else None
+                if entry["id"] == "trusted-unattended-approvals":
+                    expected = False  # opt-in, and FLEET_CONFIG does not layer its recipe
+                self.assertIs(self.sd.configured_on(entry["id"], rendered.config), expected)
 
     def test_configuring_a_default_does_not_ship_it(self) -> None:
         # Configured is not shipped: only a default with real-container evidence

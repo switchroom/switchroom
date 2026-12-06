@@ -1,8 +1,9 @@
 # Opt-in recipes
 
 These stay out of the starter because each reaches outside an agent's own
-box or bills something the principal must choose: another agent's trust, a
-publication target, a separate plan or a pay-per-token key
+box, bills something or extends a trust the principal must choose: another
+agent's trust, a publication target, a separate plan, a pay-per-token key or
+commands that run with nobody there to approve them
 ([decision record](../reference/rfcs/default-on-distribution.md#opt-in-not-default)).
 Without the recipe nothing changes.
 
@@ -20,6 +21,7 @@ recipes: [coding-plans, openrouter, perplexity-search]   # any of them, or []
 | [Coding plans](coding-plans/) | `recipes: [coding-plans]` | Kimi Code, GLM Coding Plan and Alibaba Coding Plan as model plans, each on with its own key |
 | [OpenRouter](openrouter/) | `recipes: [openrouter]` | OpenRouter as a pay-per-token plan, used only for the roles that name it, never a fallback |
 | [Perplexity search](perplexity-search/) | `recipes: [perplexity-search]` | the `web-search` default: Perplexity search with your key |
+| [Trusted unattended work](trusted-unattended-work/) | `recipes: [trusted-unattended-work]` | the `trusted-unattended-approvals` default: cron jobs and single-query runs approve flagged commands ([Unattended approvals](../docs/unattended-approvals.md)) |
 
 The renderer reads them from `vendor/hermes-fleet/recipes/`, the Fleet
 checkout pinned to the image's own revision. A recipe may grant only the

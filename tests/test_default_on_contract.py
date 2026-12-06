@@ -17,6 +17,7 @@ RECORD = ROOT / "reference" / "rfcs" / "default-on-distribution.md"
 
 REVIEWED_DEFAULTS = [
     "doctrine-config",
+    "trusted-unattended-approvals",
     "gateway-per-agent",
     "secrets-connect",
     "coding-clis",
@@ -34,7 +35,8 @@ REVIEWED_DEFAULTS = [
     "disk-cleanup",
     "shared-skill-pack",
 ]
-REVIEWED_OPT_IN = ["agent-to-agent", "artifact-publishing", "coding-plans", "openrouter", "perplexity-search"]
+REVIEWED_OPT_IN = ["agent-to-agent", "artifact-publishing", "coding-plans", "openrouter", "perplexity-search",
+                   "trusted-unattended-work"]
 # Components a reviewed default covers. Everything else must stay off.
 DEFAULT_COMPONENTS = {
     "claude-subscription-directsdk-provider",
