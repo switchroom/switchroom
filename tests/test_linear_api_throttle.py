@@ -619,6 +619,25 @@ class BridgeLoopTests(unittest.TestCase):
             self.assertEqual(store.outbox_row(row)["state"], "sent")
             self.assertTrue(any("commentCreate" in query for query in authority.mutations))
 
+    def test_a_failed_tick_stage_still_sends_due_writes_and_raises_its_own_error(self):
+        """F11: an inbox error used to skip the tick's flush, so due writes waited for a clean tick."""
+        import sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            clock = Clock()
+            bridge, authority, store, _ = self.bridge(directory, clock)
+            row = store.enqueue("comment", {"issue_id": ISSUE, "body": "Done here.", "content_action": True,
+                                            "unlinked_content": True}, at=clock())
+            locked = sqlite3.OperationalError("database is locked")
+            with patch.object(bridge, "drain_ingress", side_effect=locked):
+                with self.assertRaises(sqlite3.OperationalError):
+                    bridge.tick(Path(directory) / "ingress.db")
+                self.assertEqual(store.outbox_row(row)["state"], "sent")
+                self.assertTrue(any("commentCreate" in query for query in authority.mutations))
+                # A flush that fails as well never puts its own error in place of the stage's.
+                with patch.object(bridge, "flush", side_effect=LinearError("Linear unavailable")):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        bridge.tick(Path(directory) / "ingress.db")
+
     def test_unconfirmed_stop_reply_posts_once_per_activity(self):
         with tempfile.TemporaryDirectory() as directory:
             clock = Clock()

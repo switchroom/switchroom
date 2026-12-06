@@ -16,6 +16,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -132,6 +133,25 @@ def get_agent_identity(agent_key: str) -> dict[str, str]:
     return {"user_id": f"hermes_ag_{digest[:12]}", "session_key": f"agent_{digest}"}
 
 
+def status_identity() -> Optional[dict[str, str]]:
+    """The profile identity ``hermes camofox signed-in`` reports on, without creating a session.
+
+    Same precedence as ``get_session`` outside a task (external override → managed persistence),
+    but nothing is registered and no server call is made. Returns ``None`` when only a random
+    identity would resolve (no override, managed persistence off): such a profile holds nothing
+    worth checking. A scheduled agent's own profile is checked by its userId (``--user-id``).
+    """
+    camofox_cfg = get_camofox_config()
+    identity = _camofox_identity_override(None, camofox_cfg)
+    source = "override"
+    if identity is None and _managed_persistence_enabled(camofox_cfg):
+        identity = get_camofox_identity(None)
+        source = "profile"
+    if identity is None:
+        return None
+    return {**identity, "source": source}
+
+
 # Task-id prefixes whose agent outlives one run, so its browser identity has to persist.
 _AGENT_TASK_PREFIXES = ("cron:",)
 
@@ -207,7 +227,11 @@ def rewrite_loopback_url(url: str) -> tuple[str, Optional[dict[str, str]]]:
 # ---- Health / VNC ----
 
 # One VNC address per Camofox server URL: routed profiles may each point CAMOFOX_URL at their own server.
-_vnc_url_by_camofox_url: dict[str, Optional[str]] = {}
+_vnc_url_by_camofox_url: dict[str, str] = {}
+# When a healthy server last reported no VNC. VNC can be switched on by a server restart, so
+# "no VNC" is re-probed after a while instead of on every browser_navigate.
+_vnc_missing_at: dict[str, float] = {}
+_VNC_REPROBE_SECONDS = 60.0
 
 
 def _vnc_url_from_health(url: str, resp: Any) -> Optional[str]:
@@ -228,7 +252,12 @@ def check_camofox_available() -> bool:
     try:
         with requests.get(f"{url}/health", timeout=5) as resp:
             if resp.status_code == 200 and url not in _vnc_url_by_camofox_url:
-                _vnc_url_by_camofox_url[url] = _vnc_url_from_health(url, resp)
+                vnc_url = _vnc_url_from_health(url, resp)
+                if vnc_url:
+                    _vnc_url_by_camofox_url[url] = vnc_url
+                    _vnc_missing_at.pop(url, None)
+                else:
+                    _vnc_missing_at[url] = time.monotonic()
             return resp.status_code == 200
     except Exception:
         return False
@@ -237,7 +266,9 @@ def check_camofox_available() -> bool:
 def get_vnc_url() -> Optional[str]:
     """The VNC URL the configured Camofox server exposes, or None."""
     url = get_camofox_url()
-    if url not in _vnc_url_by_camofox_url:
+    missing_at = _vnc_missing_at.get(url)
+    if url not in _vnc_url_by_camofox_url and (
+            missing_at is None or time.monotonic() - missing_at >= _VNC_REPROBE_SECONDS):
         check_camofox_available()
     return _vnc_url_by_camofox_url.get(url)
 

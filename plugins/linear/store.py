@@ -1840,8 +1840,9 @@ class Store:
                                          "WHERE state='pending'").fetchone()
             held = db.execute("SELECT COUNT(*) FROM outbox WHERE state='pending' AND (hold_reason IS NOT NULL OR "
                               "json_extract(payload, '$.reconcile_required')=1)").fetchone()[0]
-            failed = db.execute("SELECT COUNT(*) FROM outbox WHERE state='failed' AND hold_reason IS NULL AND "
-                                "COALESCE(json_extract(payload, '$.reported'), 0)=0").fetchone()[0]
+            # unreported_failed()'s rows: a retired thought or action is never reported, so never counted.
+            failed = db.execute("SELECT COUNT(*) FROM outbox WHERE state='failed' AND hold_reason IS NULL AND NOT "
+                                + ADVISORY + " AND COALESCE(json_extract(payload, '$.reported'), 0)=0").fetchone()[0]
         return {"n_bindings": bindings, "n_pending": pending, "n_held": held, "n_failed_unreported": failed,
                 "oldest_pending_s": max(0, int(now - float(oldest))) if oldest is not None else None}
     def native_status_receipt(self, issue_id: str, task_id: str) -> dict | None:
