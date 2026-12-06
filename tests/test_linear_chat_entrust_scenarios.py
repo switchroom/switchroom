@@ -576,6 +576,87 @@ class ChatEntrustScenarios(unittest.TestCase):
         status = self.ask({"action": "status", "issue": ISSUE})
         self.assertTrue(status["native"]["linked"])
 
+    # -- one waker per task (HF-917 N1) ----------------------------------------------------
+    def topic(self, thread_id):
+        """Another forum topic of the same chat: its own Hermes conversation."""
+        return NativeContext(home=str(self.home), profile="default", platform="telegram", source="telegram",
+                             session_key=f"telegram:chat-1:{thread_id}", session_id=f"chat-session-{thread_id}",
+                             user_id="human-1", chat_id="chat-1", chat_type="group", thread_id=thread_id,
+                             scope_id="workspace-1")
+
+    def woken(self, task_id):
+        """The chats Core's notifier wakes for the task's unseen events, claimed as one notifier tick does."""
+        from types import SimpleNamespace
+        from gateway.kanban_watchers_notifier import TERMINAL_KINDS, _KanbanNotification
+        woken = []
+        with self.board.conn() as conn:
+            task = kb.get_task(conn, task_id)
+            for sub in kbn.list_notify_subs(conn, task_id):
+                _, _, events = kbn.claim_unseen_events_for_sub(
+                    conn, task_id=task_id, platform=sub["platform"], chat_id=sub["chat_id"],
+                    thread_id=sub["thread_id"], kinds=TERMINAL_KINDS)
+                notice = _KanbanNotification(SimpleNamespace(), {"sub": sub, "task": task, "events": events,
+                                                                 "board": "default"}, platform_cls=None, sub_fail_counts={})
+                if events and notice.wake_agent:
+                    woken.append((sub["platform"], sub["thread_id"], [event.kind for event in events]))
+        return woken
+
+    def resume_from(self, task_id, context):
+        """A turn in ``context`` resumes the work with Core's kanban_unblock, which also subscribes that
+        chat in wake mode (the fork; upstream's unblock subscribes nobody, so it is written the same way here)."""
+        import inspect
+        route = chat._origin_route(context)
+        latest = self.board.history(task_id, 0)[-1].id
+        with self.board.conn() as conn:
+            if "notify_target" in inspect.signature(kb.unblock_task).parameters:
+                self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest, notify_target=route))
+            else:
+                self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest))
+                kbn.add_notify_sub(conn, task_id=task_id, **route)
+
+    def block(self, task_id, reason):
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id, claimer="native-test-worker")
+            self.assertIsNotNone(claim)
+            self.assertTrue(kb.block_task(conn, task_id, reason=reason, kind="needs_input",
+                                          expected_run_id=claim.current_run_id))
+
+    def test_a_second_chat_that_resumes_the_work_never_becomes_a_second_waker(self):
+        # HF-752/HF-753: topic A asked for the work; a turn in topic B resumed it, and Core's unblock
+        # subscribed topic B in wake mode too. The next block woke both topics, and each woken turn
+        # created the same follow-up issue: two executors for one piece of work.
+        task_id = self.ask({"action": "work_on", "issue": ISSUE})["native"]["task_id"]
+        self.flush()
+        self.block(task_id, "Which proxy region should go first?")
+        self.flush()
+        self.woken(task_id)  # topic A hears that block (and is the only subscriber so far)
+        self.resume_from(task_id, self.topic("thread-2"))
+        self.flush()  # the bridge reads the unblock
+        self.block(task_id, "The staging proxy refuses the new certificate; which one should be used?")
+        self.assertEqual([(platform, thread) for platform, thread, kinds in self.woken(task_id)],
+                         [("telegram", "thread-1")])
+        modes = {sub["thread_id"]: sub["delivery_mode"] for sub in self.subs(task_id)}
+        self.assertEqual(modes, {"thread-1": "wake", "thread-2": "notify"})  # topic B still hears it, passively
+        # Asking again from topic A keeps it the waker; asking from topic B does not make a second one.
+        self.assertTrue(self.ask({"action": "work_on", "issue": ISSUE})["ok"])
+        self.assertTrue(self.ask({"action": "work_on", "issue": ISSUE}, self.topic("thread-2"))["ok"])
+        self.assertEqual({sub["thread_id"]: sub["delivery_mode"] for sub in self.subs(task_id)}, modes)
+        self.assertEqual(self.tasks(), [task_id])
+
+    def test_extra_wakers_and_linear_subscriptions_left_on_tracked_work_are_settled_at_start(self):
+        # Rows written before this build: a second chat in wake mode, and a Linear conversation's own
+        # subscription (a Linear turn's kanban_unblock). The bridge reports to Linear itself.
+        task_id = self.ask({"action": "work_on", "issue": ISSUE})["native"]["task_id"]
+        with self.board.conn() as conn:
+            kbn.add_notify_sub(conn, task_id=task_id, **chat._origin_route(self.topic("thread-2")))
+            kbn.add_notify_sub(conn, task_id=task_id, platform="linear", chat_id=ISSUE, thread_id="linear-session",
+                               notifier_profile="default", delivery_mode="wake")
+        self.assertEqual(len(self.subs(task_id)), 3)
+        restarted = Bridge(Store(self.home / "linear.db"), self.authority.api(scope=None), self.board, profile="default")
+        restarted.recover(None)  # the service's first pass after a restart
+        self.assertEqual({(sub["platform"], sub["thread_id"]): sub["delivery_mode"] for sub in self.subs(task_id)},
+                         {("telegram", "thread-1"): "wake", ("telegram", "thread-2"): "notify"})
+
     def test_work_on_reuses_an_unlinked_task_already_on_the_board(self):
         issue = self.authority.issues[ISSUE]
         existing = self.board.create(title="OPS-1: earlier chat task", created_by="chat",

@@ -193,17 +193,23 @@ Use existing native Kanban tools, Desktop controls or CLI for task creation, exp
 cancellation and routing. Questions, short commands and bounded investigations work without
 Linear. To continue active linked work, resolve its task and send a native operator comment;
 opening another conversation does not replace its executor. Passive progress uses native
-notification subscriptions with `notify`, never `wake` as an execution workaround.
+notification subscriptions with `notify`, never `wake` as an execution workaround. At most
+one chat is woken per task: the oldest waking subscription (normally the chat that asked)
+keeps waking, every later one (another chat's `work_on`, or the chat whose turn resumed the
+work with Core's `kanban_unblock`) becomes a passive `notify`, and a `linear` subscription is
+removed, since the bridge reports to Linear itself (`notify.sub` in the diagnostics). This is
+settled when a chat subscribes, when the bridge reads an `unblocked` event, and once per
+service start for rows an earlier build left.
 
 The agent finalizes the full native task scope before tracking and admitting chat-origin
 work. Link the task that owns the agreed issue outcome with `completion_scope: outcome`
 (the default); use `progress` for preparation, a hold, or another internal stage. The agent
 manages this distinction without asking the user to maintain task IDs or activate reporting.
 A Linear delegation, automatic (creator-null) or made by a person, creates a fully populated
-outcome task, ready, under the same one-owner rule before any model turn; with no
-prompt comment the issue title and description are the request. A person's delegation then
-also opens a native conversation that is told the work is already running as that task. An
-@mention opens only a conversation (see Native Agent Session conversations below).
+outcome task, ready, under the same one-owner rule, and no model turn runs beside it; with no
+prompt comment the issue title and description are the request. A person's prompt or @mention
+on that live work is a note on its task; about unbound or finished work it opens a
+conversation (see Native Agent Session conversations below).
 Tracking an unfinished native task on an undelegated issue queues the current app as
 Linear delegate through the existing guarded outbox. The next reporting pass projects
 the native active state. A different current delegate or newer issue edit holds routing
@@ -474,8 +480,9 @@ Ownership is one rule keyed on `linear:<issue_id>`, the task's upstream idempote
 (`Bridge._one_owner`). When a task is bound for the issue, or an existing task carries that key,
 a new Agent Session (our own creator-less self-delegation echo, a redelivery, a person delegating
 again) is adopted onto it with a compare-and-set on the owner, or answered; it never gets a
-second task or a model turn redoing the work. Otherwise, after the admission checks (delegate,
-open issue, no newer Stop), one task is created ready with that key. The user does not need a
+second task or a model turn redoing the work; a person delegating Stopped work again resumes
+it. Otherwise, after the admission checks (delegate, open issue, no newer Stop), one task is
+created ready with that key. The user does not need a
 separate activation step. Native scheduling, capacity and dependencies decide when the worker
 runs. A lost creation reply is reconciled by that key, never by creating again. A Stop recorded
 while the task was being created is applied to it as soon as it is bound.
@@ -762,7 +769,10 @@ the git `commit`. The hourly `service.health` line repeats the `sha` (after a pl
 earlier build keeps serving until the gateway restarts). With `platforms.linear` on, both lines
 also say `adapter=present` or `adapter=absent`; without the adapter no Agent Session delivery is
 accepted. `n_failed_unreported` counts failed writes nobody was told about yet; retired thoughts
-and actions are not among them.
+and actions are not among them. A delegation's deterministic start logs `session.start` (held
+starts say `board_unavailable`, `native_changed` or `bind_refused`), a note on live work
+`session.note`, a re-delegation that lifted a Stop `session.resume`, and each subscription the
+one-waker rule changed `notify.sub` (`second_waker`, `linear_subscription`).
 
 ## Migration and delivery limits
 
@@ -820,42 +830,75 @@ fleet behavior require separate live acceptance; source tests do not claim that 
 ### Native Agent Session conversations
 
 The optional `linear` gateway platform sends verified Agent Session assignments and
-prompts through ordinary native authorization, conversation admission, model tools
-and replies. It uses the existing profile inbox and scoped outbox. Current requests
-can inspect stopped, scheduled or completed work and decide the authorized next
-action; a status request creates no task. The model uses native Kanban controls and
-the work-tracking skill for durable work and handoff.
+prompts through ordinary native authorization. It uses the existing profile inbox and
+scoped outbox. One piece of work never gets a second executor or a second model session
+(HF-917): a delegation and a person's message on live work are handled by the bridge
+alone, deterministically, and only a message about unbound or finished work reaches a
+model turn. Each input is handled in this order:
 
-A new human session gets one immediate `thought` activity before the model turn, so
-Linear shows a response within seconds. Its outbox id is derived from the session, so a
-redelivered webhook never posts it twice, and a failed post never holds the input. An
-@mention reaches the agent as the comment text itself, marked as a mention to answer
-rather than a work request. A mention is a session whose comment a person wrote (the
-webhook's `comment.userId`); Linear opens every delegated session on its own authorless
-thread-root comment ("This thread is for an agent session with ..."), which is never read as
-a request. Each conversation turn also carries the current linked native task and its status
-(or that none is linked), so continuing existing work with `linear followup` does not rely on
-the skill alone.
+1. A Stop: Core's own `/stop` for the chat, then the bridge's Stop of the linked task.
+2. The answer to a pending clarify or approval in that session.
+3. A person's delegation, or a person's prompt or @mention on an issue whose bound task is
+   unfinished (any status but Done or Archived): handled by the bridge with no model turn.
+4. Everything else (no task bound, or the work finished): an ordinary conversation turn
+   through native admission, model tools and replies; a status request creates no task.
 
-A delegation does not wait for the model to decide to start work. After the acknowledgment
-the plugin runs the assignment admission (`session.admit` in the diagnostics), then:
+Steps 1 and 3 run Core's sender allowlist for this platform (`LINEAR_ALLOWED_USERS`) first.
+A delegation or message from anyone else writes nothing and is consumed once
+(`session.admit refused sender_not_allowed`); a Stop from them is refused.
 
-- Started (`delegation_started`) or linked to an existing task on this board
-  (`delegation_linked`): the model turn runs with that task in its context and is told not to
-  redo the work inline. While that turn runs, queued work shows In Progress; afterwards
-  Linear follows the native state (Todo while queued for a worker, In Progress once claimed,
-  then review or Done).
-- Answered by the plugin (`admission_declined`): the same work already runs from chat or
-  another session, the issue is closed or delegated elsewhere, a Stop came first, or an
-  operator decision is needed. The session gets that one plain answer and no model turn. A
-  redelivery of the same session is answered once (`same_session`); an issue held for an
-  operator (`scope_fenced`) gets no effect at all until it is resolved.
-- Already finished (`finished_work_conversation`): a new delegation of an issue whose work is
-  done reaches the model turn with that history, so the agent explains the result or takes a
-  separately requested increment; nothing restarts on its own.
-- Not started yet (`admission_failed`, `admission_held`): one plain wait notice is posted
-  within seconds (once per session), no model turn runs, and the delivery stays pending so
-  the inbox retries the same admission. A retry never creates a second task.
+A delegation starts its one task under the same one-owner rule as chat: ensure the task with
+the `linear:<issue_id>` key, bind it, adopt the session and post a fixed thought. A new human
+session first gets one immediate `thought` ("Got it. Checking the issue ...") so Linear shows
+a response within seconds; its outbox id is derived from the session, so a redelivered
+webhook never posts it twice. Then:
+
+- Started or linked to an existing task on this board: the session gets the fixed "On it"
+  (or "Linked to the agent's existing task") thought and the worker carries out the issue.
+  Linear follows the native state (Todo while queued for a worker, In Progress once
+  claimed, then review or Done).
+- Decided by the plugin: the same work already runs from chat or another session, the issue
+  is closed or delegated elsewhere (also when that changes while the start checks it), or a
+  Stop came first. The session gets that one plain answer, the delivery is consumed, and
+  nothing is retried. A redelivery of the same session is answered once (`same_session`); an
+  issue held for an operator (`scope_fenced`) gets no effect at all until it is resolved.
+- An operator decision is needed (several tasks point at the issue, another agent's task, a
+  different definition of done, an unclear earlier creation): the session gets that one plain
+  answer and the delivery stays pending like an undecided start (below), so an operator's
+  fix within the window still starts the work; after that it is parked without a second
+  notice.
+- Stopped work delegated again by a person: the Stop is lifted and the same task continues
+  (`session.resume applied redelegated`), guarded on the task's newest event. Delegating again
+  is the way to resume Stopped work from Linear; only a delegation made after the Stop counts.
+- Already finished: a new delegation of an issue whose work is done reaches a conversation
+  turn with that history, so the agent explains the result or takes a separately requested
+  increment; nothing restarts on its own.
+- Not decided yet (`admission_held`: the board was locked for a moment, the work changed
+  between two reads, or the bind was refused; `admission_failed`: an error): one plain wait
+  notice is posted (once per session) and the delivery stays pending, so the inbox retries
+  the same start. A retry never creates a second task. An undecided start that is still held
+  ten minutes and at least five tries after it arrived is parked (`ingress.parked failed
+  admission_held`) and the session is told once; `hermes linear replay <delivery>` retries it.
+
+A person's prompt or @mention on live work becomes one native comment on the bound task,
+in any unfinished status and with no event-ordering refusal; the worker reads it. The session
+gets one fixed `thought` whose id is fixed by that Linear message, so it stays open and a
+redelivery saves and says nothing twice (`session.note`). When the task waits on the worker's
+own question (blocked, shown in the session as "Waiting on you" or "Paused"), the reply
+resumes the same task, guarded on the comment's own event so a Stop that lands meanwhile
+wins (`question_answered`). A note never undoes a Stop (`stop_holds`): it says the work stays
+stopped and that delegating the issue again resumes it. A note on a CI, dependency or other
+wait is saved and the wait continues by itself. An issue that is closed or delegated
+elsewhere gets one answer and nothing is saved; an error a retry cannot fix is answered once
+and consumed instead of retried for a day. An @mention is a session whose comment a person
+wrote (the webhook's `comment.userId`); Linear opens every delegated session on its own
+authorless thread-root comment ("This thread is for an agent session with ..."), which is
+never read as a request. A worker never asks questions in a Linear conversation: it blocks,
+and the session shows the question.
+
+A conversation turn (step 4) is unchanged: the agent reads the comment text of an @mention
+as a mention to answer rather than a work request, and each turn carries the current
+linked native task and its status (or that none is linked).
 
 An Issue webhook that shows this app as the new delegate of an unlinked issue logs
 `delegated_awaiting_session`. If no Agent Session webhook follows, Linear never delivered

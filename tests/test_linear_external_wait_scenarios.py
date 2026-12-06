@@ -167,6 +167,18 @@ class ExternalWaitScenarios(unittest.TestCase):
         self.pump_after_gap()
         self.assertEqual(self.status(), "blocked")
 
+    def test_a_persons_note_on_a_wait_is_kept_and_the_wait_still_resumes_by_itself(self):
+        # HF-917: a person's Linear message on parked work is a note on its task, not an answer that
+        # ends the wait: the worker reads it once the wait resumes by itself.
+        self.block("Waits on: LIFE-646")
+        self.advance(1)
+        self.assertTrue(self.reporter.note(ISSUE, "person-session", "note-activity", "The other issue may slip a day."))
+        with self.board.read_conn() as conn:
+            self.assertIn("The other issue may slip a day.", [c.body for c in self.board.comments(conn, self.task_id)])
+        self.remote.set_state("issue-646", "Done")
+        self.pump_after_gap()
+        self.assertEqual(self.status(), "ready")
+
     def test_delivery_gated_block_clears_once_the_mounted_file_carries_the_change(self):
         root = self.home / "plugins"
         (root / "demo").mkdir(parents=True)

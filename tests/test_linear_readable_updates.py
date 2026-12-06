@@ -11,7 +11,7 @@ from linear_fake_api import load_plugin
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import bridge as bridge_module
 from hermes_fleet_linear_plugin.bridge import (HELD_NOTICE, TASK_BODY, _block_message, _done_body,
-                                               _followup_notice, _plain_notice, _project_summary)
+                                               _plain_notice, _project_summary)
 
 # Words that belong in native Kanban history and logs, never in a Linear comment.
 INTERNAL = re.compile(r"(?i)\b(?:native|reconcil\w*|admission|admit\w*|executor|binding|completion contract|"
@@ -158,18 +158,17 @@ class PlainNoticeTests(unittest.TestCase):
         leaked = [text for text in texts if INTERNAL.search(text)]
         self.assertEqual(leaked, [])
 
-    def test_followup_outcomes_are_plain(self):
-        for result in ({"status": "running", "message": "Instruction saved on the existing native task."},
-                       {"status": "running", "message": "Instruction already saved on the existing native task."},
-                       {"status": "done", "message": "Work has ended. Review history or explicitly create a new native increment."},
-                       {"status": "blocked", "message": "Work is stopped or waiting. Use an authorized native task control to resume; no automatic resume was attempted."},
-                       {"status": "running", "message": "Follow-up ordering is stale or unverifiable. Inspect native task history and send a current native instruction."},
-                       {"status": "running", "message": "something new"}):
-            with self.subTest(result=result["message"]):
-                text = _followup_notice(result)
+    def test_note_answers_are_plain(self):
+        # HF-917: a person's Linear message on live work is answered by one of these fixed thoughts.
+        names = ("NOTE_SAVED", "NOTE_RESUMED", "NOTE_STOPPED", "NOTE_PAUSED", "NOTE_ELSEWHERE", "NOTE_EMPTY",
+                 "NOTE_HELD", "RESUMED_NOTICE")
+        for name in names:
+            with self.subTest(name=name):
+                text = getattr(bridge_module, name)
                 self.assertIsNone(INTERNAL.search(text), text)
+                self.assertEqual(_plain_notice(text), text)
                 self.assertTrue(text.endswith("."))
-        self.assertIn("passed", _followup_notice({"status": "running", "message": "Instruction saved on the existing native task."}))
+        self.assertIn("delegate the issue to the agent again", bridge_module.NOTE_STOPPED)
 
 
 class PlainBlockerTests(unittest.TestCase):

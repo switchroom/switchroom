@@ -325,11 +325,14 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.model = model
         self.authority._schedule = MethodType(SessionAuthority._schedule, self.authority)
 
-    def fixture_task(self):
+    def fixture_task(self, *, bind=True):
+        """A ready board task for the issue; ``bind=False`` leaves it unlinked, so the issue's prompts are an
+        ordinary conversation (HF-917: a prompt on linked live work is a note on its task, never a turn)."""
         issue = self.provider.issues[self.ISSUE]
         task = self.board.create(title="Existing bounded remainder",
             body=f"Linear issue {self.ISSUE}: {issue['url']}", created_by=self.board.executor_profile)
-        self.bridge.track(self.ISSUE, task.id)
+        if bind:
+            self.bridge.track(self.ISSUE, task.id)
         return task.id
 
     def specialist_bridge(self, *, session_requester=False, creator_null=False):
@@ -554,7 +557,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         """Upstream producer ingress: a follow-up never steers the running turn. It commits and
         ACKs as its own queued row, a redelivery resolves to that row, and it runs once, after."""
         from gateway.session_results import execution_result
-        task_id = self.fixture_task()
+        task_id = self.fixture_task(bind=False)
         self.enable_owned_worker(task_id)
         worker_model, followups = self.model, []
         async def model(event):
@@ -660,46 +663,55 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         release.set()
         await self.until(lambda: all(row["status"] == "terminal" for row in self.rows()))
 
-    async def test_provider_stop_controls_conversation_and_task_without_late_retry_cancelling_new_work(self):
+    async def test_provider_stop_controls_the_task_and_a_late_retry_never_cancels_resumed_work(self):
+        """A provider Stop is Core's own /stop for the chat (never admitted input) and the bridge's Stop of the
+        linked task. HF-917: no Linear conversation turn resumes it any more. A later note is saved on the task
+        and keeps it stopped; delegating the issue again resumes the same task; late redeliveries of the Stop
+        or the note change nothing about the resumed run."""
         from hermes_cli import kanban_db as kb
+        from test_linear_specialist_authorization import VIEWER
         task_id = self.fixture_task()
-        self.enable_owned_worker(task_id)
-        original = self.event("stop-opening", "Execute the bounded native remainder.")
-        await self.deliver_raw("stop-opening", original)
-        await self.until(lambda: len(self.workers) == 1)
-        first = self.workers[0]
+        with self.board.conn() as conn:
+            first = kb.claim_task(conn, task_id)  # the dispatcher's worker runs it
+        self.assertIsNotNone(first)
         stop = self.event("typed-stop", "stop", signal="stop")
         await self.deliver_raw("typed-stop", stop)
         await self.until(lambda: self.inbox_row("typed-stop")[2] == "imported")
-        await self.until(lambda: self.board.get(task_id).status == "blocked")
-        await self.until(lambda: next(row for row in self.rows() if row["request_id"] == "stop-opening")["status"] == "terminal")
-        self.assertTrue(first.stopped)
-        # The provider Stop is Core's own /stop command: it reached the runner as a command,
-        # was never admitted as model input, and its reply is the bridge's, not Core's.
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        # The provider Stop is Core's own /stop command: it reached the runner as a command and was never
+        # admitted as model input; its reply is the bridge's, not Core's.
         stops = [event for event in self.events if event.message_id == "typed-stop"]
         self.assertTrue(stops)
         self.assertTrue(all(event.get_command() == "stop" for event in stops))
-        self.assertNotIn("typed-stop", [row["request_id"] for row in self.rows()])
-        self.assertNotIn("typed-stop", [event.message_id for event, _ in self.receipts])
-        self.assertNotIn("typed-stop", [identity for identity, _ in self.decisions])
-        await self.deliver("after-stop", "Resume only the reconciled native remainder.")
-        await self.until(lambda: len(self.workers) == 2)
-        second = self.workers[1]
-        self.assertNotEqual(first.claim.current_run_id, second.claim.current_run_id)
+        note = self.event("after-stop", "Resume only the reconciled native remainder.")
+        await self.deliver_raw("after-stop", note)
+        await self.until(lambda: self.inbox_row("after-stop")[2] == "imported")
+        self.assertEqual(self.board.get(task_id).status, "blocked")  # a note never undoes a Stop
+        with self.board.read_conn() as conn:
+            self.assertIn("Resume only the reconciled native remainder.",
+                          [comment.body for comment in self.board.comments(conn, task_id)])
+        # Delegating the issue again is the person's deterministic resume of the same task.
+        self.provider.sessions["session-again"] = {"id": "session-again", "issue": {"id": self.ISSUE},
+                                                   "creator": {"id": self.USER}, "appUser": {"id": VIEWER}}
+        again = {"type": "AgentSessionEvent", "action": "created",
+                 "createdAt": datetime.fromtimestamp(self.bridge.clock(), timezone.utc).isoformat(),
+                 "agentSession": {"id": "session-again", "issue": {"id": self.ISSUE}, "creatorId": self.USER}}
+        await self.deliver_raw("redelegated", again)
+        await self.until(lambda: self.inbox_row("redelegated")[2] == "imported")
+        self.assertEqual(self.board.get(task_id).status, "ready")
+        with self.board.conn() as conn:
+            second = kb.claim_task(conn, task_id)
+        self.assertNotEqual(first.current_run_id, second.current_run_id)
+        event_id = self.board.history(task_id, 0)[-1].id
         await self.deliver_raw("old-stop-redelivery", stop)
-        await self.deliver_raw("old-input-redelivery", original)
+        await self.deliver_raw("old-note-redelivery", note)
         await self.until(lambda: all(self.inbox_row(identity)[2] == "imported"
-            for identity in ("old-stop-redelivery", "old-input-redelivery")))
-        self.assertFalse(second.stopped)
-        self.assertEqual(second.effects, [])
-        self.assertEqual(self.board.get(task_id).current_run_id, second.claim.current_run_id)
+            for identity in ("old-stop-redelivery", "old-note-redelivery")))
         self.assertEqual(self.board.get(task_id).status, "running")
-        self.assertEqual([identity for identity, _ in self.decisions], ["stop-opening", "after-stop"])
-        self.assertEqual(len(self.rows()), 2)  # /stop is a command, never an admitted row
-        second.release.set()
-        second.wake.set()
-        await self.until(lambda: all(row["status"] == "terminal" for row in self.rows()))
-        self.assertEqual(self.board.get(task_id).status, "done")
+        self.assertEqual(self.board.get(task_id).current_run_id, second.current_run_id)
+        self.assertEqual(self.board.history(task_id, 0)[-1].id, event_id)
+        self.assertEqual(self.rows(), [])  # no Linear conversation ran a turn on this work
+        self.assertEqual(self.decisions, [])
 
     async def test_generic_notifier_retains_authorization_and_deduplicates_replies(self):
         from types import SimpleNamespace
@@ -1015,18 +1027,6 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         from gateway.session_results import execution_result
         from hermes_cli import kanban_db as kb
         from hermes_fleet_linear_plugin import bridge as bridge_module
-        await asyncio.to_thread(self.bridge.entrust, self.ISSUE)
-        task_id = self.bridge.store.get(self.ISSUE)["task_id"]
-        echo = self.event("unused-echo", "", action="created")
-        echo.pop("agentActivity")
-        echo["agentSession"]["creatorId"] = None
-        self.provider.sessions[self.SESSION]["creator"] = None
-        self.assertTrue(await asyncio.to_thread(self.bridge.handle_webhook, echo))
-        await asyncio.to_thread(self.bridge.pump_kanban)
-        await asyncio.to_thread(self.bridge.flush)
-        self.assertEqual(self.bridge.store.get(self.ISSUE)["owner_ref"], self.SESSION)
-        with self.board.conn() as conn:
-            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="finite-worker"))
         started, release = asyncio.Event(), asyncio.Event()
         self.addCleanup(release.set)
         async def model(event):
@@ -1037,10 +1037,24 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
             return body
         self.model = model
         self.authority._schedule = MethodType(SessionAuthority._schedule, self.authority)
+        self.provider.sessions[self.SESSION]["creator"] = None
+        # HF-917: a message on live linked work is a note on its task, never a turn. This conversation began
+        # before the work existed; the work it then reports (our own echo adopts it) finishes while it runs.
         event = self.event("completion-gap", "Summarize the current work.")
         event["agentSession"]["creatorId"] = None
         await self.deliver_raw("completion-gap", event)
         await self.until(started.is_set)
+        await asyncio.to_thread(self.bridge.entrust, self.ISSUE)
+        task_id = self.bridge.store.get(self.ISSUE)["task_id"]
+        echo = self.event("unused-echo", "", action="created")
+        echo.pop("agentActivity")
+        echo["agentSession"]["creatorId"] = None
+        self.assertTrue(await asyncio.to_thread(self.bridge.handle_webhook, echo))
+        await asyncio.to_thread(self.bridge.pump_kanban)
+        await asyncio.to_thread(self.bridge.flush)
+        self.assertEqual(self.bridge.store.get(self.ISSUE)["owner_ref"], self.SESSION)
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="finite-worker"))
         # F28: a PR closeout is Done at once with the PR's state; it never waits on checks.
         with patch.object(bridge_module, "pr_state", lambda *args, **kwargs: "open, checks still running"):
             with self.board.conn() as conn:
@@ -1064,7 +1078,14 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_human_mention_is_acknowledged_first_and_reaches_the_model_as_a_question_with_work_facts(self):
         from gateway.session_authority import SessionAuthority
         from gateway.session_results import execution_result
+        from hermes_cli import kanban_db as kb
+        # HF-917: a mention on live linked work is a note on its task (no turn); about finished work, the
+        # agent answers it in the conversation with that history.
         task_id = self.fixture_task()
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id)
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=claim.current_run_id,
+                                             result="Rollout finished and checked."))
         question = "@agent is the rollout finished, or is anything still waiting?"
         seen = []
         completion_started, replay_receipt_started, completion_finished = (asyncio.Event() for _ in range(3))
@@ -1107,7 +1128,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text, question)
         self.assertIn("@mention", context)
         self.assertIn(f"task {task_id}", context)
-        self.assertIn("`linear followup`", context)
+        self.assertIn("It is history now", context)
         self.assertEqual(len(acknowledged), 1)
         ack = self.bridge.store.outbox_row(self.native_input.stable_uuid4(
             "native-session-ack", "default", self.ISSUE, self.SESSION))
@@ -1131,45 +1152,34 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         with self.board.conn() as conn:
             self.assertEqual([row[0] for row in conn.execute("SELECT id FROM tasks")], [task_id])
 
-    async def test_human_delegation_without_prompt_starts_one_tracked_task_before_the_model_turn(self):
-        from gateway.session_authority import SessionAuthority
-        from gateway.session_results import execution_result
-        seen = []
-        async def answer(event):
-            # Admission already happened: the one task exists and this turn shows In Progress.
-            with self.board.conn() as conn:
-                tasks = [row[0] for row in conn.execute("SELECT id FROM tasks")]
-            seen.append((event.text, event.channel_context, tasks, self.bridge._session_turn_active(self.ISSUE)))
-            execution_result.get()["result"] = {"completed": True, "final_response": "Under way."}
-            return "Under way."
-        self.model = answer
-        self.authority._schedule = MethodType(SessionAuthority._schedule, self.authority)
+    async def test_human_delegation_without_prompt_starts_one_tracked_task_with_no_model_turn(self):
+        # HF-917: the bridge starts a person's delegation itself; no Linear conversation turn runs beside it.
         event = self.event("unused-delegation-activity", "", action="created")
         event.pop("agentActivity")
         # Linear's own authorless thread root (HF-617): not a mention and not a request.
         event["agentSession"]["comment"] = {"id": "thread-root", "body": "This thread is for an agent session with agent.",
                                             "issueId": self.ISSUE}
         raw = await self.deliver_raw("human-delegation", event)
-        await self.until(lambda: self.rows() and self.rows()[0]["status"] == "terminal")
-        await self.until(lambda: self.inbox_row("human-delegation")[2] == "imported")
-        self.assertEqual(len(seen), 1)
-        text, context, tasks, in_turn = seen[0]
-        self.assertIn("was delegated to you", text)
-        self.assertEqual(len(tasks), 1)
-        self.assertIn("Tracked delegated work is staged", context)
-        self.assertIn(tasks[0], context)
-        self.assertTrue(in_turn)
-        self.assertEqual(self.board.require_task(tasks[0]).status, "ready")
         await self.until(lambda: self.inbox_row("human-delegation")[2] == "imported")
         self.assertEqual(self.inbox_row("human-delegation"), ("default", raw, "imported", 1))
-        await self.until(lambda: not self.bridge._session_turn_active(self.ISSUE))  # the turn ended
-        # A redelivered delegation reuses the same task: no second create or admission.
+        with self.board.conn() as conn:
+            tasks = [row[0] for row in conn.execute("SELECT id FROM tasks")]
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(self.board.require_task(tasks[0]).status, "ready")
+        self.assertEqual([e.kind for e in self.board.history(tasks[0], 0)], ["created", "assigned"])
+        self.assertEqual(self.rows(), [])  # no conversation input was admitted
+        self.assertEqual(self.receipts, [])
+        await asyncio.to_thread(self.bridge.flush)
+        said = [value["content"].get("body") for value in self.provider.activities.values()
+                if value.get("user", {}).get("id") == self.provider.viewer]
+        self.assertEqual(sum(body.startswith("On it") for body in said), 1, said)
+        # A redelivered delegation reuses the same task: no second create, admission or answer.
         await self.deliver_raw("human-delegation-redelivery", event)
         await self.until(lambda: self.inbox_row("human-delegation-redelivery")[2] == "imported")
         with self.board.conn() as conn:
             self.assertEqual([row[0] for row in conn.execute("SELECT id FROM tasks")], tasks)
-        self.assertEqual([e.kind for e in self.board.history(tasks[0], 0)].count("assigned"), 1)  # its staged hold, released once
-        self.assertEqual(len(seen), 1)  # nor a second model turn
+        self.assertEqual([e.kind for e in self.board.history(tasks[0], 0)].count("assigned"), 1)
+        self.assertEqual(self.rows(), [])
 
     async def test_distinct_provider_inputs_commit_own_ids_bodies_before_own_inbox_ack(self):
         a = await self.deliver("activity-a", "  First unchanged instruction.\n")

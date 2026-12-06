@@ -375,12 +375,13 @@ class FinalDeliveryScenarios(unittest.IsolatedAsyncioTestCase):
         # F28: PR checks no longer hold Done at send; the late interim still never closes twice.
         from hermes_cli import kanban_db as kb
         from hermes_fleet_linear_plugin import bridge as bridge_module
+        # HF-917: a prompt on live linked work is a note, not a turn; this conversation began before the work.
+        await self.start_turn()
         task_id = self.fixture.create()
         with self.fixture.board.conn() as conn:
             self.assertIsNotNone(kb.claim_task(conn, task_id, claimer='probe-worker'))
         await asyncio.to_thread(self.bridge.pump_kanban)
         await asyncio.to_thread(self.bridge.flush)
-        await self.start_turn()
         interim = self.queue_interim()
         self.lost.add(interim)
         await self.flush(interim)
@@ -592,9 +593,10 @@ class FinalDeliveryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.outbox_row(first)["state"], "pending")
 
     async def test_earlier_summary_can_still_post_while_native_work_is_live(self):
-        self.fixture.create()
+        # HF-917: both inputs are this conversation's (they came before the work, which then started here).
         await self.start_turn()
         await self.deliver("newer-input", "Check the next part.")
+        self.fixture.create()
         first = self.queue_final(native.ACTIVITY, "First summary.")
         second = self.queue_final("newer-input", "Second summary.")
         await self.flush(second)
@@ -603,8 +605,8 @@ class FinalDeliveryScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_unreadable_tracked_work_holds_final_without_guessing_finished(self):
         from hermes_fleet_linear_plugin.api import LinearError
+        await self.start_turn()  # HF-917: the conversation began before the work it now reports
         self.fixture.create()
-        await self.start_turn()
         first = self.queue_final(native.ACTIVITY)
         before = len(self.posted)
         with patch.object(self.bridge, "_native_task", side_effect=LinearError("fixture unavailable")):

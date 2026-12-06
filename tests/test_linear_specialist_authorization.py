@@ -215,7 +215,7 @@ class FakeKanban:
             require_task_issue_scope(self.require_task(task_id), issue)
         self.subscriptions.append((task_id, issue_id))
 
-    def comment(self, task_id, body, *, marker="", issue=None, paused_event_id=None):
+    def comment(self, task_id, body, *, marker="", issue=None, paused_event_id=None, author=""):
         if issue is not None:
             from hermes_fleet_linear_plugin.bridge import require_task_issue_scope
             task = self.require_task(task_id)
@@ -223,7 +223,7 @@ class FakeKanban:
             if task.status not in (("blocked", "triage") if paused_event_id is not None else ("running", "ready", "review")):
                 raise LinearError("Native work stopped or ended before follow-up delivery", retryable=False)
         self.comments.append((task_id, body))
-        self._comment_receipts.append((task_id, body.strip(), marker, len(self.comments)))
+        self._comment_receipts.append((task_id, body.strip(), author or marker, len(self.comments)))
         return len(self.comments)
 
     def require_task(self, task_id):
@@ -242,9 +242,9 @@ class FakeKanban:
         return [(self, task) for task in self.tasks.values()
                 if task_issue_match(task, issue)]
 
-    def find_comment(self, task_id, body, marker):
+    def find_comment(self, task_id, body, marker, *, author=""):
         return [SimpleNamespace(id=receipt[3]) for receipt in self._comment_receipts
-                if receipt[:3] == (task_id, body.strip(), marker)]
+                if receipt[:3] == (task_id, body.strip(), author or marker)]
 
     def unblock(self, task_id):
         self.tasks[task_id].status = "ready"

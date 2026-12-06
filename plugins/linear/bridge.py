@@ -112,6 +112,10 @@ def review_run(events: list, park) -> bool:
 def comment_author(marker: str) -> str:
     """The integration author a marked bridge comment carries (``Kanban.comment``)."""
     return "linear:" + hashlib.sha256(marker.encode()).hexdigest() if marker else "linear"
+def note_author(marker: str) -> str:
+    """The author of a person's Linear message saved on a task (``Bridge.note``). Not a bridge author:
+    a note never ends a worker's wait (``park_trail``); the worker reads it when it continues."""
+    return "linear-note:" + hashlib.sha256(marker.encode()).hexdigest()[:16]
 def ci_check(gate: dict) -> dict:
     """``waits.ci_state`` over the ambient ``gh`` login; a refused or failed read is ``unreadable``."""
     try:
@@ -767,22 +771,19 @@ def _plain_notice(body: str) -> str:
     if _INTERNAL_WORDS.search(body or ""):
         return HELD_NOTICE
     return body
-def _followup_notice(result: dict) -> str:
-    message, status = str(result.get("message") or ""), result.get("status")
-    if result.get("saved") and status in ("blocked", "triage"):
-        return "Your note is saved for this work. It stays paused until you ask the agent to resume it."
-    if message.startswith(("Instruction saved", "Instruction already saved")):
-        return "Got it. Your note was passed to the agent working on this; it picks it up at its next step."
-    if status in ("done", "archived"):
-        return ("Work on this issue has already finished, so your note wasn't passed on. Delegate the issue "
-                "again if more is needed.")
-    if message.startswith("Work is stopped or waiting"):
-        return ("Work on this issue is paused, so your note wasn't passed on. Ask the agent to resume, then "
-                "send it again.")
-    if message.startswith("Follow-up ordering"):
-        return ("Your note arrived out of order with other changes to this work, so it wasn't passed on. "
-                "Please send it again.")
-    return _sentence(_plain_notice(message)) if message else HELD_NOTICE
+# The one thought a person's Linear message on live work gets (Bridge.note, HF-917). No model turn reads it:
+# it is a native comment on the task, which the worker reads.
+NOTE_SAVED = "Got it. Your note was passed to the agent working on this; it reads it at its next step."
+NOTE_RESUMED = "Got it. Your reply was passed to the agent, and the work continues."
+NOTE_STOPPED = ("Your note is saved with this work. It was stopped in Linear and stays stopped; delegate the issue "
+                "to the agent again to resume it.")
+NOTE_PAUSED = "Your note is saved with this work, which is paused right now; the agent reads it when the work continues."
+NOTE_ELSEWHERE = "This issue is closed or assigned elsewhere, so your note wasn't passed on."
+NOTE_EMPTY = "This message had no text, so nothing was passed to the agent."
+NOTE_HELD = ("Your note couldn't be passed to the agent's work, so nothing changed. An operator needs to check the "
+             "task on the agent's board.")
+RESUMED_NOTICE = "Resumed: the agent continues the stopped work on this issue; updates appear here."
+STOP_PREFIX = f"{OWN} stopped by "  # how every Linear Stop's reason starts (Bridge._guarded_stop)
 def _existing_work_notice(status: str | None) -> str:
     if status in ("running", "ready", "review"):
         return "The agent is already working on this, so nothing new was started. Updates continue here."
@@ -848,7 +849,6 @@ def _creation_history(events: list):
             return events[0], events[1:]
     return None, []
 NOT_STARTED = {
-    "input": "Queued. Work starts as soon as this request is saved; nothing is needed from you.",
     "stopped": ("This work hasn't started: someone stopped it while it was being set up, so nothing is running. "
                 "It stays stopped until someone resumes it on the agent's board."),
     "interrupted": ("This work hasn't started yet: its setup was interrupted, so nothing is running. Ask the "
@@ -917,8 +917,11 @@ def _human_reason(text: str, limit: int = 2) -> str:
         if len(kept) == limit:
             break
     return " ".join(kept)
-def _block_message(payload: dict, task_status: str) -> tuple[str, str]:
-    """A blocker as a bold stage line, who needs to do what and why in plain words, then what is next."""
+def _block_message(payload: dict, task_status: str, *, session: bool = False) -> tuple[str, str]:
+    """A blocker as a bold stage line, who needs to do what and why in plain words, then what is next.
+
+    ``session``: it is shown in the work's Agent Session, where a person's reply reaches the task and
+    resumes it (Bridge.note); an issue comment cannot be replied to that way."""
     kind = payload.get("kind")
     internal = kind in {"capability", "transient"}  # Malformed native kinds fail this event, scoped.
     raw = str(payload.get("reason") or "").strip()
@@ -948,10 +951,12 @@ def _block_message(payload: dict, task_status: str) -> tuple[str, str]:
                            + "\n\n**Next:** work continues when it is done.")
     if kind == "needs_input":
         asked = reason or (BLOCKER_FALLBACK if raw else "The agent needs a decision.")
-        return "elicitation", ("**Waiting on you**\n\n" + _sentence(asked) + "\n\n**Next:** once "
-                               "this is answered, ask the agent to resume and it continues the same task.")
-    return "elicitation", ("**Paused**\n\n" + _sentence(reason or "Work was stopped") +
-                           "\n\n**Next:** ask the agent to resume when ready and it continues the same task.")
+        return "elicitation", ("**Waiting on you**\n\n" + _sentence(asked) + "\n\n**Next:** " +
+                               ("reply here and the agent continues the same task." if session else
+                                "once this is answered, ask the agent to resume and it continues the same task."))
+    return "elicitation", ("**Paused**\n\n" + _sentence(reason or "Work was stopped") + "\n\n**Next:** " +
+                           ("reply here when ready and the agent continues the same task." if session else
+                            "ask the agent to resume when ready and it continues the same task."))
 # The agent-owned living plan at the end of the issue description. A worker sends the whole section as
 # one native comment whose first line is this heading; the bridge replaces only that trailing section,
 # and only while it is still exactly what the bridge last wrote there.
@@ -1382,6 +1387,36 @@ class Kanban:
         """Native notify subscription for the chat that asked; core's notifier delivers to it."""
         with self.conn() as conn:
             self.kn.add_notify_sub(conn, task_id=task_id, **route)
+            try:
+                self.one_waker(conn, {task_id})
+            except (sqlite3.Error, ValueError) as exc:  # settled at the next unblock or service start instead
+                diag.warn("notify.sub", "held", "exception", exc=type(exc).__name__)
+    def one_waker(self, conn, task_ids: set) -> None:
+        """At most one chat is woken per task (HF-917 N1: two woken chats each started the same follow-up work).
+
+        The oldest waking subscription keeps waking; every later one becomes a passive ``notify``, so its
+        chat still hears the task. A ``linear`` subscription is removed: the bridge reports to Linear
+        itself, and a woken Linear conversation would be a second model session on the work. Writes go
+        through core's own add_notify_sub/remove_notify_sub. The one read is plain SQL because core's
+        listing carries no insertion order, and subscriptions made in the same second (an origin and the
+        unblock that followed it) need it to keep the origin. Idempotent."""
+        ids = sorted(task_ids)
+        where = f"WHERE task_id IN ({','.join('?' * len(ids))}) " if len(ids) <= 500 else ""
+        subs = conn.execute("SELECT task_id, platform, chat_id, thread_id, delivery_mode FROM kanban_notify_subs "
+                            + where + "ORDER BY created_at, rowid", ids if where else ()).fetchall()
+        waking: set = set()
+        for task_id, platform, chat_id, thread_id, mode in subs:
+            if task_id not in task_ids:
+                continue
+            key = {"task_id": task_id, "platform": platform, "chat_id": chat_id, "thread_id": thread_id}
+            if str(platform).lower() == "linear":
+                self.kn.remove_notify_sub(conn, **key)
+                diag.evt("notify.sub", "applied", "linear_subscription", task=task_id)
+            elif mode in ("wake", "notify+wake"):
+                if task_id in waking:
+                    self.kn.add_notify_sub(conn, **key, delivery_mode="notify")
+                    diag.evt("notify.sub", "applied", "second_waker", task=task_id)
+                waking.add(task_id)
     def complete_recorded(self, task_id: str, *, summary: str, evidence: list[str]) -> bool:
         """Close work already finished in chat: only the pristine parked task, never a runnable one."""
         if self.pristine_hold(task_id) is None:
@@ -1634,9 +1669,9 @@ class Kanban:
         return stopped
 
     def comment(self, task_id: str, body: str, *, marker: str = "", issue: dict | None = None,
-                paused_event_id: int | None = None) -> int:
+                paused_event_id: int | None = None, author: str = "") -> int:
         # The integration author is provenance, never a human credential.
-        author = comment_author(marker)
+        author = author or comment_author(marker)
         with self.conn() as conn, self.kb.write_txn(conn):
             self.kb._require_task(conn, task_id)
             task = self.task_from_row(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
@@ -1650,8 +1685,8 @@ class Kanban:
                 if not paused and task.status not in ("running", "ready", "review"):
                     raise LinearError("Native work stopped or ended before follow-up delivery; inspect current controls", retryable=False)
             return self.kb.add_comment(conn, task_id, author, body)
-    def find_comment(self, task_id: str, body: str, marker: str) -> list:
-        author = "linear:" + hashlib.sha256(marker.encode()).hexdigest()
+    def find_comment(self, task_id: str, body: str, marker: str, *, author: str = "") -> list:
+        author = author or "linear:" + hashlib.sha256(marker.encode()).hexdigest()
         with self.read_conn() as conn:
             return [item for item in self.comments(conn, task_id)
                     if item.author == author and item.body == body.strip()]
@@ -1791,9 +1826,8 @@ class Bridge:
         self._pump_authorized: dict[str, float] = {}  # issue id -> when its cached specialist-scope proof expires
         self._last_unbound_sweep = 0.0
         self.native_ingress = None
-        # (issue id, Agent Session id) of a delegation admission in progress -> _decline answered it.
+        # (issue id, Agent Session id) of a session start in progress -> _decline answered it.
         self.session_notices: dict[tuple[str, str], bool] = {}
-        self._session_turns: dict[str, float] = {}  # issue id -> monotonic start of an admitted session turn
         diag.configure(agent=self.ingress_profile, profile=profile)
         if (getattr(api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
             api.requester_session_for_issue = self._requester_session_for_issue
@@ -2097,20 +2131,20 @@ class Bridge:
     def _reject_specialist_scope(self, exc: LinearError) -> None:
         if exc.retryable: raise exc
         diag.warn("scope.fenced", "refused", "scope_refused", exc=type(exc).__name__)
-    def handle_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "", staged: bool = False) -> bool | None:
+    def handle_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "") -> bool | None:
         # A person is waiting on Agent Session events (a Stop, a question, a delegation): never deferred for budget.
         with self._priority("essential" if event.get("type") == "AgentSessionEvent" else "normal"):
-            return self._route_webhook(event, assignment_prompt=assignment_prompt, staged=staged)
-    def _route_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "", staged: bool = False) -> bool | None:
+            return self._route_webhook(event, assignment_prompt=assignment_prompt)
+    def _route_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "") -> bool | None:
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
             if event.get("type") == "AgentSessionEvent":
                 activity_id = ((event.get("agentActivity") or {}).get("id") if event.get("action") == "prompted" else None)
                 with self.api.requester_session((event.get("agentSession") or {}).get("id"), activity_id=activity_id):
-                    return self._handle_webhook(event, assignment_prompt=assignment_prompt, staged=staged)
+                    return self._handle_webhook(event, assignment_prompt=assignment_prompt)
             if event.get("type") == "Issue" and not self.store.get((event.get("data") or {}).get("id")):
                 return
-        return self._handle_webhook(event, assignment_prompt=assignment_prompt, staged=staged)
-    def _handle_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "", staged: bool = False) -> bool | None:
+        return self._handle_webhook(event, assignment_prompt=assignment_prompt)
+    def _handle_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "") -> bool | None:
         if self.activation_cutoff_ms is not None:
             stamp = activation_event_ms(event)
             if stamp is None or stamp < self.activation_cutoff_ms:
@@ -2155,7 +2189,7 @@ class Bridge:
             if row and stamp < float(row["last_updated_at"]):
                 return diag.because("superseded", True)  # A newer reporting/admission observation superseded this input.
             if event.get("action") == "created":
-                return self._one_owner(event, issue, session_id, row, assignment_prompt=assignment_prompt, staged=staged)
+                return self._one_owner(event, issue, session_id, row, assignment_prompt=assignment_prompt)
             elif event.get("action") == "prompted" and activity.get("signal") == "stop":
                 if row is None:
                     self.store.record_unbound_stop(issue_id, stamp, session_id=session_id,
@@ -2200,7 +2234,7 @@ class Bridge:
             return None  # nothing readable to say: the plain notice answers instead
         return body  # deterministic: the reply's stable id is built from it
     def _one_owner(self, event: dict[str, Any], issue: dict[str, Any], session_id: str, row: dict | None,
-                   *, assignment_prompt: str = "", staged: bool = False) -> bool:
+                   *, assignment_prompt: str = "") -> bool:
         """The one ownership rule for a new Agent Session, keyed on ``linear:<issue_id>``.
 
         That key is the task's upstream idempotency key: a task bound here, or one ``_start``
@@ -2208,7 +2242,7 @@ class Bridge:
         self-delegation echo, a redelivery or a person delegating again) is adopted onto it with
         a compare-and-set on the owner (``store.adopt_session``) or answered; it never gets a
         second task or a model turn redoing the work. Only an issue with no task starts one.
-        ``staged``: this session's native input must commit before the new task may run (see _start).
+        A person delegating work a Linear Stop holds resumes it (``_resume_stopped``).
 
         Adoption: live work reports to this session from now on (progress, the keepalive, and
         Done as its only response), because a ``response`` would close it at once (HF-630). A
@@ -2218,16 +2252,19 @@ class Bridge:
         """
         if not row:
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
-                                                              prompt=assignment_prompt, staged=staged), iss=issue["id"], sess=session_id)
+                                                              prompt=assignment_prompt), iss=issue["id"], sess=session_id)
         issue_id, fields = issue["id"], {"iss": issue["id"], "sess": session_id, "task": row.get("task_id")}
         task = self.native_status(issue_id)
         if task.get("reconciliation_required"):
             self._decline(issue_id, session_id, task["message"], activity_id=session_id)
             return diag.decision("session.start", diag.because("reconciliation_required"), **fields)
-        if row.get("owner_ref") == session_id:
-            # A redelivery of the session this work is already linked to: it was answered the first time.
-            return diag.evt("session.reuse", "applied", "same_session", **fields) or True
         created = (self.store.native_intent(f"create:{issue_id}") or {}).get("payload") or {}
+        if row.get("owner_ref") == session_id:
+            # A redelivery of the session this work is already linked to: it was answered the first time. A
+            # task an earlier build parked until this session's model turn committed starts now (HF-917).
+            if created.get("requires_native_input"):
+                self.release_parked(issue_id)
+            return diag.evt("session.reuse", "applied", "same_session", **fields) or True
         if ((event.get("agentSession") or {}).get("creatorId") and created.get("origin") == "chat"
                 and not created.get("takeover_from") and not created.get("record_done")
                 and self._not_started(issue_id, row["task_id"]) == "interrupted"):
@@ -2235,7 +2272,6 @@ class Bridge:
             if self.release_parked(issue_id, delegated_ms=event_ms(event), announce=False):
                 task = self.native_status(issue_id)
         not_started = self._not_started(issue_id, row["task_id"]) if task.get("linked") else None
-        not_started = not_started if not_started in ("stopped", "interrupted") else None  # "input": it starts shortly
         recorded, status = created.get("record_done") is True, task.get("status")
         # Finished work whose Done closeout is not delivered yet still reports here: the Done is its response.
         closing = status == "done" and self._session_completion_pending(row)
@@ -2247,10 +2283,14 @@ class Bridge:
                 or (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"):
             self._decline(issue_id, session_id, notice, activity_id=session_id)
             return diag.evt("session.reuse", "applied", "assignment_echo", **fields) or True
+        resumed = not not_started and self._resume_stopped(event, issue_id, row)
+        if resumed:
+            status, notice = self.native_status(issue_id).get("status"), RESUMED_NOTICE
         owner = row.get("owner_ref") or ""
         if not owner or self.store.session_answered(issue_id, owner):
             source = ("takeover" if created.get("takeover_from") else "chat") if created.get("origin") == "chat" else ""
-            body = NOT_STARTED[not_started] if not_started else _adopted_session_notice("finishing" if closing else status, source)
+            body = (RESUMED_NOTICE if resumed else NOT_STARTED[not_started] if not_started else
+                    _adopted_session_notice("finishing" if closing else status, source))
             adoption_notice = {"id": stable_uuid4("decline", issue_id, session_id, session_id, body),
                 "issue_id": issue_id, "session_id": session_id, "one_try": True,
                 "requester_sessions": {issue_id: session_id}, "reporting_notice_version": 1,
@@ -2263,20 +2303,154 @@ class Bridge:
                 return diag.evt("session.reuse", "applied", "session_adopted", **fields) or True
         self._decline(issue_id, session_id, notice, activity_id=session_id, kind="thought")
         return diag.evt("session.reuse", "skipped", "owner_session_live", **fields) or True
+    def _resume_stopped(self, event: dict[str, Any], issue_id: str, row: dict) -> bool:
+        """A person delegating Stopped work again resumes the same task (HF-917).
+
+        A note never undoes a Stop, so delegating again is the deterministic resume. Only a delegation
+        made after the Stop counts (its second counts as before it), and only through the guarded unblock
+        the wait engine uses: anything that lands on the task meanwhile wins. Our own echo decides nothing."""
+        if not (event.get("agentSession") or {}).get("creatorId"):
+            return False
+        adapter = self._binding_adapter(issue_id)
+        task = adapter.require_task(row["task_id"])
+        if task.status not in ("blocked", "triage", "scheduled"):
+            return False
+        events = adapter.history(task.id, 0)
+        held, stop = self._held_by(adapter, task.id, events)
+        if held != "stop" or event_ms(event) < (int(stop.created_at) + 1) * 1000:
+            return False
+        park = next(item for item in reversed(events) if item.kind in WAIT_LIFECYCLE)
+        resumed = adapter.resume_wait(task.id, events[-1].id, review=park.kind == "scheduled" and review_run(events, park))
+        diag.evt("session.resume", "applied" if resumed else "skipped", "redelegated" if resumed else "native_changed",
+                 iss=issue_id, task=task.id)
+        return resumed
+    def _held_by(self, adapter, task_id: str, events: list):
+        """What holds parked work: ("stop", the Stop's event) for a Linear Stop, ("question", the block) for a
+        worker's question a person can answer (the session was shown it as Waiting on you or Paused),
+        ("other", the park) for any other park, or (None, None) when nothing does.
+
+        A Stop on work already parked is a native comment with the Stop's reason (``Kanban.stop``)."""
+        park = next((event for event in reversed(events) if event.kind in WAIT_LIFECYCLE), None)
+        if park is None or park.kind not in ("blocked", "block_loop_detected", "scheduled"):
+            return None, None
+        payload = native_event_payload(park)
+        reason = str(payload.get("reason") or "")
+        if reason.startswith(STOP_PREFIX):
+            return "stop", park
+        authors = {str(native_event_payload(event).get("author") or "") for event in events
+                   if event.id > park.id and event.kind == "commented"}
+        authors = {author for author in authors if _bridge_comment_author(author)}
+        if authors:
+            with adapter.read_conn() as conn:
+                stops = {comment.author for comment in adapter.comments(conn, task_id)
+                         if comment.author in authors and (comment.body or "").startswith(STOP_PREFIX)}
+            stop = next((event for event in reversed(events) if event.id > park.id and event.kind == "commented"
+                         and str(native_event_payload(event).get("author") or "") in stops), None)
+            if stop is not None:
+                return "stop", stop
+        question = (park.kind == "blocked" and not reason.startswith(OWN) and reason != "initial_status"
+                    and payload.get("source") != PR_PARK_SOURCE
+                    and _block_message(payload, "blocked")[0] == "elicitation")
+        return ("question" if question else "other"), park
+    def note(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
+        """A person's Linear prompt or @mention on this issue's live work, with no model turn (HF-917).
+
+        The words become one native comment on the bound task, in any unfinished status and with no
+        event-ordering refusal: the worker reads it. The session gets one fixed thought with a stable id,
+        so it stays open and a redelivery repeats nothing. When the task waits on a worker's question,
+        the note answers it: the task resumes, guarded on the note's own comment event, so a Stop that
+        lands meanwhile wins. A note never undoes a Stop. False when there is no live work here (none
+        bound, finished, or held for an operator): the session's conversation answers instead.
+        Raises only what a retry can fix; anything else is answered once."""
+        scoped = (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
+        activity = activity_id if activity_id != session_id else None
+        with self.api.requester_session(session_id, activity_id=activity) if scoped else nullcontext():
+            return self._noted(issue_id, session_id, activity_id, body)
+    def _noted(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
+        if not self.authorize_specialist_effect(issue_id):
+            return False
+        with self.lock(issue_id):
+            row = self.store.get(issue_id)
+            if not row or row.get("origin") != "native" or not row.get("task_id"):
+                return False
+            try:
+                return self._note(row, session_id, activity_id, body)
+            except RateLimited:
+                raise
+            except (LinearError, ValueError) as exc:
+                if getattr(exc, "retryable", False):
+                    raise
+                diag.warn("session.note", "failed", "non_retryable", iss=issue_id, sess=session_id, exc=type(exc).__name__)
+                self._note_reply(issue_id, session_id, activity_id, NOTE_HELD)
+                return True
+    def _note(self, row: dict, session_id: str, activity_id: str, body: str) -> bool:
+        issue_id = row["issue_id"]
+        row, task = self._native_task(issue_id)
+        if task.status in ("done", "archived"):
+            return False
+        fields = {"iss": issue_id, "sess": session_id, "task": task.id}
+        adapter, issue = self._binding_adapter(issue_id), self._effect_issue(issue_id)
+        if ((issue.get("state") or {}).get("type") in CLOSED
+                or (issue.get("delegate") or {}).get("id") not in (None, self.api.viewer_id())):
+            diag.evt("session.note", "refused", "closed_or_elsewhere", **fields)
+            self._note_reply(issue_id, session_id, activity_id, NOTE_ELSEWHERE)
+            return True
+        require_task_issue_scope(task, issue)
+        body = (body or "").strip()
+        if not body:
+            self._note_reply(issue_id, session_id, activity_id, NOTE_EMPTY)
+            return True
+        marker = f"{issue_id}:{activity_id}"
+        key = f"comment:{marker}"
+        saved, first = self.store.native_intent_prepare(key, {"kind": "comment", "issue_id": issue_id, "task_id": task.id,
+            "body": body, "profile": adapter.executor_profile, "board": adapter.board or "default", "marker": marker})
+        if saved.get("state") != "applied":
+            # The comment and its event commit together: none found means it was never written.
+            found = [] if first else adapter.find_comment(task.id, body, marker, author=note_author(marker))
+            if len(found) > 1:
+                self.store.native_intent_settle(key, {"state": "reconcile", "reason": "Native comment outcome is ambiguous"})
+                raise LinearError("Note delivery outcome is ambiguous; inspect native comments", retryable=False)
+            comment_id = (found[0].id if found else
+                          adapter.comment(task.id, body, marker=marker, author=note_author(marker)))
+            self.store.native_intent_settle(key, {"state": "applied", "comment_id": comment_id})
+        events = adapter.history(task.id, 0)
+        mine = next((event for event in reversed(events) if event.kind == "commented"
+                     and native_event_payload(event).get("author") == note_author(marker)), None)
+        held, park = self._held_by(adapter, task.id, events)
+        status = adapter.require_task(task.id).status
+        if (held == "question" and status == "blocked" and mine is not None and mine.id > park.id
+                and adapter.resume_wait(task.id, mine.id)):
+            reply, reason = NOTE_RESUMED, "question_answered"
+        elif held == "stop":
+            reply, reason = NOTE_STOPPED, "stop_holds"
+        else:
+            reply, reason = (NOTE_PAUSED if status in ("blocked", "triage", "scheduled") else NOTE_SAVED), "-"
+        diag.evt("session.note", "applied", reason, **fields)
+        self._note_reply(issue_id, session_id, activity_id, reply)
+        return True
+    def _note_reply(self, issue_id: str, session_id: str, activity_id: str, body: str) -> None:
+        """The one fixed answer to a note: a thought, so the session stays open for the work's own updates."""
+        if self.authorize_specialist_effect(issue_id):
+            self.store.enqueue("activity", {"id": stable_uuid4("native-note", self.profile, issue_id, session_id, activity_id),
+                "issue_id": issue_id, "session_id": session_id, "one_try": True, "reporting_notice_version": 1,
+                "requester_sessions": {issue_id: session_id}, "content": {"type": "thought", "body": _plain_notice(body)}},
+                at=self.clock())
     def _prompted(self, event, issue, session_id, row, activity) -> None:
+        """A person's message when no native conversation receives it (the Linear platform is off)."""
         body = str((activity.get("content") or {}).get("body") or activity.get("body") or "").strip()
-        if not row:
-            self._decline(issue["id"], session_id, "There is no task for this issue yet, so your note wasn't passed on. Delegate the issue to the agent to start work.")
-            return
-        if row.get("origin") != "native":
-            self._decline(issue["id"], session_id, "This issue has older work from a previous setup that needs a check first. Nothing was started or resumed; an operator needs to look at it.")
-            return
         marker = str(activity.get("id") or "")
         if not marker:
             self._decline(issue["id"], session_id, "This note couldn't be matched to its Linear message, so it wasn't passed on. Please send it again.")
             return
-        result = self.followup(issue["id"], body, marker, requester_session=session_id, source_ms=event_ms(event))
-        self._decline(issue["id"], session_id, _followup_notice(result))
+        if self.note(issue["id"], session_id, marker, body):
+            return
+        if not row:
+            self._decline(issue["id"], session_id, "There is no task for this issue yet, so your note wasn't passed on. Delegate the issue to the agent to start work.")
+        elif row.get("origin") != "native":
+            self._decline(issue["id"], session_id, "This issue has older work from a previous setup that needs a check first. Nothing was started or resumed; an operator needs to look at it.")
+        else:
+            self._decline(issue["id"], session_id, "Work on this issue has already finished, so your note wasn't passed on. "
+                                                   "Delegate the issue again if more is needed.")
 
     def _decline(self, issue_id: str, session_id: str, body: str, *, activity_id: str = "", kind: str = "response") -> None:
         """Answer a session we will not act on, so Linear shows why instead of an unresponsive agent.
@@ -2291,21 +2465,6 @@ class Bridge:
             self.store.enqueue("activity", {**stable, "issue_id": issue_id, "session_id": session_id, "one_try": True,
                                "requester_sessions": {issue_id: session_id}, "reporting_notice_version": 1,
                                "content": {"type": kind, "body": _plain_notice(body)}}, at=self.clock())
-    SESSION_TURN_TTL = 15 * 60  # seconds: a lost turn-end callback never pins In Progress
-    def session_turn(self, issue_id: str, active: bool) -> None:
-        """A Linear session turn on admitted delegated work started or ended (native_input).
-
-        While it runs, queued work shows In Progress: the agent is on it now. When it ends,
-        the next reconcile shows the native state again (Todo while still queued)."""
-        with self._guard:
-            if active:
-                self._session_turns[issue_id] = time.monotonic()
-            else:
-                self._session_turns.pop(issue_id, None)
-    def _session_turn_active(self, issue_id: str) -> bool:
-        with self._guard:
-            started = self._session_turns.get(issue_id)
-        return started is not None and time.monotonic() - started < self.SESSION_TURN_TTL
     def _thread(self, issue_id: str, since_ms: float = 0, until_ms: float = math.inf) -> str:
         """The Linear thread for a detached worker, which cannot read Linear: comments after `since_ms` and before
         the event itself. Best effort and bounded; the newest comments win. A quota pause retries the delivery."""
@@ -2396,11 +2555,17 @@ class Bridge:
         # Archived or cancelled with no outcome: nothing posts; _reconcile_status parks a
         # started state this app set back to Todo (no agent is working on it now).
         self._capture_native_event(issue_id, event_id, [], at=self.clock())
-    def _start(self, event, issue, session_id, stamp, key, prompt: str = "", *, staged: bool = False) -> bool:
+    def _start(self, event, issue, session_id, stamp, key, prompt: str = "") -> bool:
         """Start the issue's one task. It is created parked and only becomes runnable once bound
         (``release_parked``), so a crash between creation and binding never leaves unbound work
-        running. A delegation whose session carries native input (``staged``) stays parked until
-        that input commits too: its worker may ask that session questions."""
+        running. No model turn follows: the session gets the fixed "On it" thought.
+
+        True when the request is decided: started, linked, or answered with why not (closed or
+        delegated elsewhere, also when that changed mid-check, or a Stop came first). False when it
+        is not decided yet: the board was unreadable, the work changed between two reads, the bind
+        was refused, or an operator must decide first (the session was told why). The caller keeps
+        such a delivery pending for a bounded time, so a retry or an operator's fix still starts it
+        (HF-917)."""
         issue_id = issue["id"]
         if self.store.get(issue_id):
             return True
@@ -2418,9 +2583,9 @@ class Bridge:
         if self.store.native_intent(f"create:{issue_id}") is None:
             try:
                 existing = self.kanban.discover(fresh)
-            except LinearError as exc:
-                self._decline(issue_id, session_id, str(exc), activity_id=session_id)
-                return False
+            except LinearError:
+                # A board locked for a moment (a 0.1 s read timeout) is not an answer: retried, not refused.
+                return diag.because("board_unavailable", False, "held")
             if existing:
                 if len(existing) != 1:
                     self._decline(issue_id, session_id, "More than one task already points at this issue, so no new one was started. An operator needs to decide which one continues.", activity_id=session_id)
@@ -2449,10 +2614,10 @@ class Bridge:
                 current = self._effect_issue(issue_id)
                 if ((current.get("delegate") or {}).get("id") != me or
                         (current.get("state") or {}).get("type") in CLOSED):
-                    return False
+                    self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
+                    return diag.because("closed_or_elsewhere", True, "refused")
                 if not task_issue_link(task, current):
-                    self._decline(issue_id, session_id, "The existing task changed while the agent was checking it, so nothing new was started. Please try again in a moment.", activity_id=session_id)
-                    return False
+                    return diag.because("native_changed", False, "held")  # changed mid-check: the retry reads it again
                 contract = self.contracts.get((current.get("project") or {}).get("id"))
                 if contract and (task.completion_contract or "local-only") != contract:
                     self._decline(issue_id, session_id, "Existing work on this issue was set up with a different definition of done, so nothing new was started and nothing was stopped. An operator needs to line the two up.", activity_id=session_id)
@@ -2461,12 +2626,12 @@ class Bridge:
                         adapter.board or "default", owner_ref=session_id,
                         project_id=(current.get("project") or {}).get("id"),
                         completion_scope=self._completion_scope(adapter, task, "progress"), at=stamp):
-                    return False
+                    return diag.because("bind_refused", False, "held")
                 adapter.subscribe(task.id, issue_id, issue=current)
                 self._pending_assignment_stop(self.store.get(issue_id))
                 task = adapter.require_task(task.id)
                 self.activity(issue_id, session_id, "thought",
-                    f"Linked to the agent's existing task for this issue, which is currently {task.status}. No new work was started; the agent checks that work before changing anything.")
+                    f"Linked to the agent's existing task for this issue, which is currently {task.status}. No new work was started; updates appear here.")
                 return True
         # With no description, the title is the request (a delegation needs no prompt comment).
         request = fresh.get("description") or f"Requested outcome (the issue title): {fresh.get('title') or 'see the issue'}"
@@ -2482,8 +2647,7 @@ class Bridge:
                            + (WORKTREE_NOTE.format(project=workspace) if workspace else ""),
                    **({"workspace_project": workspace} if workspace else {}),
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
-                   "source_ms": stamp, "parked": True, "hold": hold_kind(self.kanban),
-                   **({"requires_native_input": True} if staged else {})}
+                   "source_ms": stamp, "parked": True, "hold": hold_kind(self.kanban)}
         intent_key = f"create:{issue_id}"
         prior = self.store.native_intent(intent_key)
         if prior:
@@ -2498,11 +2662,12 @@ class Bridge:
                 if unbound_stop and float(unbound_stop.get("source_ms") or 0) >= stamp:
                     self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "A newer Stop preceded native creation"})
                     self._decline(issue_id, session_id, "Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready.", activity_id=session_id)
-                    return False
+                    return diag.because("stopped_before_start", True, "refused")
                 current = self._effect_issue(issue_id)
                 if (current.get("delegate") or {}).get("id") != me or (current.get("state") or {}).get("type") in CLOSED:
                     self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Assignment changed before native request"})
-                    return False
+                    self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
+                    return diag.because("closed_or_elsewhere", True, "refused")
                 # Every admission check is done: the task is created with the issue's key, parked
                 # until it is bound.
                 task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
@@ -2520,11 +2685,9 @@ class Bridge:
                 return False
             task = tasks[0]
         if not self._bind_created(intent_key, payload, task, fresh, owner_ref=session_id, project_id=project, at=stamp):
-            return False
+            return diag.because("bind_refused", False, "held")
         stopped = self._pending_assignment_stop(self.store.get(issue_id))  # A Stop recorded meanwhile wins (and says so).
-        if payload.get("requires_native_input"):
-            self.kanban.subscribe(task.id, issue_id, issue=fresh)
-            return True  # Parked until this session's input commits; release_parked announces the start.
+        # An earlier build's retried request may still say ``requires_native_input``: it starts now all the same.
         self.release_parked(issue_id, announce=False)
         self.kanban.subscribe(task.id, issue_id, issue=fresh)
         status = self.kanban.require_task(task.id).status
@@ -2538,8 +2701,9 @@ class Bridge:
 
         Only our creation's pristine park (create + initial block, nothing since) is lifted, with
         upstream's plain unblock; a Stop that lands in between wins (``Kanban.resume_wait``). It is
-        decided once (``release:`` intent). A delegation through native input waits for that input;
-        record_done is never released. A take_over task is released only by the take_over call that
+        decided once (``release:`` intent). A delegation is released at once: an earlier build's task
+        parked until its Linear conversation input committed (``requires_native_input``) is released
+        the same way, since that input no longer exists (HF-917). record_done is never released. A take_over task is released only by the take_over call that
         has just proven a handover (``proven_ms``), with no person's routing change since. The
         service loop (``recovery``) finishes only an interrupted Linear delegation. A person's Linear
         delegation (``delegated_ms``) is fresh authority for a chat start that never got going. Every
@@ -2561,8 +2725,6 @@ class Bridge:
         if recovery and payload.get("origin") == "chat":
             return False  # A chat start is finished by repeating that request, never later on its own.
         if delegated_ms is not None and (payload.get("origin") != "chat" or payload.get("takeover_from")):
-            return False
-        if payload.get("requires_native_input") and not self.store.conversation_input(issue_id, row.get("owner_ref")):
             return False
         if payload.get("takeover_from") and proven_ms is None:
             return False
@@ -2593,9 +2755,9 @@ class Bridge:
         return released
 
     def _not_started(self, issue_id: str, task_id: str) -> str | None:
-        """Why our own parked creation for this issue has not started: "input" (its delegation's
-        input is still being saved), "stopped" (a Stop holds it) or "interrupted" (its setup didn't
-        finish); None once it was released, or for work that isn't such a creation."""
+        """Why our own parked creation for this issue has not started: "stopped" (a Stop holds it) or
+        "interrupted" (its setup didn't finish); None once it was released, or for work that isn't
+        such a creation."""
         created = self.store.native_intent(f"create:{issue_id}") or {}
         payload = created.get("payload") or {}
         if (not payload.get("parked") or payload.get("record_done") or created.get("task_id") != task_id
@@ -2607,9 +2769,6 @@ class Bridge:
             return None
         if hold is None:
             return "stopped"
-        row = self.store.get(issue_id) or {}
-        if payload.get("requires_native_input") and not self.store.conversation_input(issue_id, row.get("owner_ref")):
-            return "input"
         return "interrupted"
 
     def _bind_created(self, intent_key: str, payload: dict, task, issue: dict, **binding) -> bool:
@@ -3672,7 +3831,7 @@ class Bridge:
             status, newest = native
             if type(newest) is not int or newest != row["last_event_id"]:
                 return False
-            inputs = (version, work, native, self._session_turn_active(issue_id))  # a turn is in-memory state
+            inputs = (version, work, native)
             if status not in ("done", "archived"):
                 return self._pump_unchanged(issue_id, inputs, status)
             if not (same_store and memo[3] == native) and not self.store.quiescent_closeout(
@@ -3898,16 +4057,12 @@ class Bridge:
                     return  # The pump closes it out as Done when it reaches the completion: no In Review flick (HF-823).
                 last = next(iter(adapter.history(task.id, row["last_event_id"] - 1)), None) if row["last_event_id"] else None
                 state = self._native_state(task, adapter, last)
-                turn = state == "todo" and self._session_turn_active(row["issue_id"])
-                if turn:
-                    state = "in_progress"  # The agent's Linear session turn is working on it now.
-                elif (state == "todo" and latest.get("state") == "in_progress" and not latest.get("refused")
-                      and self._awaiting_first_claim(row, task, adapter)):
+                if (state == "todo" and latest.get("state") == "in_progress" and not latest.get("refused")
+                        and self._awaiting_first_claim(row, task, adapter)):
                     return  # Our own admission, shown In Progress, waits for its first claim: no Todo flicker.
                 if state is None or state == latest.get("state"):
                     return
-                payload = {"state": state, "source_ms": getattr(last, "created_at", self.clock()) * 1000,
-                           **({"session_turn": True} if turn else {})}
+                payload = {"state": state, "source_ms": getattr(last, "created_at", self.clock()) * 1000}
         if not self.store.effect_admitted(row["issue_id"]):
             return  # An unresolved write or chat transfer would refuse the row: no Linear read until it clears.
         self._native_effect_task(row["issue_id"])
@@ -4027,7 +4182,10 @@ class Bridge:
                 writes = [message("thought", waits.notice(waits.parse_event(event.kind, payload)))]
         elif event.kind in ("blocked", "block_loop_detected"):
             # One plain sentence for people. Raw runtime detail stays in native Kanban history.
-            writes = [message(*_block_message(payload, task_status))]
+            writes = [message(*_block_message(payload, task_status, session=bool(row.get("owner_ref"))))]
+        elif event.kind == "unblocked":
+            # Core's kanban_unblock (the fork) subscribes the chat that resumed the work in wake mode.
+            self._settle_wakers(self._binding_adapter(issue_id), {row["task_id"]})
         elif event.kind == "review_requested" and payload.get("summary") == WAIT_REVIEW_SUMMARY:
             pass  # A reviewer's own wait handed back to review: bookkeeping, not a milestone.
         elif event.kind == "gave_up":
@@ -4850,8 +5008,27 @@ class Bridge:
         """Catch up reporting only. Native Hermes owns recovery and execution."""
         if ingress is not None:
             self.drain_ingress(ingress, retry_now=True)
+        boards: dict = {}
+        for row in self.store.active("native"):
+            try:
+                adapter = self._binding_adapter(row["issue_id"])
+            except LinearError:
+                continue
+            boards.setdefault(adapter.board, (adapter, set()))[1].add(row["task_id"])
+        for adapter, task_ids in boards.values():  # subscriptions left by earlier builds, once per start
+            self._settle_wakers(adapter, task_ids)
         self._recover_stops()
         self.pump_kanban()
+    def _settle_wakers(self, adapter, task_ids: set) -> None:
+        """One waker per bound task (``Kanban.one_waker``). Best effort: a board it cannot write now is
+        settled at the task's next subscription, unblock or service start."""
+        try:
+            with adapter.conn() as conn:
+                adapter.one_waker(conn, task_ids)
+        except RateLimited:
+            raise
+        except Exception as exc:  # noqa: BLE001 - reporting goes on; the notifier keeps working as before
+            diag.warn("notify.sub", "held", diag.exc_reason(exc), exc=type(exc).__name__)
 
     def _recover_stops(self) -> None:
         """Carry a Stop recorded before its binding committed into that work, and lift a staged park

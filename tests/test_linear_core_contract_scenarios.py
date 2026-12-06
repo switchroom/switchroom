@@ -410,16 +410,23 @@ class CoreContractScenarios(unittest.TestCase):
         self.assertEqual((bridge._GUARD_PR_URL.pattern, bridge._GUARD_PR_URL.flags),
                          (_RESPAWN_GUARD_PR_URL_RE.pattern, _RESPAWN_GUARD_PR_URL_RE.flags))
 
-    def test_core_calls_the_kanban_prompt_consumer_hook_with_the_card_the_plugin_reads(self):
-        """gateway.session_kanban_prompts.consumer -> adapter.kanban_prompt_consumer(card) (native_input.py)."""
+    def test_core_passes_over_the_linear_adapter_which_offers_no_worker_prompt_consumer(self):
+        """gateway.session_kanban_prompts.consumer asks each adapter's optional ``kanban_prompt_consumer``.
+
+        HF-917: the Linear adapter no longer offers one (a worker blocks with its question and the
+        person's reply in Linear resumes it), so Core must pass over the real adapter without error and
+        bind no consumer: the worker is told to block instead of clarifying."""
         from gateway import session_kanban_prompts
-        seen = []
-
-        class Adapter:
-            def kanban_prompt_consumer(self, card):
-                seen.append(dict(card))
-                return None
-
+        from gateway.config import PlatformConfig
+        sys.path.insert(0, str(ROOT / "tests"))
+        from linear_fake_api import load_plugin
+        load_plugin()
+        from hermes_fleet_linear_plugin import native_input
+        from gateway.platform_registry import platform_registry
+        # Core resolves Platform("linear") once the plugin's platform is registered (the gateway does that).
+        with patch.object(platform_registry, "is_registered", lambda name, *args, **kwargs: name == "linear"):
+            adapter = native_input.create_adapter(PlatformConfig(enabled=True, typing_indicator=False), {})
+        self.assertFalse(hasattr(adapter, "kanban_prompt_consumer"))
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp, "kanban.db")
             with closing(sqlite3.connect(db)):
@@ -432,11 +439,9 @@ class CoreContractScenarios(unittest.TestCase):
             except ImportError:
                 import gateway.session_kanban as claim_home
             with patch.object(claim_home, "require_current_claim", lambda conn, ctx: None), \
-                    patch("gateway.session_local_recovery.local_adapter_map", lambda authority: {"a": Adapter()}):
+                    patch("gateway.session_local_recovery.local_adapter_map", lambda authority: {"linear": adapter}):
                 result = asyncio.run(session_kanban_prompts.consumer(object(), context))
         self.assertIsNone(result)
-        self.assertEqual(len(seen), 1, "Core no longer calls adapter.kanban_prompt_consumer")
-        self.assertTrue({"board", "task_id", "run_id", "db"} <= set(seen[0]), seen[0])
 
     def _registered_hooks(self, state: Path) -> dict:
         sys.path.insert(0, str(ROOT / "tests"))

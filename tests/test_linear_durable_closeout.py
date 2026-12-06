@@ -46,10 +46,13 @@ class DurableCloseoutTests(unittest.TestCase):
                     return original(ref)
                 api.issue = changed
                 bridge = Bridge(store, api, kanban, profile='synthetic', clock=lambda: 10)
-                self.assertFalse(bridge._start({}, authority.issues[ISSUE], SESSION, 1, 'synthetic-start'))
+                # HF-917: a change seen at the last read is decided: answered once, the delivery consumed.
+                self.assertTrue(bridge._start({}, authority.issues[ISSUE], SESSION, 1, 'synthetic-start'))
                 self.assertEqual(kanban.creates, [])
                 self.assertIsNone(store.get(ISSUE))
-                self.assertEqual(authority.mutations, [])
+                self.assertEqual(authority.mutations, [])  # the answer is queued, not yet sent
+                told = [row['payload']['content']['body'] for row in store.pending(ISSUE) if row['kind'] == 'activity']
+                self.assertEqual(told, ['Not starting: this issue is closed or assigned elsewhere.'])
 
 
     def test_advisory_receipt_failure_never_restarts_or_blocks_native_work(self):
