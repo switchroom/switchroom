@@ -31,6 +31,10 @@ class ProjectUpdateDeferred(Exception):
 class NativeProgressSuperseded(Exception):
     """Native work entered a wait, halt or terminal state before transient progress reached Linear."""
 CLOSED = ("completed", "canceled")
+# A person closing a bound issue in Linear ends its unfinished native work (Bridge._close_work, HF-917):
+# Canceled or Duplicate, or Done set by anyone but this app. Linear also reports Duplicate as its own type.
+CLOSING_STATES = ("canceled", "duplicate", "completed")
+CLOSE_BATCH = 100  # issues per state read in the recheck's safety net: one request for a normal agent's open work
 HISTORY_PAGES = 5  # IssueHistory pages (50, then 100 entries each) read before a routing answer counts as unprovable
 # Unconfirmed Stops retry on a doubling schedule (5 s, 10 s, 20 s ... then every 10 min), not every
 # 15 s for a day: about 150 tries before the 24 h park instead of about 5,800, still ahead of other work.
@@ -783,6 +787,9 @@ NOTE_EMPTY = "This message had no text, so nothing was passed to the agent."
 NOTE_HELD = ("Your note couldn't be passed to the agent's work, so nothing changed. An operator needs to check the "
              "task on the agent's board.")
 RESUMED_NOTICE = "Resumed: the agent continues the stopped work on this issue; updates appear here."
+# The one thought a session gets when its issue was closed in Linear and the work ended here (Bridge._close_work).
+CLOSED_NOTICE = ("Closed in Linear ({state}): the agent stopped this work and archived its task unfinished. "
+                 "Reopen the issue and delegate it again to start fresh work.")
 STOP_PREFIX = f"{OWN} stopped by "  # how every Linear Stop's reason starts (Bridge._guarded_stop)
 def _existing_work_notice(status: str | None) -> str:
     if status in ("running", "ready", "review"):
@@ -1625,6 +1632,11 @@ class Kanban:
         self.comment(task_id, reason, marker=reason)
         return True
 
+    def archive(self, task_id: str) -> bool:
+        """Core's archive_task: the task ends without a completion. True when this call archived it."""
+        with self.conn() as conn:
+            return bool(self.kb.archive_task(conn, task_id))
+
     def stop_recorded(self, task_id: str, reason: str, events: list) -> bool:
         """This Stop's own native record is in history: its block, or its comment on parked work."""
         return (any(event.kind in ("blocked", "block_loop_detected") and (event.payload or {}).get("reason") == reason
@@ -2161,6 +2173,8 @@ class Bridge:
             if issue_id and self.store.get(issue_id):
                 if actor and actor == self._own_viewer():
                     return diag.because("own_echo", None, "ignored")  # Our own write echoing back: nothing to recheck.
+                if self._closing_hint(event) and self._closed_now(issue_id):
+                    return diag.because("closed_in_linear", True, "applied")  # A person closed it: its work ended here.
                 # Others recheck only this one issue, and a burst coalesces into one read per
                 # ISSUE_RECHECK_GAP (later edits wait for a tick).
                 self._mark_dirty(issue_id)
@@ -2241,7 +2255,8 @@ class Bridge:
         finds by that key, keeps its one owner. A new session on it (our own creator-less
         self-delegation echo, a redelivery or a person delegating again) is adopted onto it with
         a compare-and-set on the owner (``store.adopt_session``) or answered; it never gets a
-        second task or a model turn redoing the work. Only an issue with no task starts one.
+        second task or a model turn redoing the work. Only an issue with no task starts one, or one whose
+        work ended because the issue was closed in Linear (``_release_closed``): that is fresh work.
         A person delegating work a Linear Stop holds resumes it (``_resume_stopped``).
 
         Adoption: live work reports to this session from now on (progress, the keepalive, and
@@ -2250,7 +2265,7 @@ class Bridge:
         that case only gets a thought. Finished work, record_done and specialist
         ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
         """
-        if not row:
+        if not row or (row.get("owner_ref") != session_id and self._release_closed(row)):
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
                                                               prompt=assignment_prompt), iss=issue["id"], sess=session_id)
         issue_id, fields = issue["id"], {"iss": issue["id"], "sess": session_id, "task": row.get("task_id")}
@@ -2429,7 +2444,8 @@ class Bridge:
         self._note_reply(issue_id, session_id, activity_id, reply)
         return True
     def _note_reply(self, issue_id: str, session_id: str, activity_id: str, body: str) -> None:
-        """The one fixed answer to a note: a thought, so the session stays open for the work's own updates."""
+        """The one fixed answer to a note (or to closing the issue in Linear, keyed on that close): a thought,
+        so the session stays open for the work's own updates; its stable id posts a repeat only once."""
         if self.authorize_specialist_effect(issue_id):
             self.store.enqueue("activity", {"id": stable_uuid4("native-note", self.profile, issue_id, session_id, activity_id),
                 "issue_id": issue_id, "session_id": session_id, "one_try": True, "reporting_notice_version": 1,
@@ -2582,7 +2598,7 @@ class Bridge:
         # An interrupted creation belongs to its saved request. Discovery must not adopt that uncertainty.
         if self.store.native_intent(f"create:{issue_id}") is None:
             try:
-                existing = self.kanban.discover(fresh)
+                existing = self._discover(fresh)
             except LinearError:
                 # A board locked for a moment (a 0.1 s read timeout) is not an answer: retried, not refused.
                 return diag.because("board_unavailable", False, "held")
@@ -2992,7 +3008,7 @@ class Bridge:
                     self.release_parked(issue_id, proven_ms=proven_ms)  # a repeat finishes an interrupted start
                 return self._entrust_bound(row, route, record_done, route_delegate, issue)
             if self.store.native_intent(f"create:{issue_id}") is None:
-                existing = self.kanban.discover(issue)
+                existing = self._discover(issue)
                 if existing:
                     return self._entrust_existing(issue, existing, route, record_done, route_delegate)
             return self._entrust_create(issue, route, record_done, route_delegate, note=note, takeover_from=takeover_from,
@@ -3004,7 +3020,8 @@ class Bridge:
 
         take_over runs these before asking the old delegate to stop, so a request this agent would
         refuse anyway never stops anyone. ``takeover_from`` is the delegate whose work a verified
-        handover just ended; that delegate alone is not a reason to refuse."""
+        handover just ended; that delegate alone is not a reason to refuse. A link to work that ended
+        because the issue was closed in Linear is dropped first, so the issue may start fresh work."""
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
             # Specialist reporting needs a bound requester session: work starts from a Linear assignment.
             raise LinearError("This agent starts work from a Linear assignment, not from chat", retryable=False)
@@ -3022,6 +3039,8 @@ class Bridge:
                                   "agent was not touched. To move the work here, use take_over: it asks that agent to "
                                   "pause its work and hand it over, then continues here as one task", retryable=False)
             row = self.store.get(issue_id)
+            if self._release_closed(row):
+                row = None  # Its work ended when the issue was closed in Linear: new work starts fresh.
             if row is not None and row.get("origin") != "native":
                 raise LinearError("This issue has older work from a previous setup that needs a check first; nothing was started", retryable=False)
             if row is None and not allow_closed and (issue.get("state") or {}).get("type") in CLOSED:
@@ -3063,7 +3082,7 @@ class Bridge:
                         "someone stopped this agent's earlier takeover of it in Linear, so that task won't be started here")
                 return ("refuse_held" if ours else "refuse",
                         "an earlier start of this work here didn't finish setting up and needs a check first")
-            existing = self.kanban.discover(issue)
+            existing = self._discover(issue)
             if not existing:
                 return "ask_owner", None
             try:
@@ -4831,7 +4850,8 @@ class Bridge:
     def recheck(self, force: bool = False) -> None:
         """Full pass every recheck_minutes; Issue webhooks recheck only their issue, coalesced per ISSUE_RECHECK_GAP."""
         now = self.clock()
-        if force or now - self._last_recheck >= self.recheck_every:
+        full = force or now - self._last_recheck >= self.recheck_every
+        if full:
             self._last_recheck = now
             rows = self.store.active()
             self._dirty.clear()
@@ -4842,6 +4862,8 @@ class Bridge:
             rows = [row for row in map(self.store.get, due) if row]
         try:
             with self._priority("optional"):
+                if full:
+                    self._closed_in_batch(rows)  # a close in Linear that no webhook reported: one read for all
                 for row in rows:
                     self._ingress_between()
                     self._rechecked_at[row["issue_id"]] = now
@@ -4877,6 +4899,128 @@ class Bridge:
                     if not exc.retryable:
                         self._fence_scope_denial(row["issue_id"], exc)
                 diag.warn("binding.held", "held", diag.exc_reason(exc), kind="recheck", iss=row["issue_id"], task=row.get("task_id"), exc=type(exc).__name__)
+    def closed_in_linear(self, issue_id: str, task_id: str) -> bool:
+        """This task's work ends because its issue was closed in Linear (``_close_work``). Callers also check
+        that the task is archived: a close interrupted before its archive is finished by the next pass."""
+        return (self.store.native_intent(f"close:{issue_id}:{task_id}") or {}).get("archived") is True
+    @staticmethod
+    def _closing_hint(event: dict[str, Any]) -> bool:
+        """An Issue webhook that may have closed the issue: a state change, or a closed state in its data."""
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        changed = event.get("updatedFrom") if isinstance(event.get("updatedFrom"), dict) else {}
+        state = data.get("state") if isinstance(data.get("state"), dict) else {}
+        return state.get("type") in CLOSING_STATES or "stateId" in changed
+    def _closed_now(self, issue_id: str) -> bool:
+        """An Issue webhook's immediate check: one fresh read, only while the bound task is unfinished; like a
+        Stop it is never deferred for budget. A failure is logged and left to the next full recheck, which
+        reads the issue again (``_closed_in_batch``)."""
+        with self.lock(issue_id):
+            try:
+                row = self.store.get(issue_id)
+                if (not row or row.get("origin") != "native" or not row.get("task_id") or self._binding_adapter(
+                        issue_id).require_task(row["task_id"]).status in ("done", "archived")):
+                    return False
+                with self._priority("essential"):
+                    return self.authorize_specialist_effect(issue_id) and self._close_work(self._effect_issue(issue_id))
+            except RateLimited:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one binding's trouble never holds the webhook drain
+                diag.warn("binding.held", "held", diag.exc_reason(exc), kind="closure", iss=issue_id, exc=type(exc).__name__)
+                return False
+    def _closed_in_batch(self, rows: list[dict]) -> None:
+        """The safety net for a missed Issue webhook: one Linear read for the states of every bound issue whose
+        task is unfinished (parked work too), then the webhook's rule. Task statuses come from one read per
+        board, so finished work costs no Linear request."""
+        boards, open_ids = {}, []
+        for row in rows:
+            if row.get("origin") != "native" or not row.get("task_id"):
+                continue
+            try:
+                adapter = self._binding_adapter(row["issue_id"])
+                if adapter.board not in boards:
+                    boards[adapter.board] = {}  # unreadable: its bindings wait for the next pass
+                    boards[adapter.board] = adapter.quiescence_index()
+            except Exception:  # noqa: BLE001 - an unverified binding or unreadable board waits for the next pass
+                continue
+            if boards[adapter.board].get(row["task_id"], (None,))[0] not in (None, "done", "archived"):
+                open_ids.append(row["issue_id"])
+        for start in range(0, len(open_ids), CLOSE_BATCH):
+            try:
+                issues = self.api.issue_states(open_ids[start:start + CLOSE_BATCH])
+            except RateLimited:
+                raise
+            except LinearError as exc:
+                diag.warn("binding.held", "held", diag.exc_reason(exc), kind="closure", exc=type(exc).__name__)
+                return
+            for issue in issues:
+                if (issue.get("state") or {}).get("type") not in CLOSING_STATES:
+                    continue
+                with self.lock(issue["id"]):
+                    try:
+                        if self.authorize_specialist_effect(issue["id"]):
+                            self._close_work(issue)
+                    except RateLimited:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - one binding's trouble holds only itself
+                        diag.warn("binding.held", "held", diag.exc_reason(exc), kind="closure", iss=issue["id"],
+                                  exc=type(exc).__name__)
+    def _close_work(self, issue: dict[str, Any]) -> bool:
+        """A person closed this bound issue in Linear: its unfinished native work ends here (HF-917; live HF-912).
+
+        Canceled or Duplicate by anyone, or Done by anyone but this app: this app's own Done follows the native
+        completion, so its task is finished and its Done closeout captured. A live run is stopped as a Linear
+        Stop stops it, with the block fenced on that run, so its worker exits. The task then gets one comment
+        naming the state and is archived, never completed: completion would claim a delivery. Linear keeps the
+        person's state; nothing is written there but one thought in the session. Finished work and a repeat
+        change nothing. Call under the issue lock. True when this call archived the task."""
+        issue_id, state = issue["id"], issue.get("state") or {}
+        kind, row = state.get("type"), self.store.get(issue_id)
+        if kind not in CLOSING_STATES or not row or row.get("origin") != "native" or not row.get("task_id"):
+            return False
+        if kind == "completed" and self.store.terminal_captured(row["task_id"], issue_id=issue_id, state="done"):
+            return False  # this app's own Done closeout
+        adapter, key = self._binding_adapter(issue_id), f"close:{issue_id}:{row['task_id']}"
+        task = adapter.require_task(row["task_id"])
+        if task.status in ("done", "archived"):
+            return False
+        require_task_issue_scope(task, issue)
+        name = str(state.get("name") or kind)
+        # Decided first, in one write; every step below is idempotent, so a pass interrupted part-way is
+        # finished by the next one (the task is still unfinished and the issue still closed).
+        self.store.record_closed(issue_id, task.id, {"kind": "close", "issue_id": issue_id, "task_id": task.id,
+                                                     "profile": adapter.executor_profile, "board": adapter.board or "default"})
+        for _ in range(3):  # a new run between the read and the block is read again and stopped
+            # A Stop's own reason: should the issue reopen before the archive, delegating it resumes the work.
+            if task.status != "running" or task.current_run_id is None or adapter.block(
+                    task.id, f"{STOP_PREFIX}closing the issue in Linear ({name})", run_id=task.current_run_id):
+                break
+            task = adapter.require_task(task.id)
+        if not adapter.has_comment_by(task.id, key):
+            adapter.comment(task.id, f"Archived because the Linear issue was closed as {name}: this work was stopped, "
+                                     "not completed.", marker=key)
+        archived = adapter.archive(task.id)
+        diag.evt("work.closed", "applied" if archived else "skipped", "closed_in_linear", iss=issue_id, task=task.id, state=kind)
+        if archived and row.get("owner_ref"):
+            self._note_reply(issue_id, row["owner_ref"], f"{key}:{kind}", CLOSED_NOTICE.format(state=name))
+        return archived
+    def _release_closed(self, row: dict | None) -> bool:
+        """Work archived because its issue was closed in Linear holds the issue no more: its link and creation
+        record are dropped, so new work on the reopened issue starts fresh. Core's create_task never returns an
+        archived task for the issue's key, and ``_discover`` passes over it."""
+        if (not row or row.get("origin") != "native" or not row.get("task_id")
+                or not self.closed_in_linear(row["issue_id"], row["task_id"])):
+            return False
+        task = self._binding_adapter(row["issue_id"]).get(row["task_id"])
+        if task is not None and task.status != "archived":
+            return False  # its close was interrupted before the archive: the next pass finishes it, the link holds
+        released = self.store.release_closed(row["issue_id"], row["task_id"])
+        if released:
+            diag.evt("work.closed", "released", "closed_in_linear", iss=row["issue_id"], task=row["task_id"])
+        return released
+    def _discover(self, issue: dict) -> list:
+        """``Kanban.discover`` without work archived because the issue was closed in Linear: that work ended."""
+        return [(adapter, task) for adapter, task in self.kanban.discover(issue)
+                if not (task.status == "archived" and self.closed_in_linear(issue["id"], task.id))]
     # Unbound sweep bounds: one pass an hour, at most 4 pages of 50 issues and 25 moves per pass.
     UNBOUND_SWEEP_EVERY = 3600.0
     UNBOUND_SWEEP_MIN_AGE = 3600.0  # An issue touched in the last hour may be getting linked right now.

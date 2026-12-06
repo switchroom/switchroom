@@ -52,6 +52,8 @@ ACTIONS = frozenset({
     "session.admit", "pr_park.resume", "external_wait.resume",
     # a person's Linear message on live work, a re-delegation resuming a Stop, one waker per task (HF-917)
     "session.note", "session.resume", "notify.sub",
+    # a person closed the issue in Linear: its unfinished work was stopped and archived, then released (HF-917)
+    "work.closed",
 })
 OUTCOMES = frozenset({
     "received", "routed", "ignored", "deduped", "stale", "queued", "applied", "refused",
@@ -94,6 +96,8 @@ REASONS = frozenset({
     "stopped_before_start",
     # a note on live work, a re-delegated Stop, one waker per task (HF-917)
     "question_answered", "stop_holds", "redelegated", "second_waker", "linear_subscription",
+    # a person closed the bound issue in Linear (HF-917)
+    "closed_in_linear",
     # stop
     "unbound_recorded", "not_native", "not_delegate", "stale_order", "no_current_run",
     "already_stopped", "block_failed", "unverified",

@@ -9,7 +9,7 @@ import os
 import sqlite3
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from unittest.mock import patch
 
 import test_linear_native_bridge_scenarios as native
@@ -245,6 +245,80 @@ class FinishedBindingScenarios(unittest.TestCase):
         self.pump()
         with patch.object(Kanban, "quiescence_index", side_effect=sqlite3.OperationalError("locked")):
             self.assertTrue(self.pump()[0])
+
+
+@unittest.skipIf(native.CORE is not None, f"native source unavailable ({native.CORE})")
+class MissedCloseScenarios(unittest.TestCase):
+    """A close in Linear whose webhook never arrived is caught by the next full recheck (HF-917): one Linear read
+    for every binding whose task is unfinished, parked ones included (R2 stopped reading blocked work per row)."""
+
+    def setUp(self):
+        from linear_fake_api import Clock, FakeLinear
+        from hermes_fleet_linear_plugin.api import LinearAPI
+        from hermes_fleet_linear_plugin.store import Store
+        self.fixture = native.NativeBridgeScenarios()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.board, self.clock = self.fixture.board, Clock(time.time())
+        self.remote = FakeLinear(self.clock)
+        self.addCleanup(self.remote.close)
+        self.reporter = native.Bridge(Store(self.fixture.home / "missed-close.db"),
+                                      LinearAPI(lambda: "synthetic", endpoint=self.remote.url, clock=self.clock),
+                                      self.board, profile="default", clock=self.clock)
+        self.tasks, self.runs = {}, {}
+        for number, name in enumerate(("blocked", "scheduled", "running", "ready", "live"), start=1):
+            self.remote.add_issue(f"issue-{name}", f"OPS-{number}", project=None)
+            with self.board.conn() as conn:
+                task = native.kb.create_task(conn, title=f"Native {name} work", assignee="default")
+                if name != "ready":
+                    self.runs[name] = native.kb.claim_task(conn, task, claimer="native-test-worker").current_run_id
+                if name == "blocked":
+                    self.assertTrue(native.kb.block_task(conn, task, reason="Which database?", kind="needs_input",
+                                                         expected_run_id=self.runs[name]))
+                if name == "scheduled":
+                    self.assertTrue(native.kb.schedule_task(conn, task, reason="Waiting for the release window",
+                                                            expected_run_id=self.runs[name]))
+            self.tasks[name] = task
+            self.reporter.track(f"issue-{name}", task)
+        self.reporter.pump_kanban()
+        self.reporter.flush()
+        self.reporter._last_unbound_sweep = self.clock()  # the hourly unbound sweep is its own bounded pass
+
+    @contextmanager
+    def requests(self):
+        """The Linear requests made inside the block."""
+        made, before = [], len(self.remote.requests)
+        yield made
+        made.extend(self.remote.requests[before:])
+
+    def statuses(self):
+        return {name: self.board.get(task).status for name, task in self.tasks.items()}
+
+    def test_a_missed_close_is_caught_with_one_read_for_every_open_binding(self):
+        self.remote.set_state("issue-blocked", "Canceled")
+        self.remote.issues["issue-scheduled"]["state"] = {"id": "st-duplicate", "name": "Duplicate", "type": "duplicate"}
+        self.remote.set_state("issue-running", "Done")  # a person's Done while its worker runs
+        with self.requests() as made:
+            self.reporter.recheck(force=True)
+        self.assertEqual(made, ["query IssueStates"])  # one read for five open bindings, not one per row
+        self.assertEqual(self.statuses(), {"blocked": "archived", "scheduled": "archived", "running": "archived",
+                                           "ready": "ready", "live": "running"})
+        stops = [event.run_id for event in self.board.history(self.tasks["running"], 0) if event.kind == "blocked"]
+        self.assertEqual(stops, [self.runs["running"]])  # its worker's run was stopped before the archive
+        with self.requests() as made:
+            self.reporter.recheck(force=True)  # the two still-open bindings: still one read
+        self.assertEqual(made, ["query IssueStates"])
+        for _ in range(2):
+            self.reporter.pump_kanban()
+            self.reporter.flush()
+        self.assertEqual([self.remote.state(f"issue-{name}") for name in ("blocked", "scheduled", "running")],
+                         ["Canceled", "Duplicate", "Done"])  # nothing written back: each person's state stands
+        with self.board.conn() as conn:
+            for name in ("ready", "live"):
+                self.assertTrue(native.kb.archive_task(conn, self.tasks[name]))
+        with self.requests() as made:
+            self.reporter.recheck(force=True)
+        self.assertEqual(made, [])  # no unfinished work: no read at all
 
 
 if __name__ == "__main__":

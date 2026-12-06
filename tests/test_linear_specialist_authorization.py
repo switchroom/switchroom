@@ -116,6 +116,11 @@ class Authority:
         elif "query IssueThread(" in query or "query IssueProgress(" in query:
             issue = self.issues.get(variables["id"])
             data = {"issue": {**issue, "comments": {"nodes": self.comments.get(variables["id"], [])}} if issue else None}
+        elif "query IssueStates(" in query:  # the recheck's one read of every open binding's state
+            if self.fail_issue:
+                return 503, {}, json.dumps({"errors": [{"message": "fixture unavailable"}]}).encode()
+            data = {"issues": {"nodes": [{key: issue[key] for key in ("id", "identifier", "url", "state") if key in issue}
+                                         for issue in map(self.issues.get, variables["ids"]) if issue]}}
         elif "query IssueRoutingHistory(" in query:
             issue = self.issues.get(variables["id"])
             nodes = list(reversed(self.history.get(variables["id"], [])))  # Linear connections are newest first

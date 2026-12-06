@@ -285,14 +285,16 @@ def _held_start(bridge, delivery, issue_id, session_id, projected, told) -> None
 
 
 def _work_status(bridge, issue_id) -> str | None:
-    """The status of the task bound to this issue, or None: nothing bound, or a task that can't be read."""
+    """The status of the task bound to this issue, or None: nothing bound, a task that can't be read, or work
+    that ended because the issue was closed in Linear (delegating the reopened issue starts fresh work)."""
     row = bridge.store.get(issue_id)
     if not row or row.get("origin") != "native" or not row.get("task_id"):
         return None
     try:
-        return bridge._native_task(issue_id)[1].status
+        status = bridge._native_task(issue_id)[1].status
     except LinearError:
         return None
+    return None if status == "archived" and bridge.closed_in_linear(issue_id, row["task_id"]) else status
 
 
 def project_input(bridge, event) -> NativeInput | None:

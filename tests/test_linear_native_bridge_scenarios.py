@@ -2273,7 +2273,7 @@ class NativeBridgeScenarios(unittest.TestCase):
             self.assertNotIn(leaked, body)
         self.assertTrue(any((event.payload or {}).get("reason") == raw for event in self.board.history(task_id, 0)))
 
-    def test_human_state_and_reporting_outage_never_control_native_worker(self):
+    def test_reporting_outage_never_controls_the_worker_and_a_canceled_issue_ends_it(self):
         task_id = self.create()
         with self.board.conn() as conn:
             task = kb.claim_task(conn, task_id, claimer="native-test-worker")
@@ -2284,9 +2284,14 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertEqual((before.status, before.current_run_id, before.claim_lock),
                          (after.status, after.current_run_id, after.claim_lock))
         self.authority.fail_issue = False
+        # HF-917: a person closing the issue in Linear ends its work, also when no webhook said so: the next
+        # full recheck stops the live run as a Linear Stop does (fenced on that run), then archives the task.
         self.authority.issues[ISSUE]["state"] = {"type": "canceled", "name": "Canceled"}
         self.bridge.recheck(force=True)
-        self.assertEqual(self.board.get(task_id).current_run_id, task.current_run_id)
+        events = self.board.history(task_id, 0)
+        self.assertEqual([event.kind for event in events][-3:], ["blocked", "commented", "archived"])
+        self.assertEqual(events[-3].run_id, task.current_run_id)
         with self.assertRaises(LinearError):
             self.bridge.followup(ISSUE, "late instruction", "closed")
-        self.assertEqual(self.comments(task_id), [])
+        self.assertEqual([comment.body for comment in self.comments(task_id)],
+                         ["Archived because the Linear issue was closed as Canceled: this work was stopped, not completed."])

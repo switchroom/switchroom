@@ -272,6 +272,12 @@ class FakeLinear:
                  "state": {"name": i["state"]["name"], "type": i["state"]["type"]},
                  "team": {"id": i["team"]["id"], "key": i["team"]["key"]}, "project": i.get("project")}
                 for i in found[:count]], "pageInfo": {"hasNextPage": len(found) > count}}}}
+        if query.startswith("query IssueStates"):
+            # Issues by id (Linear's IDComparator ``in``), as the recheck reads every open binding's state.
+            found = [self.issues[ident] for ident in variables["ids"] if ident in self.issues]
+            return 200, {"data": {"issues": {"nodes": [
+                {"id": i["id"], "identifier": i["identifier"], "url": i["url"], "state": dict(i["state"])}
+                for i in found]}}}
         if "issues(" in query:
             # Delegated-and-started listing in id order; the cursor is the last node, as in Linear.
             matches = [json.loads(json.dumps(i)) for _, i in sorted(self.issues.items())

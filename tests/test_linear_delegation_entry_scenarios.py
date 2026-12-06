@@ -56,6 +56,7 @@ class EntryAuthority(Authority):
     def __init__(self):
         super().__init__()
         self.activity_records: list[dict] = []
+        self.state_writes: list[str] = []  # every workflow state this app wrote, in order
         self.issues[ISSUE].update(delegate={"id": VIEWER}, description=None, title="Count lines of code per directory",
                                   updatedAt="2026-01-01T00:00:00Z")
 
@@ -66,6 +67,8 @@ class EntryAuthority(Authority):
             self.activity_records.append(dict(variables["input"]))
         if "issueUpdate" in query and "delegateId" in (variables.get("input") or {}):
             self.issues[variables["id"]]["delegate"] = {"id": variables["input"]["delegateId"]}
+        if "issueUpdate" in query and "stateId" in (variables.get("input") or {}):
+            self.state_writes.append(variables["input"]["stateId"])
         return super().transport(url, body, headers)
 
     def said(self, session_id: str) -> list[str]:
@@ -875,6 +878,173 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
             self.bridge.handle_webhook(event)
         self.assertTrue(any("reason=delegated_awaiting_session" in line for line in logs.output), logs.output)
         self.assertEqual(self.tasks(), [])
+
+    # -- a person closing the issue in Linear ends its unfinished work (HF-917; live HF-912) -----------
+    LINEAR_TYPES = {"Canceled": "canceled", "Duplicate": "duplicate", "Done": "completed", "Todo": "unstarted"}
+    CLOSED_NOTICE = ("Closed in Linear ({state}): the agent stopped this work and archived its task unfinished. "
+                     "Reopen the issue and delegate it again to start fresh work.")
+
+    def move_in_linear(self, name, *, actor=USER):
+        """A person moves the issue to ``name`` in Linear; this is the Issue update webhook Linear sends."""
+        issue = self.authority.issues[ISSUE]
+        before = issue["state"]["id"]
+        issue["state"] = {"id": f"state-{name.lower()}", "name": name, "type": self.LINEAR_TYPES[name]}
+        issue["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        return {"type": "Issue", "action": "update", "createdAt": issue["updatedAt"],
+                "webhookTimestamp": int(time.time() * 1000), "actor": {"id": actor},
+                "data": {"id": ISSUE, "stateId": issue["state"]["id"], "state": dict(issue["state"]),
+                         "updatedAt": issue["updatedAt"]},
+                "updatedFrom": {"stateId": before}}
+
+    def closed_in_linear(self, name, *, actor=USER):
+        self.bridge.handle_webhook(self.move_in_linear(name, actor=actor))
+
+    async def delegated_and_running(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            run = kb.claim_task(conn, task_id, claimer="native-test-worker").current_run_id
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "In Progress")
+        return task_id, run
+
+    def closing_comment(self, state):
+        return f"Archived because the Linear issue was closed as {state}: this work was stopped, not completed."
+
+    async def test_a_canceled_issue_ends_its_parked_work_and_writes_no_status_to_linear(self):
+        # Live HF-912: Canceled in Linear at 11:29, and its task was still blocked three hours later. The
+        # bridge only reported Kanban to Linear; closing the issue never reached its native work.
+        task_id, run = await self.delegated_and_running()
+        with self.board.conn() as conn:
+            self.assertTrue(kb.block_task(conn, task_id, reason="Which database should the counts use?",
+                                          kind="needs_input", expected_run_id=run))
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Blocked")
+        writes, said = list(self.authority.state_writes), self.activities("session-1")
+        self.closed_in_linear("Canceled")
+        self.assertEqual(self.board.get(task_id).status, "archived")  # never completed: that would claim a delivery
+        self.assertEqual(self.history(task_id)[-3:], ["blocked", "commented", "archived"])
+        self.assertEqual(self.history(task_id).count("blocked"), 1)  # parked already: no run left to stop
+        self.assertEqual(self.comments(task_id), [self.closing_comment("Canceled")])  # the reason, on the task
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Canceled")  # the person's state stands
+        self.assertEqual(self.authority.state_writes, writes)  # no status written back to Linear
+        self.assertEqual(self.activities("session-1")[len(said):],
+                         [("thought", self.CLOSED_NOTICE.format(state="Canceled"))])
+        self.assertEqual(self.turns, [])
+
+    async def test_a_canceled_issue_stops_the_running_worker_then_archives_its_task(self):
+        task_id, run = await self.delegated_and_running()
+        writes = list(self.authority.state_writes)
+        self.closed_in_linear("Canceled")
+        events = self.board.history(task_id, 0)
+        self.assertEqual([event.kind for event in events][-3:], ["blocked", "commented", "archived"])
+        # A Linear Stop's own native path: the block fenced on the live run, so that run ends and its worker exits.
+        stop = events[-3]
+        self.assertEqual((stop.run_id, stop.payload["reason"]),
+                         (run, "linear: stopped by closing the issue in Linear (Canceled)"))
+        with self.board.read_conn() as conn:
+            self.assertEqual(conn.execute("SELECT outcome FROM task_runs WHERE id=?", (run,)).fetchone()[0], "blocked")
+        self.assertEqual(self.board.get(task_id).status, "archived")
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Canceled")
+        self.assertEqual(self.authority.state_writes, writes)
+        self.assertEqual(self.turns, [])
+
+    async def test_done_set_by_a_person_while_the_work_runs_stops_and_archives_it(self):
+        task_id, run = await self.delegated_and_running()
+        writes = list(self.authority.state_writes)
+        self.closed_in_linear("Done")
+        events = self.board.history(task_id, 0)
+        self.assertEqual([event.kind for event in events][-3:], ["blocked", "commented", "archived"])
+        self.assertEqual(events[-3].run_id, run)
+        self.assertNotIn("completed", [event.kind for event in events])  # archived, never claimed as delivered
+        self.assertEqual(self.comments(task_id), [self.closing_comment("Done")])
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Done")
+        self.assertEqual(self.authority.state_writes, writes)
+
+    async def test_done_from_this_apps_own_closeout_leaves_the_finished_work_alone(self):
+        task_id, run = await self.delegated_and_running()
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=run, result="Counted every directory."))
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Done")  # this app's closeout after the native completion
+        history = self.history(task_id)
+        echo = self.move_in_linear("Done", actor=VIEWER)
+        self.bridge.handle_webhook(echo)  # that write echoing back
+        self.bridge.handle_webhook({**echo, "actor": {"id": USER}})  # a person's later edit of the closed issue
+        self.bridge.recheck(force=True)  # and the next full recheck
+        self.reconcile()
+        self.assertEqual(self.board.get(task_id).status, "done")
+        self.assertEqual(self.history(task_id), history)
+        self.assertEqual(self.comments(task_id), [])
+
+    async def test_a_redelivered_close_webhook_or_a_later_recheck_does_nothing_more(self):
+        task_id, _ = await self.delegated_and_running()
+        event = self.move_in_linear("Canceled")
+        self.bridge.handle_webhook(event)
+        history, comments, said = self.history(task_id), self.comments(task_id), self.activities("session-1")
+        self.assertEqual(history[-1], "archived")
+        for _ in range(2):
+            self.bridge.handle_webhook(event)  # the same delivery again
+            self.bridge.recheck(force=True)  # and the safety net's next read
+            self.reconcile()
+        self.assertEqual(self.history(task_id), history)
+        self.assertEqual(self.comments(task_id), comments)
+        self.assertEqual(self.activities("session-1"), said)
+        self.assertEqual([body for _, body in said if body.startswith("Closed in Linear")],
+                         [self.CLOSED_NOTICE.format(state="Canceled")])
+        self.assertEqual(self.authority.state(), "Canceled")
+
+    async def test_a_close_interrupted_before_its_archive_is_finished_by_the_next_recheck(self):
+        task_id, _ = await self.delegated_and_running()
+        before = len(self.activities("session-1"))
+        with patch.object(Kanban, "archive", side_effect=native_input.LinearError("board locked for a moment")):
+            self.closed_in_linear("Canceled")
+        self.assertEqual(self.board.get(task_id).status, "blocked")  # its run stopped; the archive is still to come
+        self.bridge.recheck(force=True)
+        self.assertEqual(self.board.get(task_id).status, "archived")
+        self.assertEqual(self.history(task_id).count("blocked"), 1)  # stopped once
+        self.assertEqual(self.comments(task_id), [self.closing_comment("Canceled")])  # its reason, once
+        self.assertEqual(self.activities("session-1")[before:],
+                         [("thought", self.CLOSED_NOTICE.format(state="Canceled"))])
+
+    async def test_reopening_a_canceled_issue_and_delegating_it_again_starts_one_new_task(self):
+        await self.ingest(self.delegation())
+        old = self.assert_one_owner()
+        self.closed_in_linear("Canceled")
+        self.assertEqual(self.board.get(old).status, "archived")
+        self.closed_in_linear("Todo")  # reopened: nothing to stop
+        delivery = await self.ingest(self.delegation("session-2", at=time.time() + 2), "redelegated")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.turns, [])  # fresh work, started by the bridge: no conversation about the old work
+        def keyed():
+            with self.board.conn() as conn:
+                return {row[0]: row[1] for row in conn.execute(
+                    "SELECT id, status FROM tasks WHERE idempotency_key=?", (f"linear:{ISSUE}",))}
+        new = next((task for task in keyed() if task != old), None)
+        self.assertEqual(keyed(), {old: "archived", new: "ready"})  # Core's key lookup skips the archived task
+        self.assertEqual(self.history(new), ["created", "assigned"])
+        row = self.bridge.store.get(ISSUE)
+        self.assertEqual((row["task_id"], row["owner_ref"]), (new, "session-2"))
+        self.assertTrue(self.said("session-2")[-1].startswith("On it"), self.said("session-2"))
+        # The same delegation redelivered starts no third task.
+        await self.ingest(self.delegation("session-2", at=time.time() + 2), "redelegated-again")
+        self.assertEqual(keyed(), {old: "archived", new: "ready"})
+        self.assertEqual(sorted(self.tasks()), sorted([old, new]))  # SELECT order follows random task ids
+
+    async def test_work_on_from_chat_after_a_canceled_issue_is_reopened_starts_fresh_work(self):
+        old = self.work_on()
+        self.closed_in_linear("Canceled")
+        self.assertEqual(self.board.get(old).status, "archived")
+        refused = json.loads(chat.handle(self.bridge, {"action": "work_on", "issue": ISSUE}, self.chat_context()))
+        self.assertFalse(refused["ok"], refused)  # still closed: nothing starts
+        self.closed_in_linear("Todo")
+        new = self.work_on()
+        self.assertNotEqual(new, old)
+        self.assertEqual((self.board.get(old).status, self.board.get(new).status), ("archived", "ready"))
+        self.assertEqual(self.bridge.store.get(ISSUE)["task_id"], new)
 
 
 if __name__ == "__main__":

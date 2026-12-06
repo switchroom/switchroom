@@ -1297,6 +1297,25 @@ class Store:
             if gone and task_id is not None:  # A fresh link can bind this issue again.
                 db.execute("DELETE FROM metadata WHERE key=?", (f"native-binding:{issue_id}",))
             return bool(gone)
+    def record_closed(self, issue_id: str, task_id: str, payload: dict[str, Any]) -> None:
+        """Record once, in one write, that this task's work ends because its issue was closed in Linear."""
+        key = f"close:{issue_id}:{task_id}"
+        with self._tx():
+            saved, _ = self.native_intent_prepare(key, payload)
+            if saved.get("state") != "applied":
+                self.native_intent_settle(key, {"state": "applied", "archived": True})
+    def release_closed(self, issue_id: str, task_id: str) -> bool:
+        """Drop the link to work that ended because its issue was closed in Linear, with that task's creation
+        record, so the issue can start fresh work (Bridge._release_closed). Outbox history stays inspectable."""
+        with self._tx() as db:
+            if not self._admitted(db, issue_id):
+                return False
+            if not db.execute("DELETE FROM work WHERE issue_id=? AND task_id=?", (issue_id, task_id)).rowcount:
+                return False
+            db.execute("DELETE FROM metadata WHERE key=?", (f"native-binding:{issue_id}",))
+            db.execute("DELETE FROM metadata WHERE key=? AND CASE WHEN json_valid(value) THEN "
+                       "json_extract(value, '$.task_id') END = ?", (f"native-intent:create:{issue_id}", task_id))
+            return True
     def scope_fenced(self, issue_id: str) -> bool:
         with self._tx() as db:
             return db.execute("SELECT 1 FROM specialist_scope_fence WHERE issue_id = ?",
