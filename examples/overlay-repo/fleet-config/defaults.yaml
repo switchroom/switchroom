@@ -13,6 +13,36 @@ values:
   prompt_caching.cache_ttl: 1h
   terminal.cwd: /opt/data/workspace
   web.use_gateway: false
+  # Mobile-first channel defaults. A principal reads Telegram and Slack on a
+  # phone, so routine sends stay quiet and progress stays compact.
+  # Telegram: no tool-progress bubbles or interim chatter, a terse busy
+  # acknowledgement, the "still working" heartbeat kept, progress bubbles
+  # deleted after a successful answer, silent routine sends (approval prompts
+  # still ring), warnings left in the logs, reactions as cheap acks.
+  display.platforms.telegram.tool_progress: 'off'
+  display.platforms.telegram.interim_assistant_messages: false
+  display.platforms.telegram.long_running_notifications: true
+  display.platforms.telegram.busy_ack_detail: false
+  display.platforms.telegram.cleanup_progress: true
+  display.platforms.telegram.notifications: important
+  display.platforms.telegram.suppress_warning_notifications: true
+  telegram.reactions: true
+  # Slack: native task cards carry progress; the live status shows the verb
+  # only, never argument previews such as file paths, in shared channels.
+  display.platforms.slack.tool_progress: 'off'
+  display.platforms.slack.live_status: verb
+  platforms.slack.extra.native_task_cards: true
+  platforms.slack.extra.rich_blocks: true
+  platforms.slack.ignore_other_user_mentions: true
+  # A long turn sends a progress heartbeat at least every 3.5 minutes, and a
+  # final answer after a minute of streaming arrives as a fresh message (a push).
+  agent.gateway_notify_interval: 210
+  streaming.fresh_final_after_seconds: 60
+  # Session store entries idle for 60 days are dropped; cron results arrive raw,
+  # without the cron header and footer, and are not mirrored into chat history.
+  gateway.session_store_max_age_days: 60
+  cron.wrap_response: false
+  cron.mirror_delivery: false
 
 # Model providers this operator has granted. A model role only ever uses
 # these. Remove a provider here and it drops out of every agent's routes.
