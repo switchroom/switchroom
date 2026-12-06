@@ -141,10 +141,11 @@ if [ -z "${CAMOFOX_LOCALE:-}" ] && [ -z "${CAMOFOX_TIMEZONE:-}" ]; then
     unset CAMOFOX_LOCALE CAMOFOX_TIMEZONE
   fi
 fi
-# A human shares these windows: never expire a session on idleness, keep a quiet tab for 8 h
-# (0 is not "off" for TAB_INACTIVITY_MS), and let the browser use more memory before a restart.
+# A human shares these windows: never expire a session on idleness, keep a quiet tab for 1 h (long
+# enough for a person to answer a handoff link; camoufox-desktop keeps tabs alive while they hold the
+# screen, and 0 is not "off" for TAB_INACTIVITY_MS), and let the browser use more memory before a restart.
 export SESSION_TIMEOUT_MS=${SESSION_TIMEOUT_MS:-0}
-export TAB_INACTIVITY_MS=${TAB_INACTIVITY_MS:-28800000}
+export TAB_INACTIVITY_MS=${TAB_INACTIVITY_MS:-3600000}
 export BROWSER_RSS_RESTART_THRESHOLD_MB=${BROWSER_RSS_RESTART_THRESHOLD_MB:-3000}
 export CAMOFOX_SHUTDOWN_TIMEOUT_MS=${CAMOFOX_SHUTDOWN_TIMEOUT_MS:-40000}
 export NODE_ENV=production
