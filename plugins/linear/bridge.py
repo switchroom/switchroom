@@ -146,6 +146,9 @@ def ingress_due(gap: int, step: int = 900) -> str:
     newer ones back."""
     return ("(attempts <= 0 OR received_at + MIN(86401, %d * attempts, CASE WHEN attempts > 7 THEN 635 + "
             "(attempts - 7) * %d ELSE 5 * ((1 << attempts) - 1) END) <= ?)" % (gap, step))
+# A delivery whose handling raises ValueError or TypeError (a store guard, a bug) would fail the same way
+# on every retry: it parks once it has failed this many times (its operator notice says "three times").
+DELIVERY_ERROR_TRIES = 3
 # Only an explicit human resume or a finish after a Stop click supersedes it.
 STOP_SUPERSEDERS = ("unblocked", "completed", "archived")
 OWN = "linear:"  # reason prefix on blocks this plugin makes, so their events are not echoed back
@@ -1758,6 +1761,8 @@ class _IssueLock:
 
 
 class Bridge:
+    # The reporting service's own gauges on its start and health lines (the Linear adapter's presence).
+    service_gauges: Callable[[], dict[str, Any]] = dict
     def __init__(self, store: Store, api: LinearAPI, kanban: Kanban, *, profile: str,
                  settings: dict[str, Any] | None = None,
                  clock: Callable[[], float] = time.time) -> None:
@@ -5888,23 +5893,30 @@ class Bridge:
         for agent, delivery, payload, received, attempts in rows:
             status = "imported"
             try:
-                event = json.loads(payload)
-                if self.native_ingress is not None and isinstance(event, dict) and event.get("type") == "AgentSessionEvent":
-                    from .native_input import InboxDelivery
-                    routed = self.native_ingress(InboxDelivery(
-                        Path(database), self.ingress_profile, agent, delivery, payload))
-                    if routed:
-                        if self._first_route(agent, delivery):
-                            diag.webhook(event, delivery, reason="native_routed")
-                        continue  # Only the native committed-input hook may ACK it.
-                diag.clear()
-                diag.webhook(event, delivery, self.handle_webhook(event), bound=self.store.get)
-            except (ValueError, TypeError):
-                status = "invalid"
-                diag.warn("webhook.delivery", "refused", "invalid_payload", evt=delivery)
-            except Exception as exc:  # noqa: BLE001 - keep the inbox moving; back off for a day, then park it loudly
+                try:
+                    event = json.loads(payload)
+                except (ValueError, TypeError):  # only a payload that does not decode is invalid
+                    status = "invalid"
+                    diag.warn("webhook.delivery", "refused", "invalid_payload", evt=delivery)
+                else:
+                    diag.remember_event(event)
+                    if self.native_ingress is not None and isinstance(event, dict) and event.get("type") == "AgentSessionEvent":
+                        from .native_input import InboxDelivery
+                        routed = self.native_ingress(InboxDelivery(
+                            Path(database), self.ingress_profile, agent, delivery, payload))
+                        if routed:
+                            if self._first_route(agent, delivery):
+                                diag.webhook(event, delivery, reason="native_routed")
+                            continue  # Only the native committed-input hook may ACK it.
+                    diag.clear()
+                    diag.webhook(event, delivery, self.handle_webhook(event), bound=self.store.get)
+            except Exception as exc:  # noqa: BLE001 - keep the inbox moving; back off, then park it loudly
                 self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)  # a retry routes it anew
-                status = "failed" if self.clock() - float(received) > 86_400 else "pending"
+                # A ValueError or TypeError (a store guard, a bug) fails the same way on every retry: park it
+                # after a few. Anything else (Linear, the native receiver) may pass later: retry for a day.
+                repeats = isinstance(exc, (ValueError, TypeError))
+                status = "failed" if (attempts + 1 >= DELIVERY_ERROR_TRIES if repeats else
+                                      self.clock() - float(received) > 86_400) else "pending"
                 if attempts and status == "pending":
                     diag.warn("webhook.delivery", "retry", "delivery_failed", evt=delivery, attempt=attempts + 1, exc=type(exc).__name__)
                 else:
@@ -5918,10 +5930,13 @@ class Bridge:
                         if issue_id:
                             work = self.store.get(issue_id)
                             self.store.enqueue_once("comment", {"issue_id": issue_id,
-                                "body": "An update to this issue could not be processed for 24 hours, so the agent set it "
-                                        "aside. An operator needs to check the agent's Linear inbox and retry it.",
+                                "body": ("An update to this issue failed three times" if repeats else
+                                         "An update to this issue could not be processed for 24 hours") +
+                                        ", so the agent set it aside. An operator needs to check the agent's Linear "
+                                        "inbox and retry it.",
                                 **self._alert_route(work)}, f"{agent}:{delivery}", at=self.clock())
-                            diag.warn("ingress.parked", "failed", "delivery_failed", iss=issue_id, evt=delivery)
+                            diag.warn("ingress.parked", "failed", "non_retryable" if repeats else "delivery_failed",
+                                      iss=issue_id, evt=delivery, exc=type(exc).__name__)
                         else:
                             diag.evt("ingress.parked", "failed", "no_issue_destination", level=logging.ERROR, evt=delivery)
                     except (ValueError, TypeError, AttributeError):
@@ -5934,6 +5949,7 @@ class Bridge:
         started, before = time.monotonic(), diag.activity()
         diag.tick_begin()
         self._ingress_path = ingress
+        failure = None
         try:
             if ingress is not None:
                 self._ingress_seen = file_signature(ingress)
@@ -5945,10 +5961,16 @@ class Bridge:
         except Throttled:
             # Budget nearly spent: reads wait for the reset, but queued writes still go out.
             diag.evt("api.result", "held", "budget_deferred", kind="tick")
+        except Exception as exc:  # a failed stage still lets queued writes go out, then it is raised
+            failure = exc
         finally:
             self._ingress_path = None
-        self.flush()
-        diag.tick_done(started, lambda: self.store.diag_counts(self.clock()))
+        try:
+            self.flush()
+        finally:
+            if failure is not None:
+                raise failure  # the stage's failure, never one a failing flush would put in its place
+        diag.tick_done(started, lambda: {**self.store.diag_counts(self.clock()), **self.service_gauges()})
         return diag.activity() != before
     def _ingress_between(self) -> None:
         """Between two bindings of a long pass: take a webhook that arrived meanwhile now, not after the pass.

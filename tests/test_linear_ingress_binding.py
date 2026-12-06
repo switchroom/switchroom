@@ -99,6 +99,45 @@ class IngressBindingTests(unittest.TestCase):
             bridge.drain_ingress(self.inbox)
         self.assertEqual(self.statuses()["stuck"], "failed")
 
+    def test_a_handling_error_is_not_a_malformed_payload_and_parks_after_three_tries(self):
+        """F10: a ValueError/TypeError from handling (a store guard, a bug) once discarded the delivery as
+        invalid. It keeps the delivery, counts its tries and parks it, instead of retrying for a day."""
+        from unittest.mock import patch
+        from hermes_fleet_linear_plugin.api import LinearError
+        self.enqueue("default", "guard", {"type": "Issue", "action": "update",
+                                          "data": {"id": "issue-guard", "identifier": "ABC-9"}})
+        self.enqueue("default", "outage", {"type": "Issue", "action": "update", "data": {"id": "issue-outage"}})
+        route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
+        self.producer.enqueue(route, "garbage", b"{not json")
+        with closing(sqlite3.connect(self.inbox)) as db, db:
+            db.execute("UPDATE deliveries SET received_at = 1000")
+        now = [1000.0]
+        bridge = Bridge(self.store, SimpleNamespace(), SimpleNamespace(executor_profile="default"),
+                        profile="default", clock=lambda: now[0])
+        def handle(event):
+            if event["data"]["id"] == "issue-guard":
+                raise ValueError("applied native intent cannot be rewritten")
+            raise LinearError("Linear is unavailable")
+        def rows():
+            with closing(sqlite3.connect(self.inbox)) as db:
+                return {row[0]: (row[1], row[2]) for row in db.execute("SELECT delivery_id, status, attempts FROM deliveries")}
+        with patch.object(bridge, "handle_webhook", side_effect=handle):
+            with self.assertLogs("hermes_plugins.linear", "WARNING"):
+                bridge.drain_ingress(self.inbox)
+            self.assertEqual(rows(), {"guard": ("pending", 1), "outage": ("pending", 1), "garbage": ("invalid", 1)})
+            for second in (5, 15):  # the next two tries come 5 s and 15 s after receipt
+                now[0] = 1000 + second
+                with self.assertLogs("hermes_plugins.linear", "WARNING") as logs:
+                    bridge.drain_ingress(self.inbox)
+        self.assertEqual(rows(), {"guard": ("failed", 3), "outage": ("pending", 3), "garbage": ("invalid", 1)})
+        parked = [line for line in logs.output if "action=ingress.parked" in line]
+        self.assertEqual(len(parked), 1, logs.output)
+        self.assertIn("reason=non_retryable", parked[0])
+        self.assertIn("issue=ABC-9", parked[0])  # the delivery named its issue's key
+        [notice] = [row for row in self.store.pending() if row["kind"] == "comment"]
+        self.assertEqual(notice["payload"]["issue_id"], "issue-guard")
+        self.assertIn("failed three times", notice["payload"]["body"])
+
     def test_failing_stop_retries_sooner_than_ordinary_work(self):
         from unittest.mock import patch
         self.store.put("i", "chat", "owner")

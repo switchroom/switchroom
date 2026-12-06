@@ -528,9 +528,14 @@ or an unavailable gateway produces an explicit refusal. After an uncertain respo
 delivery and reuse the original request ID; do not start another executor.
 
 The service polls the existing ingress, persisted native events and Linear outbox in one
-plugin-owned reporting thread. The upstream gateway host marker selects startup only; it is
-not an authorization credential. Official `on_unload` stops that loop; Desktop/API discovery
-registers the client without starting it. The private socket admits one reporting host. Registered
+plugin-owned reporting thread. It runs only in the gateway process, the one holding Core's
+gateway runtime lock (a starting `hermes gateway run` waits for that claim). The inherited
+`_HERMES_GATEWAY` marker starts nothing: a `hermes` command run from a gateway shell, CLI chat,
+`hermes serve` and Desktop/API discovery register the client without starting it. With
+`platforms.linear` on, the Linear adapter's connect and disconnect start and stop the service,
+so Agent Session deliveries always have the adapter they route to; a plugin reload keeps the
+connected adapter with its service, and a new plugin build takes effect at the next gateway
+restart. Without the platform, official `on_unload` stops the loop. The private socket admits one reporting host. Registered
 native lifecycle hooks only wake the service; callbacks perform no remote I/O or database
 mutation. The persisted event cursor and queued effects provide restart catch-up. There is
 no chat-stop loop, process controller or restart prose injection.
@@ -751,8 +756,13 @@ carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per 
 `ambiguous_issue`, `issue_alias`, `alias_closed`, ...); identical results are not collapsed, and
 these lines count toward the same hourly INFO cap as every other line. Per-issue
 INFO stops for the rest of the hour at the cap (200 lines per hour in total), and a single
-`diag.throttled` WARNING records that it happened. `service.start` records the plugin `ver`, its
-source `sha` and, when visible, the git `commit`.
+`diag.throttled` WARNING records that it happened; a line the cap held still counts toward its
+next `suppressed=N`. `service.start` records the plugin `ver`, its source `sha` and, when visible,
+the git `commit`. The hourly `service.health` line repeats the `sha` (after a plugin reload the
+earlier build keeps serving until the gateway restarts). With `platforms.linear` on, both lines
+also say `adapter=present` or `adapter=absent`; without the adapter no Agent Session delivery is
+accepted. `n_failed_unreported` counts failed writes nobody was told about yet; retired thoughts
+and actions are not among them.
 
 ## Migration and delivery limits
 
@@ -1049,6 +1059,11 @@ The client keeps one pause and budget file per profile, `<state_database>.rate-l
   10 min), startup identity checks (doubling to 5 min) and OAuth refresh failures (1 min doubling to 15 min).
 - Issue webhooks for a tracked issue recheck only that issue, at most once per 30 s, and ignore
   echoes of this app's own writes. Finished or parked native work is not polled.
+- A webhook delivery that fails retries 5 s, 15 s, 35 s ... after receipt. Only a payload that
+  does not decode is dropped (`invalid_payload`). A failure that repeats by nature (a `ValueError`
+  or `TypeError`: a store guard or a bug) parks the delivery after three tries
+  (`ingress.parked failed non_retryable`); anything else (Linear, the native receiver) keeps
+  retrying for a day before it parks. A parked delivery asks an operator on its issue.
 
 
 Delegated workers with a verified native human conversation can invoke `clarify` directly.
