@@ -736,6 +736,10 @@ def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[di
         raise DefaultsError(f"defaults.yaml values: {CONNECT_DEFAULT} owns the secret-source leaves")
     for reserved in sorted(ROLE_LEAVES | {"plugins.enabled", PRIMARY_PLAN_LEAF, ROLE_PLANS_LEAF, RECIPES_LEAF}):
         if reserved in owned:
+            # A manual chat chain can be shared only by agents that explicitly opt out
+            # of model roles (validated per agent below). Other routing remains reserved.
+            if reserved == "fallback_providers" and owned[reserved] == "values":
+                continue
             raise DefaultsError(f"defaults.yaml: {reserved} is built by the renderer; do not set it here "
                                 "(set it in an agent's own values; routing leaves need model-roles off for that agent)")
     # remove_leaves overrides the reviewed defaults and the routing, but a plain shared
@@ -841,6 +845,9 @@ def load_agent(config_dir: Path, agent: str, schema: Mapping[str, str], defaults
             raise DefaultsError(f"{source} defaults: {default_id!r} is not configured in defaults.yaml")
         if type(enabled) is not bool:
             raise DefaultsError(f"{source} defaults.{default_id}: must be true or false")
+    if "fallback_providers" in defaults["values"] and opt.get(MODEL_ROLES) is not False:
+        raise DefaultsError(f"{source}: shared fallback_providers needs defaults: {{{MODEL_ROLES}: false}}; "
+                            "model-role routing must not inherit a manual chat chain")
     granted = doc.get("granted_providers")
     if granted is not None:
         granted = _str_list(granted, f"{source} granted_providers")
@@ -945,7 +952,9 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
             and ready(CONNECT_DEFAULT, connect, names).on):
         names = names | frozenset(connect["values"].get(CONNECT_PROVIDES_LEAF, []))
 
-    leaves: dict[str, Any] = dict(defaults["values"])
+    # Manual chat backups have the same phase as an opted-out agent's own values,
+    # not the generated model-role routes. Per-agent opt-out was required above.
+    leaves: dict[str, Any] = {k: v for k, v in defaults["values"].items() if k != "fallback_providers"}
     provenance = {path: "defaults.yaml values" for path in leaves}
     decisions: dict[str, Decision] = {}
     plugins: list[str] = []
@@ -1063,6 +1072,9 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
     if defaults["recipes"]:
         leaves[RECIPES_LEAF] = list(defaults["recipes"])
         provenance[RECIPES_LEAF] = "defaults.yaml recipes"
+    if "fallback_providers" in defaults["values"]:
+        leaves["fallback_providers"] = copy.deepcopy(defaults["values"]["fallback_providers"])
+        provenance["fallback_providers"] = "defaults.yaml values"
     for path, value in spec["values"].items():
         leaves[path] = copy.deepcopy(value)
         provenance[path] = spec["source"]

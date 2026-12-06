@@ -101,6 +101,13 @@ plan leads each task role is in [Choose your plans](choose-your-plans.md).
   needs `defaults: {model-roles: false}` in that agent's file, and the setup
   check then flags a provider outside `granted_providers`. To change model
   routing for many agents use `primary_plan` and `roles` instead.
+- **Manual shared chat backups:** `values.fallback_providers` in `defaults.yaml`
+  is the sole routing exception. Every rendered agent must explicitly set
+  `defaults: {model-roles: false}`; implicit or enabled model-role routing rejects
+  the manual shared chain. The leaf remains schema-typed and secret-free. An
+  agent's own `values.fallback_providers` replaces the whole shared list (including
+  an empty list or a subscription-only chain). No primary, delegation or auxiliary
+  model is changed by this setting; other routing leaves remain reserved.
 
 Do not put credentials, OAuth state, memories, or sessions in the overlay git
 tree. Secret values fail closed: never git, never image, never managed YAML.
