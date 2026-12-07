@@ -202,7 +202,7 @@ class ScheduledWaitScenarios(unittest.TestCase):
     def test_ci_wait_is_scheduled_quiet_and_resumes_itself_with_the_verdict(self):
         self.park()
         self.assert_parked()
-        self.assertEqual(self.remote.state(ISSUE), "In Review")  # waits on CI, not on a person
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")  # waits on CI, not on a person (HF-917 P3)
         self.github.run(1, "CI", status="in_progress", conclusion=None)
         self.pump_after_gap()
         self.assert_parked()

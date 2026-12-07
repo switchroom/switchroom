@@ -217,9 +217,10 @@ class CiWaitScenarios(unittest.TestCase):
     def test_park_holds_no_worker_and_reads_github_once_per_gap(self):
         self.park()
         self.assert_parked()
-        self.assertEqual(self.remote.state(ISSUE), "In Review")  # waits on CI, not on a person
+        # Waits on CI, not on a person; it stays In Progress (HF-917 P3: was In Review, then Todo on resume).
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")
         bodies = self.remote.bodies(ISSUE)
-        # HF-889: a wait is no Linear comment (and never "Waiting on you"); In Review says it.
+        # HF-889: a wait is no Linear comment (and never "Waiting on you").
         self.assertFalse(any("Waiting for" in body or "Waiting on you" in body for body in bodies), bodies)
         self.github.run(1, "CI", status="in_progress", conclusion=None)
         for _ in range(3):
@@ -233,6 +234,37 @@ class CiWaitScenarios(unittest.TestCase):
         self.assert_parked()
         self.assertFalse([e for e in self.events() if e.kind in ("claimed", "spawned")
                           and e.id > [b for b in self.events() if b.kind == "blocked"][-1].id])
+
+    def test_linear_stays_in_progress_through_a_ci_wait(self):
+        # HF-917 P3 (N6): parked on CI and resumed, the work never left In Progress, so Linear is
+        # not flipped In Review -> Todo -> In Progress on every wait cycle.
+        names = {state["id"]: state["name"] for state in self.remote.issues[ISSUE]["team"]["states"]["nodes"]}
+        written, update = [], self.reporter.api.update_issue
+        def spy(issue_id, fields):
+            if "stateId" in fields:
+                written.append(names.get(fields["stateId"]))
+            return update(issue_id, fields)
+        self.reporter.flush()  # the queued card's own Todo, before the run starts
+        self.reporter.api.update_issue = spy
+        self.park()
+        self.assert_parked()
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")
+        self.github.run(1, "CI")
+        self.advance(GAP)
+        with patch("time.time", return_value=self.clock()):  # the resume is stamped on the test clock
+            self.reporter.pump_kanban()
+        self.assertEqual(self.task().status, "ready")
+        self.reporter.pump_kanban()
+        self.advance(10)
+        self.reporter.flush()
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")
+        self.claim()
+        self.reporter.pump_kanban()
+        self.advance(10)
+        self.reporter.flush()
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")
+        self.assertNotIn("In Review", written)
+        self.assertNotIn("Todo", written)
 
     def test_resumes_once_with_a_passing_verdict(self):
         self.park()
@@ -349,7 +381,7 @@ class CiWaitScenarios(unittest.TestCase):
         self.assertEqual(self.task().status, "triage")  # core's block-loop breaker
         self.assertEqual(self.park_event().kind, "block_loop_detected")
         self.assertEqual(self.events()[-1].kind, "worker_result")
-        self.assertEqual(self.remote.state(ISSUE), "In Review")
+        self.assertEqual(self.remote.state(ISSUE), "In Progress")  # HF-917 P3: parked on CI stays In Progress
         self.github.run(2, "CI", sha="c" * 40)
         self.pump_after_gap()
         self.assertEqual(self.task().status, "ready")

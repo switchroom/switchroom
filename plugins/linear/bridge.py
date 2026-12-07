@@ -4131,10 +4131,12 @@ class Bridge:
             return "in_review"  # Core's open-PR guard parked it: it waits on that PR, not on a person.
         if status in ("blocked", "triage", "scheduled"):
             wait = standing_wait(adapter.history(task.id, 0))[1]
-            if wait and wait["ci"]:
-                return "in_review"  # Parked on CI (HF-800): it resumes by itself with the verdict.
-            if wait and status == "scheduled":
-                return "in_progress"  # Waiting on a delivery or other issues mid-work (HF-889), not on a person.
+            if wait and (wait["ci"] or status == "scheduled"):
+                # Parked on CI, a delivery or other issues mid-work (HF-800, HF-889): it resumes by
+                # itself, so it stays In Progress, not In Review then Todo on every cycle (HF-917 P3).
+                return "in_progress"
+        if status == "ready" and self._resumed_wait(adapter.history(task.id, 0)):
+            return "in_progress"  # Just resumed from such a wait: the dispatcher picks it up next.
         if status in ("blocked", "triage"):
             # A task created parked with nothing since (record_done until it is completed) is not stopped.
             queued = (getattr(last, "kind", None) == "blocked" and payload.get("reason") == "initial_status"
@@ -4150,6 +4152,15 @@ class Bridge:
             # sets Done): the outcome is not complete yet. Completed work never shows Todo.
             return "in_review"
         return None
+    def _resumed_wait(self, events: list) -> bool:
+        """The newest park-lifecycle event is the unblock that ended a CI or scheduled wait, within
+        FIRST_CLAIM_HOLD: past that the dispatcher is not picking it up, and Linear shows Todo."""
+        lifecycle = [event for event in events if event.kind in WAIT_LIFECYCLE]
+        if len(lifecycle) < 2 or lifecycle[-1].kind != "unblocked":
+            return False
+        park, wait = standing_wait(lifecycle[:-1])
+        return (bool(wait) and (wait["ci"] or park.kind == "scheduled")
+                and self.clock() - float(lifecycle[-1].created_at) < self.FIRST_CLAIM_HOLD)
     @staticmethod
     def _current_claim(adapter, task):
         """The claimed event of a running task's current run, or None."""
@@ -4647,12 +4658,13 @@ class Bridge:
         gap = waits.CI_WAIT_GAP if wait["ci"] else waits.EXTERNAL_WAIT_GAP
         self.store.backoff_clear(key)
         self.store.backoff_fail(key, now, base=gap, cap=gap)
-        if wait["ci"] and sum(1 for event in events if event.kind in ("blocked", "block_loop_detected", "scheduled")
-                              and (waits.parse_event(event.kind, native_event_payload(event)) or {}).get("ci")) > waits.CI_MAX_PARKS:
-            limit, first = self.store.native_intent_prepare(f"ci-park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})
+        # One cap per task across every wait kind; a park resumed on timeout counts too (HF-917 P3).
+        if sum(1 for event in events if event.kind in ("blocked", "block_loop_detected", "scheduled")
+               and waits.parse_event(event.kind, native_event_payload(event))) > waits.WAIT_MAX_PARKS:
+            limit, first = self.store.native_intent_prepare(f"park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})
             if first:  # Said once per park; the park stays for a person (hermes linear status lists it).
-                self.store.native_intent_settle(f"ci-park-limit:{scope}", {"state": "applied"})
-                diag.transition("external_wait.resume", "skipped", "ci_park_limit", key=marker, **fields)
+                self.store.native_intent_settle(f"park-limit:{scope}", {"state": "applied"})
+                diag.transition("external_wait.resume", "skipped", "park_limit", key=marker, **fields)
             return None
         if not authorize():
             return None  # Revoked or out of scope: the wait stays as it is for a person.

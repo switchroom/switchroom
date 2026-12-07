@@ -668,7 +668,8 @@ comment where there is something to read (`CI verdict: passed | failed | timed o
 per run, and `Wait verdict: timed out` naming what was still pending), then makes one guarded core
 unblock while nothing has superseded the wait. A review run's own wait goes back to review: the
 card is unassigned while parked (so no implementer run can claim it), unblocked and handed back to
-review with this profile as reviewer. Up to 20 CI parks per task resume this way.
+review with this profile as reviewer. Up to 20 parks per task, of any kind and including those
+resumed on timeout, resume this way; a window is never shorter than 10 minutes.
 
 Only a Stop, an answer or follow-up this plugin delivered, a new park or block, an unblock or a
 release supersedes a wait. The worker's own notes and plan updates, other comments, links, edits,
@@ -677,7 +678,8 @@ hours). A resume that raced such an event, or failed, is tried again at the next
 event-guarded unblock never applies twice and the verdict is written once per park.
 
 Nothing about a wait is written on the Linear issue: no "Waiting for a dependency" and no "CI
-passed" comment. A CI wait shows In Review and a delivery or issue wait In Progress; an Agent
+passed" comment. A CI, delivery or issue wait stays In Progress, also while the resumed card waits
+for its next run (no In Review, Todo, In Progress flip per wait); an Agent
 Session that owns reporting gets one plain step when the wait starts and when it ends. Only a real
 human question (`kanban_block` with `needs_input`) reads "Waiting on you".
 
@@ -686,7 +688,7 @@ Older workers parked with `kanban_block` `kind: dependency`, which core re-kinds
 resumed the same way until none remain. Where Core has the `kanban_wait_claim` hook (HF-850) the
 plugin still claims such a CI, delivery-gate or issue wait on this profile's own task, so Core
 records it as a board hold (`source: external_wait`) with no ping and no loop count. A dependency
-block naming nothing checkable, the 21st CI park on a task and every wait under
+block naming nothing checkable, the 21st park on a task and every wait under
 `specialist_scope` are not claimed and alert as before.
 
 The bridge's own new card for an issue is created ready with no assignee and assigned to this

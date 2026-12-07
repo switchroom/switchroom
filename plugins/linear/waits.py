@@ -43,7 +43,7 @@ to the reviewed head.
 
 Where Core has the ``kanban_wait_claim`` hook (HF-850) the plugin still claims a legacy
 ``kanban_block`` wait before Core writes it (``claim_wait``), so a worker on an older prompt stays
-quiet. A wait naming nothing checkable, a CI park past ``CI_MAX_PARKS``, a task of another profile
+quiet. A wait naming nothing checkable, a park past ``WAIT_MAX_PARKS``, a task of another profile
 and any wait under a specialist scope are not claimed. A specialist scope also leaves gate-only waits
 (CI, delivery) resuming by themselves; only a wait on other issues needs authority to read them.
 """
@@ -81,7 +81,11 @@ EXTERNAL_WAIT_GAP = 300.0  # seconds between rechecks; well inside one bundle-sy
 CI_WAIT_GAP = 120.0  # seconds between GitHub reads for a CI wait: three REST reads per target per gap
 CI_DEFAULT_WINDOW, CI_MAX_WINDOW = 3 * 3600, 24 * 3600
 WAIT_DEFAULT_WINDOW = CI_DEFAULT_WINDOW  # issue and delivery waits: same default and cap as CI
-CI_MAX_PARKS = 20  # CI parks one task may resume by itself; past that a person resumes it
+# A shorter window times out (and resumes the worker) at nearly every recheck (HF-917 P3).
+WAIT_MIN_WINDOW = 600
+# Parks of any kind one task may resume by itself, timed-out ones included; past that a person
+# resumes it (HF-917 P3: only CI parks were capped, so other waits could cycle without end).
+WAIT_MAX_PARKS = 20
 # Conclusions that do not fail CI. Anything else (failure, cancelled, timed_out, action_required,
 # startup_failure, stale, an unknown value) is a failed verdict the worker must look at.
 CI_PASSING = frozenset({"success", "skipped", "neutral"})
@@ -92,7 +96,7 @@ def _window(match: re.Match | None, default: int) -> int:
     if match is None:
         return default
     seconds = int(match["n"]) * (3600 if match["unit"].lower().startswith("h") else 60)
-    return min(CI_MAX_WINDOW, seconds)
+    return max(WAIT_MIN_WINDOW, min(CI_MAX_WINDOW, seconds))
 
 
 def _lines(reason: str) -> list[str]:
@@ -207,13 +211,13 @@ def resumable(reason: str, earlier: list[dict[str, Any]]) -> bool:
     Core asks (``kanban_wait_claim``) before it writes the block; a claimed wait is quiet board
     state: no "needs attention" ping, no wake, no block-loop count. ``earlier`` are the payloads of
     the task's earlier ``blocked`` / ``block_loop_detected`` events. A wait naming nothing the bridge
-    checks, or a CI park past ``CI_MAX_PARKS`` (the bridge leaves that one for a person), is not
+    checks, or a park past ``WAIT_MAX_PARKS`` (the bridge leaves that one for a person), is not
     claimed and alerts as before.
     """
     wait = parse_reason(reason)
     if wait is None:
         return False
-    return not wait["ci"] or 1 + sum(1 for payload in earlier if (parse(payload) or {}).get("ci")) <= CI_MAX_PARKS
+    return 1 + sum(1 for payload in earlier if parse(payload)) <= WAIT_MAX_PARKS
 
 
 def register_wait_claim(ctx: Any) -> None:

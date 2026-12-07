@@ -264,12 +264,13 @@ class WaitClaimRules(unittest.TestCase):
         self.assertIsNone(self.claim(CI_PARK, task_id=self.other))
         self.assertIsNone(self.claim(CI_PARK, task_id="t_missing"))
 
-    def test_the_park_past_the_ci_limit_is_left_for_a_person(self):
-        self.earlier_ci_parks(waits.CI_MAX_PARKS - 1)
+    def test_the_park_past_the_limit_is_left_for_a_person(self):
+        self.earlier_ci_parks(waits.WAIT_MAX_PARKS - 1)
         self.assertEqual(self.claim(CI_PARK), {"resumes": True})  # the 20th park still resumes by itself
         self.earlier_ci_parks(1)
         self.assertIsNone(self.claim(CI_PARK))  # the 21st alerts
-        self.assertEqual(self.claim("Waits on: HF-123"), {"resumes": True})  # an issue wait has no park limit
+        # HF-917 P3: one limit per task across every wait kind, so an issue wait is held there too.
+        self.assertIsNone(self.claim("Waits on: HF-123"))
 
     def test_registration_follows_core_and_specialist_scope(self):
         registered = []
