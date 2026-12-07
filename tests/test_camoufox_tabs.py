@@ -31,7 +31,7 @@ USER, KEY, TASK = "hermes-agent", "task_chat1", "chat1"
 PW = "hunter2-pw"
 CAMOFOX_TOOLSETS = {name: "camofox" for name in (
     "browser_navigate", "browser_snapshot", "browser_console", "browser_vision", "browser_get_images",
-    "browser_click", "browser_type", "browser_press", "browser_tabs")}
+    "browser_click", "browser_type", "browser_press", "browser_tabs", "browser_click_at")}
 
 
 class FakeCamofox:
@@ -43,6 +43,7 @@ class FakeCamofox:
         self.scan: dict[str, list[str]] = {}
         self.evaluated: list[tuple[str, str]] = []
         self.activated: list[str] = []
+        self.clicked: list = []
         self.closed: list[str] = []
         fake = self
 
@@ -74,6 +75,9 @@ class FakeCamofox:
                 if route == "activate":
                     fake.activated.append(tab)
                     return self._send(200, {"ok": True, "tabId": tab})
+                if route == "click":
+                    fake.clicked.append((tab, body))
+                    return self._send(200, {"ok": True})
                 expression = body.get("expression", "")
                 fake.evaluated.append((tab, expression))
                 if "password" in expression:
@@ -434,6 +438,19 @@ class TabTests(unittest.TestCase):
         self.assertEqual(ctx.tools["browser_tabs"]["toolset"], "camofox")
         self.assertEqual(ctx.tools["browser_tabs"]["schema"]["parameters"]["properties"]["action"]["enum"],
                          ["list", "switch", "close"])
+
+    def test_click_at_sends_a_coordinate_click_to_the_current_tab(self):
+        out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337.5}, task_id=TASK))
+        self.assertTrue(out["success"])
+        self.assertEqual(self.camofox.clicked, [("t1", {"userId": USER, "coordinates": {"x": 293.0, "y": 337.5}})])
+        bad = json.loads(self.plugin.browser_click_at_tool({"x": "no", "y": 1}, task_id=TASK))
+        self.assertFalse(bad["success"])
+        self.assertEqual(len(self.camofox.clicked), 1)
+
+    def test_click_at_is_fenced_while_a_human_holds_the_screen(self):
+        self.lease.take_over()
+        blocked = self.plugin.pre_tool_call("browser_click_at", {"x": 1, "y": 1}, session_id="s1")
+        self.assertEqual(blocked["action"], "block")
 
     # ---- screen handoff naming ----
 

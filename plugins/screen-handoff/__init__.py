@@ -32,7 +32,8 @@ _SCHEMA = {
     "name": TOOL_NAME,
     "description": (
         "Hand the bot's live screen (its headed browser and desktop) to the user and get it back. "
-        "Use action=link when a step needs the human (login, 2FA, CAPTCHA, payment, consent): it starts "
+        "Use action=link when a step needs the human (a login or 2FA code the vault cannot supply, payment, consent, approval of a change, or a CAPTCHA that "
+        "was not cleared after 2 tries): it starts "
         "the screen if needed and returns the URL to send the user. They open it, choose Take over, finish "
         "the step and choose Hand back. Then end your turn and wait for them to tell you to continue; never "
         "ask for passwords or codes in chat. action=status reports whether the screen runs and who holds "

@@ -121,8 +121,14 @@ adds the Bot Desktop behaviour without patching it:
     (host/path)`, or Chromium after `browser_exec`), and the Camoufox tab is brought to front before
     the person takes over.
 - A short system-prompt section steers the model: Camoufox first, Chromium for CDP-only jobs, a
-  CAPTCHA or challenge always goes to the human, and how to handle popups in each browser
+  CAPTCHA or human-verification challenge is cleared by the agent itself (checkbox, Turnstile, press-and-hold,
+  "just a moment" waits; image or puzzle challenges get at most 2 tries with `browser_vision` and clicks
+  before a `screen_handoff`, no paid solving service), the human is still needed for approvals, payments,
+  irreversible actions, consent and secrets, and how to handle popups in each browser
   (`browser_tabs`; in `browser_exec`, `list_tabs()`, `switch_tab()` and `close_tab()`).
+- `browser_click_at` clicks viewport coordinates through the Camofox server's coordinate click (real mouse
+  events). It exists for challenge checkboxes (Turnstile, reCAPTCHA, hCaptcha) inside cross-origin iframes,
+  which expose no ref in `browser_snapshot`.
 - The dock gets a Camoufox icon. It opens or raises the agent's own session (the same Camofox
   `userId` the agent uses), never a second browser.
 
@@ -158,7 +164,8 @@ Measured on a live agent after the first rollout:
   one. Keep the time zone consistent with where the agent's traffic exits.
 - Typing through `browser_type` fills fields at once; only cursor movement is humanised (a click
   moves the pointer along a curved path for about half a second).
-- An interactive Cloudflare Turnstile widget waits at "Verify you are human"; that is the human's
-  step. A plain Cloudflare challenge page passed on its own in testing.
+- An interactive Cloudflare Turnstile widget waits at "Verify you are human". The agent clicks it
+  itself (see the system-prompt rule above); only a challenge still uncleared after 2 tries goes to
+  the human. A plain Cloudflare challenge page passed on its own in testing.
 - File chooser and downloads: a human can use the file picker in the window; the agent's tools
   have no upload or download tool (the server has the routes).
