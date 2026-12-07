@@ -104,6 +104,22 @@ class TtsGpuMemoryTests(unittest.TestCase):
         sess.run(None, {}, mine)
         self.assertIs(rt.sessions[0].run_calls[0], mine)
 
+    def test_keyword_run_options_are_respected(self) -> None:
+        rt = _fake_rt(["CUDAExecutionProvider", "CPUExecutionProvider"])
+        sess = self._build(rt)
+        mine = _FakeRunOptions()
+        sess.run(None, {}, run_options=mine)
+        self.assertIs(rt.sessions[0].run_calls[0], mine)
+
+    def test_bad_limit_env_falls_back_to_default(self) -> None:
+        with mock.patch("sys.stderr"):
+            self.assertEqual(server._parse_tts_gpu_mem_limit_mb("3g"), 3072)
+        self.assertEqual(server._parse_tts_gpu_mem_limit_mb(None), 3072)
+        self.assertEqual(server._parse_tts_gpu_mem_limit_mb(" "), 3072)
+        self.assertEqual(server._parse_tts_gpu_mem_limit_mb("0"), 0)
+        self.assertEqual(server._parse_tts_gpu_mem_limit_mb("-5"), 0)
+        self.assertEqual(server._parse_tts_gpu_mem_limit_mb(" 2048 "), 2048)
+
     def test_shrink_off_leaves_run_untouched(self) -> None:
         rt = _fake_rt(["CUDAExecutionProvider", "CPUExecutionProvider"])
         sess = self._build(rt, shrink=False)

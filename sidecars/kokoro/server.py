@@ -269,7 +269,26 @@ TTS_SAMPLE_RATE = 24000  # Kokoro always emits 24kHz mono float PCM.
 TTS_ARENA_SHRINK = os.environ.get("VOICE_TTS_ARENA_SHRINK", "1").strip().lower() not in (
     "0", "false", "no", "off", ""
 )
-TTS_GPU_MEM_LIMIT_MB = max(0, int(os.environ.get("VOICE_TTS_GPU_MEM_LIMIT_MB", "3072")))
+_TTS_GPU_MEM_LIMIT_DEFAULT_MB = 3072
+
+
+def _parse_tts_gpu_mem_limit_mb(raw: str | None) -> int:
+    """A typo here must not stop the voice sidecar starting: fall back to the
+    default cap. Negative values mean "no cap", like 0."""
+    if raw is None or not raw.strip():
+        return _TTS_GPU_MEM_LIMIT_DEFAULT_MB
+    try:
+        return max(0, int(raw.strip()))
+    except ValueError:
+        print(
+            f"voice-sidecar: VOICE_TTS_GPU_MEM_LIMIT_MB={raw!r} is not an integer; "
+            f"using {_TTS_GPU_MEM_LIMIT_DEFAULT_MB}",
+            file=sys.stderr, flush=True,
+        )
+        return _TTS_GPU_MEM_LIMIT_DEFAULT_MB
+
+
+TTS_GPU_MEM_LIMIT_MB = _parse_tts_gpu_mem_limit_mb(os.environ.get("VOICE_TTS_GPU_MEM_LIMIT_MB"))
 
 # Watch the physical operation in each lane, independently of HTTP timeouts.
 # A full/expired queue never counts as a native-call wedge. A physical call
@@ -521,18 +540,18 @@ def _tts_cuda_provider_options() -> dict:
     return opts
 
 
-def _shrink_arena_after_run(sess, run_options) -> None:
+def _shrink_arena_after_run(sess, shrink_options) -> None:
     """Make every `sess.run` hand unused CUDA arena chunks back after it ends.
 
     kokoro-onnx calls `self.sess.run(None, inputs)` with no RunOptions, so the
     shrink option is attached here, on the session instance, and applies to
     every call path (OGG and PCM stream alike). An explicit caller-supplied
     RunOptions is respected unchanged."""
-    run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
     plain_run = sess.run
 
-    def run(output_names, input_feed, run_options_arg=None):
-        return plain_run(output_names, input_feed, run_options_arg or run_options)
+    def run(output_names, input_feed, run_options=None, **kwargs):
+        return plain_run(output_names, input_feed, run_options or shrink_options, **kwargs)
 
     sess.run = run
 
