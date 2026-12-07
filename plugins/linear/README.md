@@ -710,18 +710,20 @@ the same type (unstarted, started, completed); without Blocked or In Review the 
 and the plain blocker sentence still posts. A newer human state, assignee or delegate change
 in Linear's issue history wins.
 
-Closing a bound issue in Linear ends its unfinished work here (HF-917; live, HF-912 stayed
-blocked three hours after it was canceled). A person's Canceled or Duplicate, or a Done set
-by anyone but this app (its own Done follows the finished task), stops a live run the way a
-Linear Stop does (the block fenced on that run, so its worker exits), leaves one comment on
-the task naming the state, and archives it; it is never completed, since that would claim a
-delivery. Nothing is written back to Linear: the person's state stands, and the session gets
-one thought saying so. The Issue webhook does this at once with one fresh read. For a missed
-webhook, each full reporting recheck reads the states of every bound issue whose task is
-unfinished (blocked, scheduled and queued work too) in one request and applies the same rule;
-finished work costs no request. Unlike a Linear Stop, it leaves the tasks that work started
-alone. A repeat changes nothing, and reopening the issue and delegating it again starts fresh
-work.
+Canceling a bound issue in Linear ends its unfinished work here (HF-917; live, HF-912 stayed
+blocked three hours after it was canceled). Only Canceled or Duplicate, set by anyone, does
+this: it stops a live run the way a Linear Stop does (the block fenced on that run, so its
+worker exits), leaves one comment on the task naming the state, and archives it; it is never
+completed, since that would claim a delivery. Nothing is written back to Linear: the
+person's state stands, and the session ends with one response saying so. A Done set by
+anyone, including Linear's GitHub integration when a linked PR merges, leaves the native
+task untouched: work still deploying or checking after the merge carries on and closes out
+as usual, and idle work stays as it is. The Issue webhook acts on a cancel at once with one
+fresh read. For a missed webhook, each full reporting recheck reads the states of every
+bound issue whose task is unfinished (blocked, scheduled and queued work too) in one request
+and applies the same rule; finished work costs no request. Unlike a Linear Stop, it leaves
+the tasks that work started alone. A repeat changes nothing, and reopening the issue and
+delegating it again starts fresh work.
 
 The reporting recheck retires records whose native task no
 longer exists (including pre-rebuild chat records): a started state this app set becomes

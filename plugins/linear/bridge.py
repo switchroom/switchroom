@@ -31,9 +31,10 @@ class ProjectUpdateDeferred(Exception):
 class NativeProgressSuperseded(Exception):
     """Native work entered a wait, halt or terminal state before transient progress reached Linear."""
 CLOSED = ("completed", "canceled")
-# A person closing a bound issue in Linear ends its unfinished native work (Bridge._close_work, HF-917):
-# Canceled or Duplicate, or Done set by anyone but this app. Linear also reports Duplicate as its own type.
-CLOSING_STATES = ("canceled", "duplicate", "completed")
+# Canceling a bound issue in Linear ends its unfinished native work (Bridge._close_work, HF-917): Canceled
+# or Duplicate only (Linear also reports Duplicate as its own type). A Done, set by anyone, including Linear's
+# GitHub integration when a linked PR merges, never stops or archives native work.
+CLOSING_STATES = ("canceled", "duplicate")
 CLOSE_BATCH = 100  # issues per state read in the recheck's safety net: one request for a normal agent's open work
 HISTORY_PAGES = 5  # IssueHistory pages (50, then 100 entries each) read before a routing answer counts as unprovable
 # Unconfirmed Stops retry on a doubling schedule (5 s, 10 s, 20 s ... then every 10 min), not every
@@ -4918,7 +4919,8 @@ class Bridge:
         return (self.store.native_intent(f"close:{issue_id}:{task_id}") or {}).get("archived") is True
     @staticmethod
     def _closing_hint(event: dict[str, Any]) -> bool:
-        """An Issue webhook that may have closed the issue: a state change, or a closed state in its data."""
+        """An Issue webhook that may have canceled the issue: a state change, or Canceled or Duplicate in its
+        data. A Done in the data alone is no hint; a state change is read once, and that read ignores Done."""
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         changed = event.get("updatedFrom") if isinstance(event.get("updatedFrom"), dict) else {}
         state = data.get("state") if isinstance(data.get("state"), dict) else {}
@@ -4978,20 +4980,20 @@ class Bridge:
                         diag.warn("binding.held", "held", diag.exc_reason(exc), kind="closure", iss=issue["id"],
                                   exc=type(exc).__name__)
     def _close_work(self, issue: dict[str, Any]) -> bool:
-        """A person closed this bound issue in Linear: its unfinished native work ends here (HF-917; live HF-912).
+        """A person canceled this bound issue in Linear: its unfinished native work ends here (HF-917; live HF-912).
 
-        Canceled or Duplicate by anyone, or Done by anyone but this app: this app's own Done follows the native
-        completion, so its task is finished and its Done closeout captured. A live run is stopped as a Linear
-        Stop stops it, with the block fenced on that run, so its worker exits. The task then gets one comment
-        naming the state and is archived, never completed: completion would claim a delivery. Linear keeps the
-        person's state; nothing is written there but one response that ends the session. Finished work and a repeat
-        change nothing. Call under the issue lock. True when this call archived the task."""
+        Canceled or Duplicate only, set by anyone. A Done never ends work, whoever set it: Linear's GitHub
+        integration sets Done the moment a linked PR merges, while the work may still be deploying and checking;
+        if the work finishes, this app's own closeout stands, and if it is idle it stays as it is. A live run is
+        stopped as a Linear Stop stops it, with the block fenced on that run, so its worker exits. The task then
+        gets one comment naming the state and is archived, never completed: completion would claim a delivery.
+        Linear keeps the person's state; nothing is written there but one response that ends the session.
+        Finished work and a repeat change nothing. Call under the issue lock. True when this call archived the
+        task."""
         issue_id, state = issue["id"], issue.get("state") or {}
         kind, row = state.get("type"), self.store.get(issue_id)
         if kind not in CLOSING_STATES or not row or row.get("origin") != "native" or not row.get("task_id"):
             return False
-        if kind == "completed" and self.store.terminal_captured(row["task_id"], issue_id=issue_id, state="done"):
-            return False  # this app's own Done closeout
         adapter, key = self._binding_adapter(issue_id), f"close:{issue_id}:{row['task_id']}"
         task = adapter.require_task(row["task_id"])
         if task.status in ("done", "archived"):
