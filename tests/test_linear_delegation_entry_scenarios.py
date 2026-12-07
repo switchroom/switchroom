@@ -954,19 +954,101 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.authority.state_writes, writes)
         self.assertEqual(self.turns, [])
 
-    async def test_done_set_by_a_person_while_the_work_runs_stops_and_archives_it(self):
+    # Live, after HF-917 R1: Linear's GitHub integration set Done 1-2 s after a linked PR merged, attributed to
+    # whoever merged it, and that Done stopped and archived the worker mid deploy and smoke check. A Done, set
+    # by anyone, never touches native work; only Canceled or Duplicate end it.
+    MERGER = "github-merger"  # Linear attributes the integration's Done to the GitHub user who merged
+
+    async def work_in(self, status):
+        task_id, run = await self.delegated_and_running()
+        with self.board.conn() as conn:
+            if status == "review":
+                self.assertTrue(kb.request_review(conn, task_id, summary="Implementation ready for review",
+                                                  reviewer="default", expected_run_id=run))
+            elif status == "scheduled":
+                self.assertTrue(kb.schedule_task(conn, task_id, reason="Waiting for the scheduled time",
+                                                 expected_run_id=run))
+        self.reconcile()
+        self.assertEqual(self.board.get(task_id).status, status)
+        return task_id
+
+    def assert_done_leaves_the_work_alone(self, task_id, done):
+        task, history, comments = self.board.get(task_id), self.history(task_id), self.comments(task_id)
+        writes, said = list(self.authority.state_writes), self.activities("session-1")
+        records, thread = len(self.authority.activity_records), list(self.authority.comments.get(ISSUE, []))
+        done()
+        for _ in range(2):  # and the safety net's next full reads
+            self.bridge.recheck(force=True)
+            self.reconcile()
+        after = self.board.get(task_id)
+        self.assertEqual((after.status, after.current_run_id), (task.status, task.current_run_id))
+        self.assertEqual(self.history(task_id), history)  # no block, no comment, no archive
+        self.assertEqual(self.comments(task_id), comments)
+        self.assertFalse(self.bridge.closed_in_linear(ISSUE, task_id))
+        self.assertEqual(self.authority.state(), "Done")  # Linear keeps the Done
+        # Nothing written to Linear: no state, no activity, no comment.
+        self.assertEqual(self.authority.state_writes, writes)
+        self.assertEqual(self.activities("session-1"), said)
+        self.assertEqual(len(self.authority.activity_records), records)
+        self.assertEqual(self.authority.comments.get(ISSUE, []), thread)
+        self.assertEqual(self.turns, [])
+
+    def done_by_webhook(self):
+        event = self.move_in_linear("Done", actor=self.MERGER)
+        self.bridge.handle_webhook(event)
+        # A later edit whose data still carries the Done, with no state change, is no closing hint either.
+        self.bridge.handle_webhook({**event, "updatedFrom": {"title": "Old title"}})
+
+    def done_unreported(self):
+        """Linear set Done but its webhook never arrived: only the recheck's batch read sees it."""
+        self.authority.issues[ISSUE]["state"] = {"id": "state-done", "name": "Done", "type": "completed"}
+
+    async def test_done_from_a_pr_merge_never_stops_running_work(self):
+        task_id = await self.work_in("running")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_by_webhook)
+
+    async def test_done_seen_only_by_the_recheck_never_stops_running_work(self):
+        task_id = await self.work_in("running")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_unreported)
+
+    async def test_done_from_a_pr_merge_leaves_work_in_review_alone(self):
+        task_id = await self.work_in("review")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_by_webhook)
+
+    async def test_done_seen_only_by_the_recheck_leaves_work_in_review_alone(self):
+        task_id = await self.work_in("review")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_unreported)
+
+    async def test_done_from_a_pr_merge_leaves_scheduled_work_alone(self):
+        task_id = await self.work_in("scheduled")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_by_webhook)
+
+    async def test_done_seen_only_by_the_recheck_leaves_scheduled_work_alone(self):
+        task_id = await self.work_in("scheduled")
+        self.assert_done_leaves_the_work_alone(task_id, self.done_unreported)
+
+    async def test_a_duplicate_issue_stops_the_running_worker_then_archives_its_task(self):
         task_id, run = await self.delegated_and_running()
         writes = list(self.authority.state_writes)
-        self.closed_in_linear("Done")
+        self.closed_in_linear("Duplicate")
+        events = self.board.history(task_id, 0)
+        self.assertEqual([event.kind for event in events][-3:], ["blocked", "commented", "archived"])
+        self.assertEqual((events[-3].run_id, events[-3].payload["reason"]),
+                         (run, "linear: stopped by closing the issue in Linear (Duplicate)"))
+        self.assertEqual(self.comments(task_id), [self.closing_comment("Duplicate")])
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Duplicate")
+        self.assertEqual(self.authority.state_writes, writes)
+        self.assertEqual(self.activities("session-1")[-1], ("response", self.CLOSED_NOTICE.format(state="Duplicate")))
+
+    async def test_a_cancel_no_webhook_reported_is_applied_by_the_recheck(self):
+        task_id, run = await self.delegated_and_running()
+        self.authority.issues[ISSUE]["state"] = {"id": "state-canceled", "name": "Canceled", "type": "canceled"}
+        self.bridge.recheck(force=True)
         events = self.board.history(task_id, 0)
         self.assertEqual([event.kind for event in events][-3:], ["blocked", "commented", "archived"])
         self.assertEqual(events[-3].run_id, run)
-        self.assertNotIn("completed", [event.kind for event in events])  # archived, never claimed as delivered
-        self.assertEqual(self.comments(task_id), [self.closing_comment("Done")])
-        self.reconcile()
-        self.assertEqual(self.authority.state(), "Done")
-        self.assertEqual(self.authority.state_writes, writes)
-        self.assertEqual(self.activities("session-1")[-1], ("response", self.CLOSED_NOTICE.format(state="Done")))
+        self.assertEqual(self.comments(task_id), [self.closing_comment("Canceled")])
 
     async def test_done_from_this_apps_own_closeout_leaves_the_finished_work_alone(self):
         task_id, run = await self.delegated_and_running()
