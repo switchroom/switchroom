@@ -341,8 +341,17 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         (task_id,) = [row["id"] for row in self.fixture.tasks()]
         with patch("time.time", return_value=now):
             self.bridge.handle_webhook(self.fixture.event("prompted", signal="stop", stamp=now + 0.1))  # still unbound
-            self.fixture.make_bridge().handle_webhook(self.fixture.event(stamp=now))  # the redelivery binds it
-        self.assertEqual(self.board.get(task_id).status, "blocked")
+            self.fixture.make_bridge().handle_webhook(self.fixture.event(stamp=now))  # the redelivery is refused
+        # HF-917 P3: the Stop is newer than the request, so the redelivered request is answered "not
+        # started" and binds nothing. The card its first attempt made stays parked (unassigned, so
+        # nothing dispatches it) until a later delegation creates by the same key and binds it.
+        self.assertIsNone(self.store.get(scenarios.ISSUE))
+        self.assertIn((self.board.get(task_id).status, self.board.get(task_id).assignee),
+                      (("ready", None), ("blocked", "default")))
+        from hermes_cli.kanban_db_dispatch import dispatch_once
+        with self.board.conn() as conn:
+            result = dispatch_once(conn, dry_run=True)
+        self.assertFalse([spawn for spawn in result.spawned if spawn[0] == task_id])
 
     def test_same_second_linear_followup_reaches_existing_native_run(self):
         now = int(time.time()) + 0.1
