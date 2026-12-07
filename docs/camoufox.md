@@ -126,6 +126,9 @@ adds the Bot Desktop behaviour without patching it:
   before a `screen_handoff`, no paid solving service), the human is still needed for approvals, payments,
   irreversible actions, consent and secrets, and how to handle popups in each browser
   (`browser_tabs`; in `browser_exec`, `list_tabs()`, `switch_tab()` and `close_tab()`).
+- `browser_click_at` clicks viewport coordinates through the Camofox server's coordinate click (real mouse
+  events). It exists for challenge checkboxes (Turnstile, reCAPTCHA, hCaptcha) inside cross-origin iframes,
+  which expose no ref in `browser_snapshot`.
 - The dock gets a Camoufox icon. It opens or raises the agent's own session (the same Camofox
   `userId` the agent uses), never a second browser.
 

@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 # Tools that can open a tab. A click, key press or script can start a popup; type and navigate
 # rarely do, so they get the immediate check only.
-ACTION_TOOLS = frozenset({"browser_click", "browser_press", "browser_type", "browser_console", "browser_navigate"})
+ACTION_TOOLS = frozenset({"browser_click", "browser_click_at", "browser_press", "browser_type", "browser_console", "browser_navigate"})
 POPUP_PRONE = frozenset({"browser_click", "browser_press", "browser_console"})
 # The server registers a popup from the page's ``popup`` event, which can land just after the click
 # route answers, so a popup-prone action polls the tab list this long before saying "no popup".
@@ -584,6 +584,49 @@ def browser_tabs(args: dict, task_id: Optional[str], scrub: Callable[[str, list[
         return _fail(f"browser_tabs {action} failed: {type(exc).__name__}")
 
 
+# ---- browser_click_at ----
+
+BROWSER_CLICK_AT_SCHEMA = {
+    "name": "browser_click_at",
+    "description": (
+        "Click the page at viewport coordinates (x, y), using real mouse events. Use it for a challenge widget "
+        "that exposes no ref in browser_snapshot, such as the Cloudflare Turnstile or reCAPTCHA checkbox inside "
+        "a cross-origin iframe: find the checkbox with browser_vision, click its centre, then re-check with "
+        "browser_vision. Prefer browser_click with a ref whenever the snapshot has one."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "x": {"type": "number", "description": "Viewport x, as read off the browser_vision screenshot."},
+            "y": {"type": "number", "description": "Viewport y, as read off the browser_vision screenshot."},
+        },
+        "required": ["x", "y"],
+        "additionalProperties": False,
+    },
+}
+
+
+def browser_click_at(args: dict, task_id: Optional[str]) -> str:
+    try:
+        x, y = float((args or {}).get("x")), float((args or {}).get("y"))
+    except (TypeError, ValueError):
+        return _fail("x and y must be numbers")
+    if not (0 <= x <= 10000 and 0 <= y <= 10000):
+        return _fail("x and y must be viewport coordinates")
+    if not (os.environ.get("CAMOFOX_URL") or "").strip():
+        return _fail("Camoufox is not configured on this agent.")
+    session = _session_for_tool(task_id)
+    if session is None or not session.get("tab_id"):
+        return _fail("No browser session. Call browser_navigate first.")
+    try:
+        _client(timeout=20.0).request("POST", f"/tabs/{_quote(session['tab_id'])}/click",
+                                      {"userId": session["user_id"], "coordinates": {"x": x, "y": y}})
+        return _dump({"success": True, "clicked_at": {"x": x, "y": y}})
+    except urllib.error.HTTPError as exc:
+        return _fail(f"Camoufox answered HTTP {exc.code} for the click")
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"browser_click_at failed: {type(exc).__name__}")
+
+
 # ---- screen handoff naming ----
 
 def _short_url(url: str, room: int) -> str:
@@ -647,5 +690,5 @@ def handoff_reason(reason: str, view: dict[str, str]) -> str:
 
 
 __all__ = ["ACTION_TOOLS", "BROWSER_TABS_SCHEMA", "adopt_focused_tab", "after_action", "before_action",
-           "browser_tabs", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
+           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_SCHEMA", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
            "remember", "settle_snapshot", "start_keepalive", "tracked_session"]
