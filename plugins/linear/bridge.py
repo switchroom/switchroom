@@ -40,6 +40,7 @@ HISTORY_PAGES = 5  # IssueHistory pages (50, then 100 entries each) read before 
 # Unconfirmed Stops retry on a doubling schedule (5 s, 10 s, 20 s ... then every 10 min), not every
 # 15 s for a day: about 150 tries before the 24 h park instead of about 5,800, still ahead of other work.
 STOP_RETRY_GAP = 600
+CAPTURE_RETRY_CAP = 300.0  # seconds: the longest wait before a refused native capture is tried again
 ISSUE_RECHECK_GAP = 30.0  # seconds: Issue webhooks for one tracked issue coalesce into at most one read per gap
 PUMP_AUTHORIZED_TTL = 300.0  # seconds: an idle native row re-proves specialist scope at most this often while pumping
 RECHECKED_STATUSES = ("running", "ready")  # the keepalive's states: finished or parked (blocked) work is not polled
@@ -3905,6 +3906,9 @@ class Bridge:
                     continue
                 if self._pump_quiescent(row, boards):
                     continue
+                refused_until = self.__dict__.setdefault("_capture_refused", {})  # issue -> retry time
+                if refused_until.get(row["issue_id"], -math.inf) > self.clock():
+                    continue  # The store refused this binding's capture: retried on its backoff (HF-917 P3)
                 # Loading or iterating one task's native history can fail just
                 # like decoding its task row. Keep that entire read/capture path
                 # inside this binding's boundary so later work and flush proceed.
@@ -3925,10 +3929,16 @@ class Bridge:
                         self._task_event(row, event, task.status, captured)
                         row = self.store.get(row["issue_id"])
                         if not row or row["last_event_id"] < event.id:
-                            break  # Retry this event before consuming any later one.
+                            # Retry this event before consuming any later one, on a saved backoff
+                            # (15 s doubling to 5 min), not on every tick (HF-917 P3, F08).
+                            refused_until[issue_id] = self.store.backoff_fail(
+                                f"capture:{issue_id}", self.clock(), cap=CAPTURE_RETRY_CAP)
+                            break
                         diag.native_event(event.kind, iss=issue_id, task=task_id, evt=event.id)
                     else:
                         caught_up = True
+                        if refused_until.pop(issue_id, None) is not None:
+                            self.store.backoff_clear(f"capture:{issue_id}")
                 except RateLimited:
                     raise
                 except Exception as exc:  # External native data cannot abort other bindings or flush.
@@ -5299,7 +5309,9 @@ class Bridge:
                                 if (current["payload"].get("native_history") is True and
                                         current["payload"].get("write_started") is False):
                                     row["_unattempted_history_deferred"] = True
-                                if not advisory(row):  # advisory rows get one try and retire instead
+                                if not advisory(row) or row.get("_unattempted_history_deferred"):
+                                    # Advisory rows get one try and retire instead, except deferred
+                                    # history notes, which wait their turn on the same backoff (HF-917 P3).
                                     # A guard that keeps holding a due row must not re-read Linear every tick.
                                     self.store.defer_guarded(row["id"], self.clock())
                             continue

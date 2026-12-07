@@ -206,7 +206,7 @@ class _State:
         self.maxima: dict[str, int] = dict.fromkeys(TICK_MAXIMA, 0)
         self.last_summary = None
         self.last_health = None
-        self.activity = 0  # monotonic: counted outcomes plus Linear requests, never reset by summaries
+        self.activity = 0  # monotonic: counted outcomes that moved something, never reset by summaries
 
 
 _state = _State()
@@ -505,16 +505,23 @@ def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[s
 
 # -- summaries ----------------------------------------------------------------
 
+# Outcomes that change nothing: a retry, a failure, a refusal or a hold is no reason to tick fast.
+_IDLE_OUTCOMES = frozenset({"retry", "failed", "refused", "held"})
+
+
 def count(name: str, n: int = 1) -> None:
     with _state.lock:
         _state.counters[name] = _state.counters.get(name, 0) + n
-        _state.activity += n
+        if name not in _IDLE_OUTCOMES:
+            _state.activity += n
 
 
 def activity() -> int:
-    """Monotonic count of reporting work done (counted outcomes and Linear requests) in this process.
+    """Monotonic count of reporting work done in this process: outcomes that moved something.
 
-    The reporting loop compares it across a tick: unchanged means the tick found nothing to do."""
+    The reporting loop compares it across a tick: unchanged means the tick found nothing to do.
+    Linear requests alone, retries and refusals are not work done (HF-917 P3, F08): a binding
+    the store keeps refusing must not hold the service at its fastest tick."""
     return _state.activity
 
 
@@ -580,8 +587,6 @@ def api_sent() -> None:
     tick = getattr(_tls, "tick_api", None)
     if tick is not None:
         tick[1] += 1
-    with _state.lock:
-        _state.activity += 1
 
 
 def tick_done(started: float, gauges: Callable[[], dict[str, Any]] | None = None) -> None:

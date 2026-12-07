@@ -764,8 +764,43 @@ class IdleTickTests(unittest.TestCase):
         self.assertFalse(bridge.tick(self.inbox))
         bridge.pump_kanban = Mock(side_effect=lambda: diag.count("events"))
         self.assertTrue(bridge.tick(self.inbox))
+        # HF-917 P3 (F08): Linear reads alone, retries and refusals are no work done; a binding
+        # the store keeps refusing must not hold the service at its fastest tick.
         bridge.pump_kanban = Mock(side_effect=diag.api_sent)
-        self.assertTrue(bridge.tick(None))
+        self.assertFalse(bridge.tick(None))
+        for idle in ("retry", "failed", "refused", "held"):
+            bridge.pump_kanban = Mock(side_effect=lambda name=idle: diag.count(name))
+            self.assertFalse(bridge.tick(None), idle)
+
+
+class DeferredHistoryTests(unittest.TestCase):
+    def test_a_deferred_history_note_waits_on_a_backoff_instead_of_every_tick(self):
+        # HF-917 P3 (F08): an unattempted native history thought that a send guard defers is
+        # neither retired nor re-read on every flush: it waits on the guard backoff like any row.
+        from contextlib import nullcontext
+        from linear_fake_api import Clock
+        from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        clock, store = Clock(), Store(Path(temp.name) / "state.db")
+        store.bind_native("issue-1", "task-1", "default", "default", at=0)
+        row_id = store.enqueue("activity", {"issue_id": "issue-1", "task_id": "task-1", "session_id": "session",
+                                            "content": {"type": "thought", "body": "Reading the ticket"},
+                                            "native_history": True, "write_started": False}, at=clock())
+        self.assertTrue(row_id)
+        bridge = Bridge(store, SimpleNamespace(), SimpleNamespace(), profile="alpha", clock=clock)
+        sends = []
+        def deferred(row):
+            sends.append(row["id"])
+            raise ProjectUpdateDeferred
+        with patch.object(bridge, "_send", side_effect=deferred), \
+                patch.object(bridge, "_authorize_outbox_effect", return_value=True), \
+                patch.object(bridge, "_optional_action_budget", side_effect=lambda row: nullcontext(True)):
+            for _ in range(10):
+                clock.now += 2
+                bridge.flush()
+        self.assertEqual(store.outbox_row(row_id)["state"], "pending")  # kept, not retired unsent
+        self.assertLessEqual(len(sends), 3, sends)
 
 
 if __name__ == "__main__":

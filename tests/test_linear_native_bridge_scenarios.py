@@ -1929,6 +1929,31 @@ class NativeBridgeScenarios(unittest.TestCase):
                 self.assertEqual(remote.state(ISSUE), "Done")
                 self.assertEqual(self.board.get(task_id).status, "done")
 
+    def test_a_refused_capture_backs_off_and_lets_the_service_go_idle(self):
+        # HF-917 P3 (F08): a capture the store refuses (a held issue, a changed owner) is retried on
+        # a saved backoff, not re-read every tick, and reads alone do not keep the service busy.
+        clock, remote, reporter, task_id = self.reporting_fixture("refused-capture")
+        reporter.flush()
+        self.native_progress(clock, task_id)
+        reporter.pump_kanban()
+        reporter.flush()
+        with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
+            self.checkpoint(conn, task_id, "worker", "Progress whose capture the store refuses")
+        cursor = reporter.store.get(ISSUE)["last_event_id"]
+        with patch.object(reporter.store, "capture_event", return_value=False) as capture:
+            requests, busy = len(remote.requests), []
+            for _ in range(10):
+                clock.now += 2
+                busy.append(reporter.tick())
+            refusals = capture.call_count
+        self.assertEqual(reporter.store.get(ISSUE)["last_event_id"], cursor)  # nothing was consumed
+        self.assertLessEqual(refusals, 2, refusals)
+        self.assertLessEqual(len(remote.requests) - requests, 2, remote.requests[requests:])
+        self.assertFalse(any(busy[2:]), busy)
+        clock.now += 3600
+        reporter.tick()  # once the store accepts it again, the event is captured
+        self.assertGreater(reporter.store.get(ISSUE)["last_event_id"], cursor)
+
     def test_failed_completion_capture_does_not_consume_later_events_or_other_bindings(self):
         import uuid
         from hermes_fleet_linear_plugin.api import LinearAPI
