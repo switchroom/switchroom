@@ -1,0 +1,39 @@
+name: Switchroom release tools
+description: >-
+  Give a calling job this repository's release scripts at the exact commit the
+  caller pinned. The Agent repository's Fork Agent Image and Release Handoff
+  workflows use it as switchroom/switchroom/.github/actions/release-tools@<sha>
+  and run python3 "$path/<script>", so the gate, SBOM, publication and pin-PR
+  logic lives once, here, next to the Fleet manifest reader and writer.
+  GitHub fetches the whole repository at that commit for the action, so the
+  scripts are the reviewed bytes of the pinned commit, never a moving branch.
+  The step itself only resolves and checks the directory; it reads no
+  credentials and writes nothing outside $GITHUB_OUTPUT.
+
+outputs:
+  path:
+    description: Absolute path of this commit's scripts/ directory.
+    value: ${{ steps.locate.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Locate pinned release scripts
+      id: locate
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir=$(cd "$GITHUB_ACTION_PATH/../../../scripts" && pwd -P)
+        # Every script an Agent release workflow calls. A missing one fails
+        # here, before any build, rather than halfway through a publication.
+        for script in \
+          verify-exact-main-ci.py \
+          compact-spdx-sbom.py \
+          extract-pushed-image-digest.py \
+          verify-remote-image-config.py \
+          emit-agent-image-manifest.py \
+          open-agent-pin-pr.py
+        do
+          test -f "$dir/$script" || { echo "::error::release tool $script missing at $dir"; exit 1; }
+        done
+        echo "path=$dir" >> "$GITHUB_OUTPUT"
