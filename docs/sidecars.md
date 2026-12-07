@@ -110,6 +110,12 @@ egress network no agent joins for the one-time weight download, and point the
 agents at `HERMES_KOKORO_SIDECAR_URL=http://voice:8126` with the same token as
 its `VOICE_SIDECAR_TOKEN`.
 
+Speech synthesis hands its spare GPU memory back after every reply, so the
+sidecar's idle footprint stays at what the models need instead of growing
+until the card is full. Its synthesis memory is capped at 3 GiB
+(`VOICE_TTS_GPU_MEM_LIMIT_MB`, `0` for no cap); `VOICE_TTS_ARENA_SHRINK=0`
+turns the hand-back off.
+
 Its pronunciation fixes live in `sidecars/kokoro/overrides.json`. Each entry
 lists how speech-to-text should hear it, and CI speaks every entry and
 transcribes it back. To find the next words to fix, the sidecar counts the
