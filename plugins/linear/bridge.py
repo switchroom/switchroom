@@ -1515,14 +1515,33 @@ class Kanban:
         run = self.kb.Run.from_row(row)
         run.metadata = metadata
         return run
-    def block(self, task_id: str, reason: str, *, run_id: int | None = None, issue: dict | None = None,
-              event_id: int | None = None) -> bool:
-        """Upstream's plain ``block_task``, fenced on the current run id and, when given, on the newest event."""
+    def block(self, task_id: str, reason: str, *, run_id: int | None = None, issue: dict | None = None) -> bool:
+        """Upstream's plain ``block_task``, fenced only on the current run id (no event guard)."""
         with self.conn() as conn:
             if issue is not None:
                 require_task_issue_scope(self.require_task(task_id), issue)
-            return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id,
-                                      expected_event_id=event_id)
+            return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id)
+
+    def block_scheduled_park(self, task_id: str, reason: str, expected_event_id: int) -> bool:
+        """Hand a scheduled park to a person: a needs_input block while the park's newest event is
+        still ``expected_event_id``, so a Stop, answer or resume read since wins.
+
+        Upstream's keywords only (the one fork-guarded call site is ``resume_pr_park``), so the event
+        check is a read just before the block, as in ``resume_wait``. Residual race: something landing
+        in that short window is overtaken by this block, which only parks the task for a person. A
+        core whose block refuses scheduled work (pure upstream) gets there through its plain unblock."""
+        def unchanged(conn) -> bool:
+            newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+            status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return newest == expected_event_id and status is not None and status["status"] == "scheduled"
+        with self.conn() as conn:
+            if not unchanged(conn):
+                return False
+            if self.kb.block_task(conn, task_id, reason=reason, kind="needs_input"):
+                return True
+            if not unchanged(conn) or not self.kb.unblock_task(conn, task_id):
+                return False
+            return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
 
     def pristine_hold(self, task_id: str) -> int | None:
         """The hold of a task we created and nothing touched since, else None: its ``created`` event
@@ -4663,10 +4682,10 @@ class Bridge:
                and waits.parse_event(event.kind, native_event_payload(event))) > waits.WAIT_MAX_PARKS:
             if last.kind == "scheduled":
                 # Core has no timer for a scheduled park, so nothing would ever move it, and Linear would
-                # keep showing it as working. Hand it to a person, visibly: a guarded needs_input block.
-                if authorize() and adapter.block(  # out of scope or revoked: it stays as it is
+                # keep showing it as working. Hand it to a person, visibly: a needs_input block.
+                if authorize() and adapter.block_scheduled_park(  # out of scope or revoked: it stays as it is
                         task.id, f"This work has waited and resumed itself {waits.WAIT_MAX_PARKS} times, the limit, "
-                        "so it stopped waiting. It needs a person to decide what to do next.", event_id=events[-1].id):
+                        "so it stopped waiting. It needs a person to decide what to do next.", events[-1].id):
                     diag.transition("external_wait.resume", "applied", "park_limit_blocked", key=marker, **fields)
                 return None
             limit, first = self.store.native_intent_prepare(f"park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})

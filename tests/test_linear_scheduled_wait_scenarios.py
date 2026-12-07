@@ -328,15 +328,19 @@ class ScheduledWaitScenarios(unittest.TestCase):
         task = self.task()
         self.assertEqual((task.status, task.assignee), ("blocked", "default"))
 
-    def test_the_twenty_first_scheduled_park_is_handed_to_a_person_visibly(self):
-        # HF-917 P3 fix round 1: Core has no timer for a scheduled park, so past the resume cap
-        # only a person can move it. It must not sit scheduled while Linear shows In Progress.
+    def park_past_the_cap(self):
+        """Park and time out until the bridge stops resuming: WAIT_MAX_PARKS resumes, then one more park."""
         for _ in range(waits.WAIT_MAX_PARKS + 1):
             if self.task().status != "ready" and len([e for e in self.events() if e.kind == "scheduled"]):
                 break
             self.park("Waits on: LIFE-646 within 1m")
             self.advance(600)  # past the window floor: the wait times out and resumes
             self.pump_after_gap()
+
+    def test_the_twenty_first_scheduled_park_is_handed_to_a_person_visibly(self):
+        # HF-917 P3 fix round 1: Core has no timer for a scheduled park, so past the resume cap
+        # only a person can move it. It must not sit scheduled while Linear shows In Progress.
+        self.park_past_the_cap()
         self.assertEqual(self.task().status, "blocked")
         events = self.events()
         self.assertEqual(len([e for e in events if e.kind == "scheduled"]), waits.WAIT_MAX_PARKS + 1)
@@ -350,6 +354,44 @@ class ScheduledWaitScenarios(unittest.TestCase):
             self.pump_after_gap(3600)
         self.assertEqual(len([e for e in self.events() if e.kind == "blocked"]), 1)
         self.assertEqual(self.task().status, "blocked")
+
+    def test_the_park_cap_block_uses_upstream_keywords_and_reaches_a_person_on_pure_upstream(self):
+        # HF-917 P3 fix round 2: the cap block passes no fork-only keyword (pure upstream rejects
+        # them), and where Core's block refuses scheduled work (pure upstream only blocks running or
+        # ready work) it still ends blocked for a person, through upstream's plain unblock.
+        fork_only = {"expected_event_id", "request_id", "count_recurrence", "source", "notify_target", "transient_hold"}
+        block, unblock = kb.block_task, kb.unblock_task
+        def upstream_block(conn, task_id, **kwargs):
+            self.assertFalse(fork_only & set(kwargs), kwargs)
+            if conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()["status"] == "scheduled":
+                return False  # upstream: AND status IN ('running', 'ready')
+            return block(conn, task_id, **kwargs)
+        def upstream_unblock(conn, task_id, **kwargs):
+            self.assertFalse(fork_only & set(kwargs), kwargs)
+            return unblock(conn, task_id, **kwargs)
+        with patch.object(self.board.kb, "block_task", upstream_block), patch.object(self.board.kb, "unblock_task", upstream_unblock):
+            self.park_past_the_cap()
+        self.assertEqual(self.task().status, "blocked")
+        [stop] = [e for e in self.events() if e.kind == "blocked"]
+        self.assertEqual(stop.payload.get("kind"), "needs_input")
+        self.assertIn(str(waits.WAIT_MAX_PARKS), stop.payload.get("reason"))
+        self.advance(10)
+        self.reporter.flush()
+        self.assertNotEqual(self.remote.state(ISSUE), "In Progress")
+
+    def test_the_park_cap_block_yields_to_anything_newer_than_the_park_it_read(self):
+        # HF-917 P3 fix round 2: the cap block is fenced by a read of the newest event, so a Stop,
+        # answer or resume that landed after the park was read wins and the park is left alone.
+        self.park("Waits on: LIFE-646")
+        self.assert_parked()
+        newest = self.events()[-1].id
+        with self.board.conn() as conn:
+            kb.add_comment(conn, self.task_id, "person", "Hold on, I will look at this.")
+        self.assertFalse(self.board.block_scheduled_park(self.task_id, "limit", newest))
+        self.assert_parked()
+        self.assertTrue(self.board.block_scheduled_park(self.task_id, "limit", self.events()[-1].id))
+        self.assertEqual((self.task().status, self.events()[-1].kind), ("blocked", "blocked"))
+        self.assertFalse(self.board.block_scheduled_park(self.task_id, "limit", self.events()[-1].id))  # not scheduled
 
     def test_delivery_wait_resumes_once_the_mounted_file_carries_the_change(self):
         self.park("Merged; needs bundle delivery.\nDelivery gate: demo/mod.py contains NEW_SYMBOL")
