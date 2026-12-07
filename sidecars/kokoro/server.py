@@ -248,6 +248,47 @@ TTS_MAX_PHONEMES = max(1, min(TTS_MAX_PHONEMES_CEILING, TTS_MAX_PHONEMES_REQUEST
 # chunked internally). 256KB ≈ ~40k chars of UTF-8 — far above any real reply.
 TTS_MAX_BODY_BYTES = int(os.environ.get("VOICE_TTS_MAX_BODY_BYTES", str(256 * 1024)))
 TTS_SAMPLE_RATE = 24000  # Kokoro always emits 24kHz mono float PCM.
+# ── GPU memory for the TTS onnxruntime session ─────────────────────────
+# Kokoro's decoder allocates tensors sized by each batch's audio length, so
+# every request asks the CUDA arena for different-sized buffers. With ORT's
+# defaults (kNextPowerOfTwo extension, no shrinkage) the arena keeps its
+# high-water mark forever and fragments: on the 8 GB card the sidecar grew to
+# ~7.5 GiB in a day and then failed 63-190 MB decoder allocations, which 500s
+# the whole /tts request and drops the voice reply.
+#
+# kSameAsRequested extends by exactly what a batch needs, and the per-run
+# `memory.enable_memory_arena_shrinkage=gpu:0` hands unused arena chunks back
+# to CUDA after every batch, so idle VRAM returns to the post-load footprint
+# (measured: 594 MiB idle vs a baseline that only climbs; +~5% TTS latency;
+# audio same length and within the decoder's own run-to-run noise).
+# VOICE_TTS_ARENA_SHRINK=0 restores the old behaviour.
+#
+# VOICE_TTS_GPU_MEM_LIMIT_MB caps the TTS arena so it can never take the card
+# from STT or other GPU users. One <=500-phoneme batch peaks at ~1.3 GiB of
+# arena (weights included), so 3072 leaves >2x margin. 0 = no cap.
+TTS_ARENA_SHRINK = os.environ.get("VOICE_TTS_ARENA_SHRINK", "1").strip().lower() not in (
+    "0", "false", "no", "off", ""
+)
+_TTS_GPU_MEM_LIMIT_DEFAULT_MB = 3072
+
+
+def _parse_tts_gpu_mem_limit_mb(raw: str | None) -> int:
+    """A typo here must not stop the voice sidecar starting: fall back to the
+    default cap. Negative values mean "no cap", like 0."""
+    if raw is None or not raw.strip():
+        return _TTS_GPU_MEM_LIMIT_DEFAULT_MB
+    try:
+        return max(0, int(raw.strip()))
+    except ValueError:
+        print(
+            f"voice-sidecar: VOICE_TTS_GPU_MEM_LIMIT_MB={raw!r} is not an integer; "
+            f"using {_TTS_GPU_MEM_LIMIT_DEFAULT_MB}",
+            file=sys.stderr, flush=True,
+        )
+        return _TTS_GPU_MEM_LIMIT_DEFAULT_MB
+
+
+TTS_GPU_MEM_LIMIT_MB = _parse_tts_gpu_mem_limit_mb(os.environ.get("VOICE_TTS_GPU_MEM_LIMIT_MB"))
 
 # Watch the physical operation in each lane, independently of HTTP timeouts.
 # A full/expired queue never counts as a native-call wedge. A physical call
@@ -489,6 +530,32 @@ def _fetch_weight(url: str, dest: str, expect_sha: str) -> None:
     os.replace(tmp, dest)
 
 
+def _tts_cuda_provider_options() -> dict:
+    """CUDAExecutionProvider options for the TTS session (see
+    TTS_ARENA_SHRINK / TTS_GPU_MEM_LIMIT_MB above). Values are strings, the
+    form onnxruntime documents for provider options."""
+    opts = {"arena_extend_strategy": "kSameAsRequested"}
+    if TTS_GPU_MEM_LIMIT_MB:
+        opts["gpu_mem_limit"] = str(TTS_GPU_MEM_LIMIT_MB * 1024 * 1024)
+    return opts
+
+
+def _shrink_arena_after_run(sess, shrink_options) -> None:
+    """Make every `sess.run` hand unused CUDA arena chunks back after it ends.
+
+    kokoro-onnx calls `self.sess.run(None, inputs)` with no RunOptions, so the
+    shrink option is attached here, on the session instance, and applies to
+    every call path (OGG and PCM stream alike). An explicit caller-supplied
+    RunOptions is respected unchanged."""
+    shrink_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    plain_run = sess.run
+
+    def run(output_names, input_feed, run_options=None, **kwargs):
+        return plain_run(output_names, input_feed, run_options or shrink_options, **kwargs)
+
+    sess.run = run
+
+
 def _build_tts_session(model_path: str):
     """Build the Kokoro onnxruntime InferenceSession, preferring the GPU.
 
@@ -511,11 +578,22 @@ def _build_tts_session(model_path: str):
     want = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
             if p in available]
     if "CUDAExecutionProvider" in want:
+        cuda_opts = _tts_cuda_provider_options()
+        providers = [
+            ("CUDAExecutionProvider", cuda_opts) if p == "CUDAExecutionProvider" else p
+            for p in want
+        ]
         try:
-            sess = rt.InferenceSession(model_path, providers=want)
+            sess = rt.InferenceSession(model_path, providers=providers)
             active = sess.get_providers()
             if "CUDAExecutionProvider" in active:
                 _log(f"TTS onnxruntime session ACTIVE on GPU (providers={active})")
+                _log(
+                    f"TTS CUDA arena: options={cuda_opts}, "
+                    f"shrink-after-run={'ON' if TTS_ARENA_SHRINK else 'OFF'}"
+                )
+                if TTS_ARENA_SHRINK:
+                    _shrink_arena_after_run(sess, rt.RunOptions())
                 return sess
             _log(
                 "TTS CUDAExecutionProvider requested but not active "

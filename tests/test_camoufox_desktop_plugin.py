@@ -149,7 +149,8 @@ class PluginTests(unittest.TestCase):
         (section_id, text, position), = ctx.sections
         self.assertEqual(section_id, "camoufox-desktop.browsers")
         self.assertEqual(position, "after_memory")
-        for phrase in ("Camoufox is the primary browser", "browser_exec is the backup", "CAPTCHA"):
+        for phrase in ("Camoufox is the primary browser", "browser_exec is the backup", "CAPTCHA",
+                       "yourself", "challenge not cleared after 2 tries", "paid or third-party", "browser_vault"):
             self.assertIn(phrase, text)
         key_file = self.home / "camofox-browser" / "access-key"
         self.assertEqual(os.environ["CAMOFOX_API_KEY"], key_file.read_text().strip())
