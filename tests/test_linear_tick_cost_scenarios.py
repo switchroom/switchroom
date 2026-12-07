@@ -266,7 +266,7 @@ class MissedCloseScenarios(unittest.TestCase):
                                       LinearAPI(lambda: "synthetic", endpoint=self.remote.url, clock=self.clock),
                                       self.board, profile="default", clock=self.clock)
         self.tasks, self.runs = {}, {}
-        for number, name in enumerate(("blocked", "scheduled", "running", "ready", "live"), start=1):
+        for number, name in enumerate(("blocked", "scheduled", "running", "ready", "live", "stopped"), start=1):
             self.remote.add_issue(f"issue-{name}", f"OPS-{number}", project=None)
             with self.board.conn() as conn:
                 task = native.kb.create_task(conn, title=f"Native {name} work", assignee="default")
@@ -297,24 +297,26 @@ class MissedCloseScenarios(unittest.TestCase):
     def test_a_missed_close_is_caught_with_one_read_for_every_open_binding(self):
         self.remote.set_state("issue-blocked", "Canceled")
         self.remote.issues["issue-scheduled"]["state"] = {"id": "st-duplicate", "name": "Duplicate", "type": "duplicate"}
-        self.remote.set_state("issue-running", "Done")  # a person's Done while its worker runs
+        self.remote.set_state("issue-running", "Done")  # a person's Done while its worker runs: it keeps working
+        self.remote.set_state("issue-stopped", "Canceled")  # a Cancel while its worker runs: that does stop it
         with self.requests() as made:
             self.reporter.recheck(force=True)
-        self.assertEqual(made, ["query IssueStates"])  # one read for five open bindings, not one per row
-        self.assertEqual(self.statuses(), {"blocked": "archived", "scheduled": "archived", "running": "archived",
-                                           "ready": "ready", "live": "running"})
-        stops = [event.run_id for event in self.board.history(self.tasks["running"], 0) if event.kind == "blocked"]
-        self.assertEqual(stops, [self.runs["running"]])  # its worker's run was stopped before the archive
+        self.assertEqual(made, ["query IssueStates"])  # one read for six open bindings, not one per row
+        self.assertEqual(self.statuses(), {"blocked": "archived", "scheduled": "archived", "running": "running",
+                                           "ready": "ready", "live": "running", "stopped": "archived"})
+        for name, expected in (("running", []), ("stopped", [self.runs["stopped"]])):
+            stops = [event.run_id for event in self.board.history(self.tasks[name], 0) if event.kind == "blocked"]
+            self.assertEqual(stops, expected)  # only the Canceled worker's run was stopped before the archive
         with self.requests() as made:
-            self.reporter.recheck(force=True)  # the two still-open bindings: still one read
+            self.reporter.recheck(force=True)  # the three still-open bindings: still one read
         self.assertEqual(made, ["query IssueStates"])
         for _ in range(2):
             self.reporter.pump_kanban()
             self.reporter.flush()
-        self.assertEqual([self.remote.state(f"issue-{name}") for name in ("blocked", "scheduled", "running")],
-                         ["Canceled", "Duplicate", "Done"])  # nothing written back: each person's state stands
+        self.assertEqual([self.remote.state(f"issue-{name}") for name in ("blocked", "scheduled", "running", "stopped")],
+                         ["Canceled", "Duplicate", "Done", "Canceled"])  # nothing written back: each person's state stands
         with self.board.conn() as conn:
-            for name in ("ready", "live"):
+            for name in ("ready", "live", "running"):
                 self.assertTrue(native.kb.archive_task(conn, self.tasks[name]))
         with self.requests() as made:
             self.reporter.recheck(force=True)
