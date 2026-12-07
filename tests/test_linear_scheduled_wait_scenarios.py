@@ -286,6 +286,30 @@ class ScheduledWaitScenarios(unittest.TestCase):
             self.assertIsNotNone(kb.claim_review_task(conn, self.task_id))
         self.assert_quiet()
 
+    def test_a_reviewers_ci_wait_never_shows_in_progress(self):
+        # HF-917 P3 fix round 1: the In Progress mapping for a CI wait is the implementer's; a
+        # same-card review run parked on CI stays In Review, while parked and once resumed.
+        self.claim()
+        with self.board.conn() as conn:
+            self.assertTrue(kb.request_review(conn, self.task_id, summary="ready",
+                                              expected_run_id=self.task().current_run_id))
+        self.reporter.pump_kanban()
+        self.advance(10)
+        self.reporter.flush()
+        self.assertEqual(self.remote.state(ISSUE), "In Review")
+        progress = next(s["id"] for s in self.remote.issues[ISSUE]["team"]["states"]["nodes"] if s["name"] == "In Progress")
+        seen = len(self.remote.history[ISSUE])
+        self.park(review=True)
+        self.assert_parked()
+        self.assertEqual(self.remote.state(ISSUE), "In Review")
+        self.github.run(1, "CI")
+        self.pump_after_gap()
+        self.advance(10)
+        self.reporter.flush()
+        self.assertEqual(self.task().status, "review")
+        self.assertEqual(self.remote.state(ISSUE), "In Review")
+        self.assertNotIn(progress, [entry["toStateId"] for entry in self.remote.history[ISSUE][seen:]])
+
     def test_a_stop_during_a_reviewer_resume_wins_and_keeps_the_assignee(self):
         self.claim()
         with self.board.conn() as conn:
@@ -303,6 +327,29 @@ class ScheduledWaitScenarios(unittest.TestCase):
             self.pump_after_gap()
         task = self.task()
         self.assertEqual((task.status, task.assignee), ("blocked", "default"))
+
+    def test_the_twenty_first_scheduled_park_is_handed_to_a_person_visibly(self):
+        # HF-917 P3 fix round 1: Core has no timer for a scheduled park, so past the resume cap
+        # only a person can move it. It must not sit scheduled while Linear shows In Progress.
+        for _ in range(waits.WAIT_MAX_PARKS + 1):
+            if self.task().status != "ready" and len([e for e in self.events() if e.kind == "scheduled"]):
+                break
+            self.park("Waits on: LIFE-646 within 1m")
+            self.advance(600)  # past the window floor: the wait times out and resumes
+            self.pump_after_gap()
+        self.assertEqual(self.task().status, "blocked")
+        events = self.events()
+        self.assertEqual(len([e for e in events if e.kind == "scheduled"]), waits.WAIT_MAX_PARKS + 1)
+        [stop] = [e for e in events if e.kind == "blocked"]
+        self.assertEqual(stop.payload.get("kind"), "needs_input")
+        self.assertIn(str(waits.WAIT_MAX_PARKS), stop.payload.get("reason"))
+        self.advance(10)
+        self.reporter.flush()
+        self.assertNotEqual(self.remote.state(ISSUE), "In Progress")
+        for _ in range(3):  # said once: later passes add nothing
+            self.pump_after_gap(3600)
+        self.assertEqual(len([e for e in self.events() if e.kind == "blocked"]), 1)
+        self.assertEqual(self.task().status, "blocked")
 
     def test_delivery_wait_resumes_once_the_mounted_file_carries_the_change(self):
         self.park("Merged; needs bundle delivery.\nDelivery gate: demo/mod.py contains NEW_SYMBOL")

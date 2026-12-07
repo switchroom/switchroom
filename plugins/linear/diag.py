@@ -121,7 +121,7 @@ REASONS = frozenset({
     "legacy_closeout",
     # work core's open-PR guard parked, resumed once that PR merges or closes (_resume_pr_park)
     "pr_park_resolved", "pr_park_resumed", "pr_park_changed", "pr_park_no_pr", "pr_open", "pr_unreadable",
-    "external_wait_resumed", "issue_open", "issue_unreadable", "delivery_pending", "ci_pending", "park_limit", "wait_changed", "readback_matches",
+    "external_wait_resumed", "issue_open", "issue_unreadable", "delivery_pending", "ci_pending", "park_limit", "park_limit_blocked", "wait_changed", "readback_matches",
     # native scheduled waits and unassigned creation holds (HF-889)
     "issue_dropped", "wait_retry", "wait_timed_out", "default_assignee_hold",
 })
