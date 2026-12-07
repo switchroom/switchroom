@@ -586,9 +586,10 @@ class ContentActionTests(unittest.TestCase):
         with self.assertRaises(LinearError):
             self.bridge._send(self.row())
         self.remote.issues['issue-1']['description'] = 'Human changed this after send'
-        self.bridge.store = Store(self.path)
-        with self.assertRaises(LinearError):
-            self.bridge._send(self.row())
+        self.bridge.store = self.store = Store(self.path)
+        # HF-917 P3: the retry reads Linear, sees a person's edit and settles ours as superseded.
+        self.assertFalse(self.bridge._send(self.row()))
+        self.assertTrue(self.row()['payload'].get('superseded'))
         self.assertEqual(len(self.mutations()), 1)
         self.assertEqual(self.remote.issues['issue-1']['description'], 'Human changed this after send')
 
@@ -787,9 +788,12 @@ class ContentActionTests(unittest.TestCase):
         self.remote.set_delegate('issue-1', OTHER)
         self.store.put('issue-1', 'chat', 'successor')
         self.clock.now += 3601
-        self.assertEqual(self.bridge.flush(), 0)
-        self.assertEqual(self.row()['state'], 'failed')
-        self.assertTrue(self.store.issue_reconciliation_blocked('issue-1'))
+        # HF-917 P3: the retry settles the receipt as superseded by the person's edit (kept, not
+        # erased or rewritten), and the issue is not frozen for an operator.
+        self.bridge.flush()
+        self.assertTrue(self.row()['payload'].get('superseded'))
+        self.assertFalse(self.store.issue_reconciliation_blocked('issue-1'))
+        self.assertEqual(self.remote.issues['issue-1']['description'], 'Human edit')
         self.assertEqual(len(self.mutations()), 1)
 
     def test_warning_does_not_transform_long_content(self):

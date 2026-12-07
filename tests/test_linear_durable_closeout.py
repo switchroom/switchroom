@@ -728,10 +728,15 @@ class DurableCloseoutTests(unittest.TestCase):
                 now[0] = 100
                 restarted = Bridge(Store(bridge.store.path), bridge.api, bridge.kanban,
                                    profile='synthetic', clock=lambda: now[0])
-                self.assertEqual(restarted.flush(), 0)
+                restarted.flush()
                 self.assertEqual(authority.issues[ISSUE]['description'], 'Human acceptance and scope')
                 self.assertEqual(len(writes), int(boundary == 'lost_response'))
-                self.assertNotEqual(restarted.store.outbox_row(row_id)['state'], 'sent')
+                row = restarted.store.outbox_row(row_id)
+                if boundary == 'lost_response':  # HF-917 P3: settled as superseded by the person's edit
+                    self.assertTrue(row['payload'].get('superseded'))
+                    self.assertFalse(restarted.store.issue_reconciliation_blocked(ISSUE))
+                else:
+                    self.assertNotEqual(row['state'], 'sent')
                 self.assertEqual(restarted.kanban.creates, [])
 
 
