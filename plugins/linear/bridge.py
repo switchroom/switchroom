@@ -5921,10 +5921,15 @@ class Bridge:
             return self._send_delegate(row)
         if kind == "description" and (payload.get("write_started") or
                 (row["attempts"] and "write_started" not in payload)):
+            # A retry reads Linear instead of freezing the issue (HF-917 P3, F09): our text there
+            # means it landed; the text we expected to replace means it did not, so it is applied
+            # again below under the usual guards; anything else is a person's edit, which wins.
             current = self._effect_issue(payload["issue_id"])
-            if not markdown_matches(current.get("description"), payload["body"]):
-                raise LinearError("Prior description write is uncertain; remote description differs, reconcile manually", retryable=False)
-            return True  # read-only settlement, even if the human changed ownership since send
+            if markdown_matches(current.get("description"), payload["body"]):
+                return True  # read-only settlement, even if the human changed ownership since send
+            if current.get("description") != payload.get("expected_description"):
+                self.store.rewrite(row["id"], {**payload, "superseded": True}, row["next_at"])
+                return diag.because("human_edit")
         release_status = self.store.outbox_row(payload.get("requires_status_id", ""))
         if release_status and release_status["payload"].get("release") and self.store.superseded(release_status): return diag.because("release_superseded")
         if kind == "status" and payload.get("issue_write_receipt"):
@@ -5937,14 +5942,14 @@ class Bridge:
             return diag.because("obsolete_progress")
         if kind == "status":
             if payload.get("write_started") or (row["attempts"] and "write_started" not in payload):
-                self.store.hold_terminal(row["id"])
-                if not payload.get("reported"):
-                    try:
-                        self._alert_uncertain_terminal(row)
-                        self.store.report(row["id"])
-                    except Exception:
-                        log.exception("linear: uncertain terminal alert delivery failed")
-                self._hold_terminal(row, "Prior terminal send has an uncertain outcome; reconcile before another mutation")
+                # A retry reads Linear instead of freezing the issue (HF-917 P3, F09): already at
+                # the target state, it is settled as sent; otherwise the usual checks below decide
+                # (a person's routing change since wins, else the state is written again).
+                issue = self._effect_issue(payload["issue_id"])
+                target = self.state_id(issue, payload["state"]) if payload.get("state") else None
+                if (target and (issue.get("state") or {}).get("id") == target
+                        and not payload.get("claim") and not payload.get("release")):
+                    return diag.skip("same_state")
             if "write_started" not in payload:
                 payload["write_started"] = False
                 self.store.rewrite(row["id"], payload, row["next_at"])

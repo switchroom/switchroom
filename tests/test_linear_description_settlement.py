@@ -123,14 +123,65 @@ class DescriptionSettlementTests(unittest.TestCase):
         return [q for q in self.remote.requests if q.startswith('mutation')]
 
     def wedge(self):
-        """A lost response, then a human edit: the remote outcome is genuinely unknown."""
+        """A row an older build froze: a lost response, then a human edit, held for an operator.
+
+        Current builds settle such a retry themselves (see the self-healing tests below); rows
+        already held by an older build stay listed and resolvable."""
+        self.assertTrue(self.invoke()['ok'])
+        self.remote.lose_next_response = True
+        self.assertEqual(self.bridge.flush(), 0)
+        self.remote.issues['issue-1']['description'] = 'Human changed this after send'
+        self.store.hold_terminal(self.request_id)
+        self.store.mark(self.request_id, 'failed')
+        self.clock.now += 3601
+        self.bridge.flush()
+        self.assertTrue(self.store.issue_reconciliation_blocked('issue-1'))
+
+    def fail_next_mutation(self):
+        """The next mutation fails before Linear applies it (a 503): sent, but with no effect."""
+        original = self.remote.handle
+        def handle(query, variables):
+            if 'mutation' in query:
+                self.remote.handle = original
+                self.remote.requests.append(query.split('(')[0].split('{')[0].strip())
+                return 503, {}, {'errors': [{'message': 'service unavailable'}]}
+            return original(query, variables)
+        self.remote.handle = handle
+
+    def test_lost_response_then_human_edit_settles_as_superseded_without_freeze(self):
+        # HF-917 P3 (F09): the retry reads Linear. A person changed the description since our
+        # request, so our write is settled as superseded: their text stays, nothing is frozen.
         self.assertTrue(self.invoke()['ok'])
         self.remote.lose_next_response = True
         self.assertEqual(self.bridge.flush(), 0)
         self.remote.issues['issue-1']['description'] = 'Human changed this after send'
         self.clock.now += 3601
         self.bridge.flush()
-        self.assertTrue(self.store.issue_reconciliation_blocked('issue-1'))
+        row = self.row()
+        self.assertEqual(row['state'], 'sent')
+        self.assertEqual(row['payload'].get('applied'), 0)
+        self.assertTrue(row['payload'].get('superseded'))
+        self.assertFalse(self.store.issue_reconciliation_blocked('issue-1'))
+        self.assertEqual(self.remote.issues['issue-1']['description'], 'Human changed this after send')
+        self.assertEqual(len(self.mutations()), 1)  # no second write over the person's text
+        reply = self.invoke('update_description', request_id=str(uuid.uuid4()),
+                            expected_description='Human changed this after send')
+        self.assertTrue(reply['ok'], reply)
+
+    def test_unapplied_attempt_is_reapplied_when_the_description_is_unchanged(self):
+        # HF-917 P3 (F09): the first send failed before Linear applied it. The retry reads the
+        # description, finds it still as requested before, and applies the write once.
+        self.assertTrue(self.invoke()['ok'])
+        self.fail_next_mutation()
+        self.assertEqual(self.bridge.flush(), 0)
+        self.assertIs(self.row()['payload'].get('write_started'), True)
+        self.clock.now += 3601
+        self.assertEqual(self.bridge.flush(), 1)
+        self.assertEqual(self.row()['state'], 'sent')
+        self.assertEqual(self.row()['payload'].get('applied'), 1)
+        self.assertTrue(markdown_matches(self.remote.issues['issue-1']['description'], CHECKED))
+        self.assertEqual(len(self.mutations()), 2)
+        self.assertFalse(self.store.issue_reconciliation_blocked('issue-1'))
 
     def test_canonicalised_checkbox_settles_without_alert_or_wedge(self):
         self.assertTrue(self.invoke()['ok'])

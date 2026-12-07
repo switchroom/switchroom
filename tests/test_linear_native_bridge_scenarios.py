@@ -1882,6 +1882,53 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertFalse(any(row["payload"].get("state") == "done" for row in reporter.store.pending()))
         self.assertEqual(self.board.get(task_id).status, "done")
 
+    @staticmethod
+    def fail_next_mutation(remote):
+        """The next mutation fails before Linear applies it (a 503): attempted, with no effect."""
+        original = remote.handle
+        def handle(query, variables):
+            if "mutation" in query:
+                remote.handle = original
+                return 503, {}, {"errors": [{"message": "service unavailable"}]}
+            return original(query, variables)
+        remote.handle = handle
+
+    def test_uncertain_status_write_settles_on_retry_by_reading_linear(self):
+        # HF-917 P3 (F09): a status write whose response was lost (it landed) or that failed before
+        # Linear applied it is retried by reading Linear: already at the target it is sent, else it
+        # is written again. The issue is never frozen for an operator, and later reporting flows.
+        for lost in (True, False):
+            with self.subTest(response_lost=lost):
+                clock, remote, reporter, task_id = self.reporting_fixture(f"status-retry-{lost}")
+                todo = next(state["id"] for state in remote.issues[ISSUE]["team"]["states"]["nodes"] if state["name"] == "Todo")
+                sends, update = [], reporter.api.update_issue
+                def spy(issue_id, fields):
+                    sends.append(fields.get("stateId"))
+                    return update(issue_id, fields)
+                reporter.api.update_issue = spy
+                self.complete_reported_task(clock, task_id)
+                clock.now += 10
+                if lost:
+                    remote.lose_next_response = True
+                else:
+                    self.fail_next_mutation(remote)
+                self.assertEqual(reporter.flush(), 0)
+                self.assertEqual(remote.state(ISSUE), "Todo" if lost else "Backlog")
+                pending = next(row for row in reporter.store.pending() if row["kind"] == "status")
+                self.assertIs(pending["payload"].get("write_started"), True)
+                clock.now = max(clock(), pending["next_at"]) + 1
+                reporter.flush()
+                settled = reporter.store.outbox_row(pending["id"])
+                self.assertEqual(settled["state"], "sent", settled)
+                self.assertEqual(settled["payload"].get("applied"), 1)
+                self.assertFalse(settled["payload"].get("reconcile_required"))
+                self.assertEqual(sends.count(todo), 1 if lost else 2, sends)  # a landed write is never sent twice
+                self.assertFalse(reporter.store.issue_reconciliation_blocked(ISSUE))
+                reporter.pump_kanban()
+                reporter.flush()
+                self.assertEqual(remote.state(ISSUE), "Done")
+                self.assertEqual(self.board.get(task_id).status, "done")
+
     def test_failed_completion_capture_does_not_consume_later_events_or_other_bindings(self):
         import uuid
         from hermes_fleet_linear_plugin.api import LinearAPI
