@@ -1284,16 +1284,16 @@ class Kanban:
         if fields.pop("hold", None) == "unassigned":
             fields.pop("initial_status", None)
             fields.pop("assignee", None)
-            with self.conn() as conn:
-                task_id = self.kb.create_task(conn, board=self.board, **fields)
-            return self.get(task_id)
-        if self.executor_profile is not None:
-            fields["assignee"] = self.executor_profile
-        if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
-            # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
-            # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
-            fields["transient_hold"] = True
-        with self.conn() as conn:
+        else:
+            if self.executor_profile is not None:
+                fields["assignee"] = self.executor_profile
+            if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
+                # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
+                # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
+                fields["transient_hold"] = True
+        # Core checks the idempotency key before its own write transaction; one outer transaction
+        # makes key check and insert atomic, so two processes starting one issue get one task (HF-917 P3).
+        with self.conn() as conn, self.kb.write_txn(conn):
             task_id = self.kb.create_task(conn, board=self.board, **fields)
         return self.get(task_id)
     def hold_kind(self) -> str:
@@ -2686,35 +2686,24 @@ class Bridge:
             if any(original.get(field) != payload[field] for field in ("kind", "issue_id", "profile", "board", "external_key")):
                 raise LinearError("Native creation request scope changed; reconcile it", retryable=False)
             payload = original  # Retry reconciles the original request, not newly edited tracker prose.
-        saved, first = self.store.native_intent_prepare(intent_key, payload)
-        if first:
-            try:
-                unbound_stop = self.store.native_intent(f"unbound-stop:{issue_id}")
-                if unbound_stop and float(unbound_stop.get("source_ms") or 0) >= stamp:
-                    self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "A newer Stop preceded native creation"})
-                    self._decline(issue_id, session_id, "Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready.", activity_id=session_id)
-                    return diag.because("stopped_before_start", True, "refused")
-                current = self._effect_issue(issue_id)
-                if (current.get("delegate") or {}).get("id") != me or (current.get("state") or {}).get("type") in CLOSED:
-                    self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Assignment changed before native request"})
-                    self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
-                    return diag.because("closed_or_elsewhere", True, "refused")
-                # Every admission check is done: the task is created with the issue's key, parked
-                # until it is bound.
-                task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
-                    body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
-                    **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
-                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
-            except BaseException:
-                # The request might have committed. Preserve intent; never call create again.
-                raise
-        else:
-            tasks = self.kanban.find_created(key)
-            if len(tasks) != 1:
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Native create outcome is ambiguous"})
-                self._decline(issue_id, session_id, "It isn't clear whether the task was created, so the agent won't try again on its own. An operator needs to check the agent's board.", activity_id=session_id)
-                return False
-            task = tasks[0]
+        self.store.native_intent_prepare(intent_key, payload)
+        # Every attempt answers its own request: a Stop newer than it, or a reassignment since, refuses
+        # this request only, and nothing is saved as a verdict for the issue (HF-917 P3, F04).
+        unbound_stop = self.store.native_intent(f"unbound-stop:{issue_id}")
+        if unbound_stop and float(unbound_stop.get("source_ms") or 0) >= stamp:
+            self._decline(issue_id, session_id, "Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready.", activity_id=session_id)
+            return diag.because("stopped_before_start", True, "refused")
+        current = self._effect_issue(issue_id)
+        if (current.get("delegate") or {}).get("id") != me or (current.get("state") or {}).get("type") in CLOSED:
+            self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
+            return diag.because("closed_or_elsewhere", True, "refused")
+        # Every admission check is done: the task is created with the issue's key, parked until it is
+        # bound. Core returns the task an earlier attempt committed for that key, so a retry after any
+        # failure (a lost reply, a busy board, a crash) is safe and never strands the issue.
+        task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
+            body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
+            **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
+            **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
         if not self._bind_created(intent_key, payload, task, fresh, owner_ref=session_id, project_id=project, at=stamp):
             return diag.because("bind_refused", False, "held")
         stopped = self._pending_assignment_stop(self.store.get(issue_id))  # A Stop recorded meanwhile wins (and says so).
@@ -3234,42 +3223,34 @@ class Bridge:
                 # Nothing is created, so a later take_over (a new request) may start it.
                 raise LinearError("Not started: a person changed this issue's status, assignee or delegate in Linear "
                                   "while the task was being set up", retryable=False)
-        intent_key = f"create:{issue_id}"
+        intent_key, requested_ms = f"create:{issue_id}", float(payload["source_ms"])
         prior = self.store.native_intent(intent_key)
         if prior:
             original = prior["payload"]
             if any(original.get(field) != payload[field] for field in ("kind", "issue_id", "profile", "board", "external_key")):
                 raise LinearError("Native creation request scope changed; reconcile it", retryable=False)
             payload = original  # A retry reconciles the original request.
-        saved, first = self.store.native_intent_prepare(intent_key, payload)
-        stopped = "Not started: someone stopped it in Linear while the task was being set up"
-        if saved.get("superseded_by") == "stop":
-            raise LinearError(stopped, retryable=False)  # Decided: a repeat never creates it after that Stop.
-        if first:
-            stop = self.store.native_intent(f"unbound-stop:{issue_id}")
-            if stop and float(stop.get("source_ms") or 0) >= float(payload["source_ms"]):
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "superseded_by": "stop",
-                                                             "reason": "A newer Stop preceded native creation"})
-                raise LinearError(stopped, retryable=False)
-            # Created parked: released once bound (never, for work already finished in chat).
-            try:
-                task = self.kanban.create(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
-                    idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
-                    **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
-                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
-            except Exception:
-                # A lost reply: the key finds what it committed. Nothing found stays uncertain (the
-                # intent is kept and a retry never creates again).
-                found = self.kanban.find_created(key)
-                if len(found) != 1:
-                    raise
-                task = found[0]
-        else:
-            tasks = self.kanban.find_created(key)
-            if len(tasks) != 1:
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Native create outcome is ambiguous"})
-                raise LinearError("It isn't clear whether the task was created, so it won't be created again; check the agent's board", retryable=False)
-            task = tasks[0]
+        self.store.native_intent_prepare(intent_key, payload)
+        # This request's own answer: a Stop newer than it refuses it; a later request is judged on its
+        # own, so a Stop during one setup never blocks the issue for good (HF-917 P3, F04).
+        stop = self.store.native_intent(f"unbound-stop:{issue_id}")
+        if stop and float(stop.get("source_ms") or 0) >= requested_ms:
+            raise LinearError("Not started: someone stopped it in Linear while the task was being set up", retryable=False)
+        # Created parked: released once bound (never, for work already finished in chat). Core returns
+        # the task an earlier attempt committed for the issue's key, so a retry is always safe.
+        fields = dict(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
+            idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
+            **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
+            **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
+        try:
+            task = self.kanban.create(**fields)
+        except Exception:
+            # A lost reply: the key finds what it committed. Nothing committed fails this request
+            # only; the next request creates it (no operator check).
+            found = self.kanban.find_created(key)
+            if len(found) != 1:
+                raise
+            task = found[0]
         if not self._bind_created(intent_key, payload, task, issue, project_id=project, at=payload["source_ms"]):
             raise LinearError("Existing or uncertain binding needs reconciliation", retryable=False)
         self.release_parked(issue_id, proven_ms=proven_ms)

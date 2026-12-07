@@ -136,38 +136,101 @@ class NativeBridgeScenarios(unittest.TestCase):
                 self.bridge.handle_webhook(event)
             self.assertEqual(send.call_count, 1)
         restarted = self.make_bridge()
-        with patch.object(self.board, "create", side_effect=AssertionError("must inspect instead")):
-            restarted.handle_webhook(event)
+        restarted.handle_webhook(event)  # the retry's create finds the committed task by its key (HF-917 P3)
         self.assertEqual(len(self.tasks()), 1)
         self.assertEqual(restarted.store.native_intent(f"create:{ISSUE}")["state"], "applied")
 
-    def test_crash_before_create_stays_ambiguous_without_replay(self):
-        event = self.event()
-        with patch.object(self.board, "create", side_effect=ConnectionError("before native call")):
-            with self.assertRaises(ConnectionError):
-                self.bridge.handle_webhook(event)
-        with patch.object(self.board, "create", side_effect=AssertionError("ambiguous intent cannot send")):
-            self.make_bridge().handle_webhook(event)
-        self.assertEqual(self.tasks(), [])
-        self.assertEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "reconcile")
+    def test_a_failed_create_is_retried_by_its_key_and_starts_one_task(self):
+        # HF-917 P3 (F04): a create that failed before (or after) it reached the board is retried with
+        # the issue's idempotency key; Core returns what an earlier attempt committed. A transient
+        # error at creation never strands the issue for an operator.
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.setUp()
+                original = self.board.create
+                def failed(**fields):
+                    if committed:
+                        original(**fields)
+                    raise ConnectionError("lost native response" if committed else "before native call")
+                event = self.event()
+                with patch.object(self.board, "create", side_effect=failed):
+                    with self.assertRaises(ConnectionError):
+                        self.bridge.handle_webhook(event)
+                restarted = self.make_bridge()
+                restarted.handle_webhook(event)
+                self.assertEqual(len(self.tasks()), 1)
+                row = restarted.store.get(ISSUE)
+                self.assertEqual(row["task_id"], self.tasks()[0]["id"])
+                self.assertEqual(restarted.store.native_intent(f"create:{ISSUE}")["state"], "applied")
+                self.assertEqual(self.board.get(row["task_id"]).status, "ready")
+
+    def test_a_stop_or_reassignment_answers_its_own_request_and_a_later_delegation_starts(self):
+        # HF-917 P3 (F04): a Stop newer than the delegation, or a reassignment while it starts, refuses
+        # that request only. No verdict is saved for the issue: the next delegation starts the work.
+        for race in ("stop", "reassigned"):
+            with self.subTest(race=race):
+                self.setUp()
+                if race == "stop":
+                    self.bridge.handle_webhook(self.event("prompted", signal="stop", stamp=time.time() + 2))
+                    self.bridge.handle_webhook(self.event(stamp=time.time()))
+                else:
+                    discover = self.board.discover
+                    def reassigned_meanwhile(issue):
+                        self.authority.issues[ISSUE]["delegate"] = {"id": "other-app"}
+                        return discover(issue)
+                    with patch.object(self.board, "discover", side_effect=reassigned_meanwhile):
+                        self.bridge.handle_webhook(self.event())
+                    self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
+                self.assertEqual(self.tasks(), [])
+                self.assertNotEqual((self.store.native_intent(f"create:{ISSUE}") or {}).get("state"), "applied")
+                later = self.event(stamp=time.time() + 5)
+                later["agentSession"]["id"] = later["agentActivity"]["id"] = f"later-{race}"
+                self.authority.sessions[f"later-{race}"] = {**copy.deepcopy(self.authority.sessions[SESSION]),
+                                                            "id": f"later-{race}"}
+                self.make_bridge().handle_webhook(later)
+                self.assertEqual(len(self.tasks()), 1)
+                self.assertEqual(self.store.get(ISSUE)["task_id"], self.tasks()[0]["id"])
+
+    def test_two_processes_creating_one_issue_make_one_task(self):
+        # HF-917 P3 (F04): Core checks the idempotency key before its own write transaction, and the
+        # issue lock is per process. The create runs inside one write transaction, so two processes
+        # racing at the key check still make one task.
+        original, arrived = kb.create_task, threading.Barrier(2)
+        def raced(conn, **fields):
+            try:
+                arrived.wait(1)  # both callers past the key check before either inserts, when they can be
+            except threading.BrokenBarrierError:
+                pass
+            return original(conn, **fields)
+        def create(_):
+            board = Kanban(profile="default", profile_home=self.home)
+            return board.create(title="OPS-1: race", created_by="linear", body="body", idempotency_key="linear:race",
+                                completion_contract="local-only").id
+        with patch.object(kb, "create_task", side_effect=raced), ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(create, range(2)))
+        self.assertEqual(len(set(ids)), 1, ids)
+        with self.board.conn() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM tasks WHERE idempotency_key='linear:race'").fetchone()[0], 1)
 
     def test_simultaneous_assignment_requests_coalesce_before_native_create(self):
         entered, release = threading.Event(), threading.Event()
         original = self.board.create
         def slow(**fields):
-            entered.set()
-            self.assertTrue(release.wait(10))
+            if not entered.is_set():  # the first request stalls before its create; the second goes ahead
+                entered.set()
+                self.assertTrue(release.wait(10))
             return original(**fields)
         event = self.event()
-        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(self.board, "create", side_effect=slow) as send:
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(self.board, "create", side_effect=slow):
             first = pool.submit(self.bridge.handle_webhook, copy.deepcopy(event))
             self.assertTrue(entered.wait(10))
             second = pool.submit(self.make_bridge().handle_webhook, copy.deepcopy(event))
             second.result(timeout=10)
             release.set()
             first.result(timeout=10)
-        self.assertEqual(send.call_count, 1)
+        # Both requests create with the issue's key (HF-917 P3): Core gives both the same task.
         self.assertEqual(len(self.tasks()), 1)
+        self.assertEqual(self.store.get(ISSUE)["task_id"], self.tasks()[0]["id"])
 
     def test_authoritative_wrong_actor_profile_and_reassignment_refuse_effects(self):
         event = self.event("prompted")
@@ -438,7 +501,8 @@ class NativeBridgeScenarios(unittest.TestCase):
             self.bridge.handle_webhook(created)
         self.assertEqual(self.tasks(), [])
         self.assertEqual(self.store.native_intent(f"unbound-stop:{ISSUE}")["state"], "reconcile")
-        self.assertEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "reconcile")
+        # Answered for this request only (HF-917 P3): nothing is applied, and no verdict is kept.
+        self.assertNotEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "applied")
 
     def test_stop_during_ambiguous_native_creation_does_not_claim_worker_stopped(self):
         entered, release = threading.Event(), threading.Event()
