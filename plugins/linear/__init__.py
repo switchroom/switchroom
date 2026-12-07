@@ -237,12 +237,8 @@ class BoundLinearAPI(LinearAPI):
         if cursor is not None:
             self._history_cursors[(issue_id, cursor)] = now
         return nodes, cursor
-    def delegated_started_issues(self, delegate_id, *, after=None, limit=50):
-        """Listing only; every issue is re-read through issue() (scoped) before any effect."""
-        with self._permit_specialist_operation():
-            return super().delegated_started_issues(delegate_id, after=after, limit=limit)
     def issue_states(self, issue_ids):
-        """Listing only, like delegated_started_issues: each effect is authorized through issue() (scoped) first."""
+        """Listing only: each effect is authorized through issue() (scoped) first."""
         with self._permit_specialist_operation():
             return super().issue_states(issue_ids)
     def issue_thread(self, issue_id, limit=50):

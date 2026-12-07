@@ -331,7 +331,6 @@ class BridgeLoopTests(unittest.TestCase):
             status = {"value": "done"}
             bridge._task_gone = lambda row: False
             bridge._native_task = lambda issue_id: (store.get(issue_id), SimpleNamespace(status=status["value"]))
-            bridge._last_unbound_sweep = clock()  # the hourly unbound sweep is its own bounded pass, not per row
             counts = []
             for rows in (5, 50, 200):
                 for index in range(rows):
@@ -368,7 +367,6 @@ class BridgeLoopTests(unittest.TestCase):
             task = kanban.create(title="OPS-1")
             task.status, task.current_run_id = "running", 1
             store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
-            bridge._last_unbound_sweep = clock()
             transport = bridge.api.transport
             def limited(url, body, headers):
                 if "query Issue(" in json.loads(body)["query"]:

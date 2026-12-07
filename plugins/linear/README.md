@@ -8,8 +8,7 @@ or reporting destination never grants execution permission.
 Reporting remains compatible with official Hermes `ff294849385e433dd40a993b4f07673abb95c6f5`.
 Assignments, chat starts, Stop and wait resumes use only upstream Kanban calls
 (`create_task(idempotency_key=...)`, `block_task(expected_run_id=...)`, plain `unblock_task`),
-so a pure-upstream core starts work instead of parking it. The fork's guarded unblock is used
-only to lift the fork respawn guard's own PR park, which upstream never writes.
+so a pure-upstream core starts work instead of parking it. No fork-only control keyword is used.
 No fork-specific invocation context, lifecycle controller, approval reservation or chat recovery
 API is required. The plugin is off in the bare image; the starter overlay
 (`examples/overlay-repo/`) turns it on when the agent's Linear token file is set.
@@ -268,7 +267,8 @@ is only that activity, which keeps the comment's phase recheck; a session-only t
 questions and lifecycle updates. A live step reads as plain words after Linear's "Working"
 (for example "Working in the terminal"); it names only the kind of tool, never an argument or a
 custom tool name. A worker's own `kanban_heartbeat` note stays on the session for ten minutes
-before a generic tool step may replace it, so workers send one per sub-step. A session's later question or closing pointer still waits for
+before a generic tool step may replace it. Workers are not asked for one per sub-step, and
+resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
 another comment or activity. A checkpoint captured before
 a session opens keeps its original issue-comment identity when the session adopts the work;
@@ -634,17 +634,12 @@ whole create before anything is written and lists the names it could use; labels
 created. The readback reports `labels` in `readback_differences` if Linear stored others.
 
 Linear status follows the bound native task: queued (ready, todo, scheduled) shows Todo,
-running shows In Progress, review or a task held by the open-PR guard shows In Review,
+running shows In Progress, review shows In Review,
 blocked or triage shows the team's Blocked state, and finished work whose outcome is not
-verified (a finished progress-scope stage, not the issue's agreed outcome) shows In Review (never Todo). A task core's open-PR
-guard parked after a restart (blocked, its newest block, unblock or release event being the
-guard's own block) also shows In Review, with one plain sentence instead of "Waiting on you".
-Once that PR has merged or closed, the plugin lets the task run with one guarded core unblock
-of exactly that park, decided once per park; the PR is asked about on a persisted gap
-(2 minutes doubling to an hour, taken before asking). An open PR, GitHub refusing or not
-answering, or any newer event on the task leaves it parked; core's own release after 24 hours
-is not followed by another unblock. People's blocks, Stops and handoff pauses are never
-touched.
+verified (a finished progress-scope stage, not the issue's agreed outcome) shows In Review (never Todo).
+
+Board reads take no whole-file `integrity_check` or whole-table pass (HF-917); the write path still
+validates an existing board before native connect may initialize, migrate or repair it.
 
 A worker that waits on the world parks with native `kanban_schedule` (HF-889): `scheduled` is
 waiting on time or an external event, not on a person, so it writes no `blocked` event, no
@@ -704,7 +699,7 @@ written to Linear. `hermes linear status` lists such a park as `- [<board>:<task
 operator item once it is still parked 15 minutes past its window, or once its delivery gate already
 holds on this agent and it was not resumed.
 
-A finished native task is Done in Linear (Ken's F28 decision, 23 Nov 2026): its closing response completes the Agent Session and points to the closing issue comment, which carries the worker's summary, its evidence links and, for each PR named as evidence, a `Pull request: <url> (<state>)` line read from GitHub at close (merged, closed without merging, or open with its checks passed, failed or still running; no state when GitHub would not say). Checks are read from GitHub Actions only, never check runs (a fine-grained token cannot be granted Checks access): the workflow runs on the exact head and their latest-attempt jobs. When the base branch's rules or protection name required checks, each must be a GitHub Actions job of that name, so a PR can also read "open, a required check did not run" or "open, a required check is outside github actions"; with no required checks readable, every Actions run on the head counts. PR checks gate nothing and nothing waits on them: there are no In Review acceptance waits, rechecks or "Verifying" keepalives. A run that shows no evidence at all (no link and no meaningful local summary) still goes to Blocked. Closeouts an older build left waiting (its In Review acceptance wait, or its Blocked "pull request could not be verified" closeout) are closed out again once, through the same path, as Done; an older build's queued "Verifying" keepalive is dropped unsent. A session Linear opens after the work already finished (for example `record_done` from chat) gets the result, summary and evidence links, as its reply. Work archived or cancelled without a verified outcome posts nothing; a
+A finished native task is Done in Linear (Ken's F28 decision, 23 Nov 2026): its closing response completes the Agent Session and points to the closing issue comment, which carries the worker's summary, its evidence links and, for each PR named as evidence, a `Pull request: <url> (<state>)` line read from GitHub at close (merged, closed without merging, or open with its checks passed, failed or still running; no state when GitHub would not say). Checks are read from GitHub Actions only, never check runs (a fine-grained token cannot be granted Checks access): the workflow runs on the exact head and their latest-attempt jobs. When the base branch's rules or protection name required checks, each must be a GitHub Actions job of that name, so a PR can also read "open, a required check did not run" or "open, a required check is outside github actions"; with no required checks readable, every Actions run on the head counts. PR checks gate nothing and nothing waits on them: there are no In Review acceptance waits, rechecks or "Verifying" keepalives. A run that shows no evidence at all (no link and no meaningful local summary) still goes to Blocked. An older build's queued "Verifying" keepalive is dropped unsent. A session Linear opens after the work already finished (for example `record_done` from chat) gets the result, summary and evidence links, as its reply. Work archived or cancelled without a verified outcome posts nothing; a
 started state this app set (In Progress, Blocked, In Review) becomes Todo, since no agent is
 working on it now, including after an older build's Blocked closeout.
 Backlog, Todo, Done and Canceled stay as they are. A team without a named state uses its first state of

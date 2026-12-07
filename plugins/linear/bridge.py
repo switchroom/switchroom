@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import copy
 import hashlib
-import inspect
 import logging
 import math
 import os
@@ -44,27 +43,7 @@ CAPTURE_RETRY_CAP = 300.0  # seconds: the longest wait before a refused native c
 ISSUE_RECHECK_GAP = 30.0  # seconds: Issue webhooks for one tracked issue coalesce into at most one read per gap
 PUMP_AUTHORIZED_TTL = 300.0  # seconds: an idle native row re-proves specialist scope at most this often while pumping
 RECHECKED_STATUSES = ("running", "ready")  # the keepalive's states: finished or parked (blocked) work is not polled
-# Finished work whose PR GitHub would not let us check is asked again on a widening, persisted gap
-# (2 min doubling to 1 h, jittered), never per tick: a few GitHub reads per issue per hour at most.
-ACCEPTANCE_RECHECK_BASE, ACCEPTANCE_RECHECK_CAP = 120.0, 3600.0
-ACCEPTANCE_MAX_WAIT = 7 * 86400.0  # after a week of no answer, the issue goes to Blocked; nothing rechecks forever
-# Core's open-PR respawn guard (hermes_cli.kanban_db_guard_wait) parks a ready card whose comments name a
-# GitHub PR from the last 24 h: a ``blocked`` event with this source. Core releases the park itself
-# (``promoted``) when that comment ages out or on a handoff; one explicit unblock lets one run through.
-PR_PARK_SOURCE = "respawn_guard"
 PARK_LIFECYCLE = ("blocked", "block_loop_detected", "unblocked", "promoted")  # core's _LIFECYCLE
-# Core's respawn-guard PR link (kanban_db_dispatch._RESPAWN_GUARD_PR_URL_RE), then the one form GitHub is asked about.
-_GUARD_PR_URL = re.compile(r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+", re.IGNORECASE)
-_PARK_PR = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})", re.IGNORECASE)
-_PARK_PR_NUMBER = re.compile(r"\bPR #([1-9][0-9]{0,9})\b")
-def standing_pr_park(events: list):
-    """The respawn guard's park when it is the task's newest block-lifecycle event, else None.
-
-    Any later block, unblock, loop break or core's own release supersedes it."""
-    last = next((event for event in reversed(events) if event.kind in PARK_LIFECYCLE), None)
-    if last is None or last.kind != "blocked" or native_event_payload(last).get("source") != PR_PARK_SOURCE:
-        return None
-    return last
 # What core records after a worker's own park as that run winds down (HF-822): the interpreter's
 # ``worker_result``, a late heartbeat, the reaper's note. Only events of the park's own run.
 PARK_TRAIL = frozenset({"worker_result", "heartbeat", "terminal_worker_reaped"})
@@ -130,12 +109,6 @@ def ci_check(gate: dict) -> dict:
         return {"state": "unreadable", "lines": [f"GitHub could not be read: {exc}"]}
     except (KeyError, TypeError, ValueError, IndexError):
         return {"state": "unreadable", "lines": ["GitHub returned an incomplete answer"]}
-def pr_park_notice(payload: dict) -> str:
-    """The one plain sentence for a guard park: nothing is asked of the reader."""
-    number = _PARK_PR_NUMBER.search(str(payload.get("reason") or ""))
-    pr = f"PR #{number[1]}" if number else "its pull request"
-    return (f"Paused after a restart while {pr} is open. It resumes by itself when the PR merges or closes; "
-            "ask the agent to resume if it should continue now.")
 # A team without the configured name falls back to its first state of this Linear type.
 # Blocked and In Review have no type equivalent: a team without them keeps its state.
 STATE_TYPES = {"todo": "unstarted", "in_progress": "started", "done": "completed"}
@@ -251,9 +224,7 @@ How to work this task:
    edits that section, updates are posted as comments instead. Keep it moving between stages:
    items like "PR merged" can stay open for hours, so the Status line says what is happening now
    and what is next, and the current item has indented sub-steps ("  - [x] prototype passes").
-   Resend the section when a sub-step finishes and at least every 15 minutes of work. When each
-   sub-step begins, call kanban_heartbeat with a one-line plain note (what you are doing and why);
-   people see it live in the agent session, and it never becomes a comment.
+   Resend the section only when a checklist item changes.
 5. Comment on the issue only when the stage changes: plan validated, PR open, merged, live, blocked or
    needs someone, done. Call kanban_comment with human_checkpoint=true and a new stable request_id
    (reuse it on retry with the same body). Write a bold stage title, then up to three lines:
@@ -389,15 +360,14 @@ def native_text_row(row, *columns):
                 row[column].decode("utf-8")
     return row
 
-# Whole-file native board validation (integrity_check and whole-table key passes) is a pure
-# function of the file bytes. Repeat it only when the file identity, size, times or WAL
-# generation changed, and at least every NATIVE_VALIDATION_MAX_AGE seconds. Only a pass is
-# remembered; a failure is never cached. Chat threads and the reporting thread share this.
+# Whole-file native board validation (integrity_check) guards only the write path, before native
+# connect may initialize, migrate or repair a file (Kanban.conn); reads take no whole-file pass
+# (HF-917). It is a pure function of the file bytes: repeated only when the file identity, size,
+# times or WAL generation changed, and at least every NATIVE_VALIDATION_MAX_AGE seconds. Only a
+# pass is remembered; a failure is never cached. Chat threads and the reporting thread share this.
 NATIVE_VALIDATION_MAX_AGE = 600.0
 _native_validation_lock = threading.Lock()
 _native_validated: dict[str, tuple[tuple, float]] = {}            # resolved path -> (fingerprint, checked)
-_native_keys_validated: dict[tuple[str, str], tuple[tuple, float]] = {}  # (path, table) -> (fingerprint, checked)
-_native_snapshots: dict[int, tuple[str, tuple]] = {}               # open read conn -> (path, stable fingerprint)
 
 # The webhook inbox keeps every filed delivery for days, so its table holds thousands of large
 # payloads, and the column the drain filters on is stored after the payload: without an index,
@@ -1195,11 +1165,13 @@ class Kanban:
                 return candidate
         raise ValueError("linear: no Kanban executor profile matches the service home")
     @contextmanager
-    def read_conn(self):
+    def read_conn(self, *, validate: bool = False):
+        """A read-only snapshot of this board. Reads take no whole-file pass (HF-917): a damaged page they
+        touch fails the read. ``validate`` (the write path, before native connect may repair) checks first."""
         if getattr(self, "board_selection_error", None) is not None:
             raise LinearError("Native board selection is unavailable; inspect existing work", retryable=False)
         if getattr(self, "history_only", False):
-            with self.history_conn(self.history_db) as conn:
+            with self.history_conn(self.history_db, validate=validate) as conn:
                 yield conn
             return
         try:
@@ -1207,7 +1179,7 @@ class Kanban:
         except transport.Unavailable as exc:
             raise LinearError(str(exc), retryable=False) from exc
         path = Path(self.kb.kanban_db_path(board=self.board))
-        with self.history_conn(path) as conn:
+        with self.history_conn(path, validate=validate) as conn:
             yield conn
     @contextmanager
     def conn(self):
@@ -1217,7 +1189,7 @@ class Kanban:
             return
         # Native connect may initialize, migrate or repair. Never give it an
         # existing file that has not first passed non-mutating inspection.
-        with self.read_conn():
+        with self.read_conn(validate=True):
             pass
         try:
             with closing(self.kc.connect(board=self.board)) as conn:
@@ -1225,7 +1197,7 @@ class Kanban:
         except (OSError, sqlite3.Error) as exc:
             raise LinearError("Existing native storage is unavailable; inspect it before native operations", retryable=False) from exc
     @contextmanager
-    def history_conn(self, path: Path, *, snapshot: bool = False):
+    def history_conn(self, path: Path, *, snapshot: bool = False, validate: bool = False):
         """SQLite supplies the read snapshot, including WAL and external locks.
 
         The snapshot keyword is retained for callers; every inspection uses a
@@ -1250,21 +1222,14 @@ class Kanban:
                 after = native_file_fingerprint(resolved)
                 stable = before is not None and before == after
                 with _native_validation_lock:
-                    validated = stable and _native_still_valid(_native_validated.get(key), after)
+                    validated = not validate or (stable and _native_still_valid(_native_validated.get(key), after))
                 if not validated:
                     if not self.native_integrity_ok(conn):
                         raise ValueError("existing native database failed integrity inspection")
                     if stable:
                         with _native_validation_lock:
                             _native_validated[key] = (after, time.monotonic())
-                if stable:
-                    with _native_validation_lock:
-                        _native_snapshots[id(conn)] = (key, after)
-                try:
-                    yield conn
-                finally:
-                    with _native_validation_lock:
-                        _native_snapshots.pop(id(conn), None)
+                yield conn
         except (OSError, ValueError, TypeError, OverflowError, IndexError, KeyError, RecursionError, sqlite3.Error) as exc:
             raise LinearError("Existing native history is unavailable; inspect it before admitting replacement work", retryable=False) from exc
     def for_board(self, board: str):
@@ -1284,13 +1249,8 @@ class Kanban:
         if fields.pop("hold", None) == "unassigned":
             fields.pop("initial_status", None)
             fields.pop("assignee", None)
-        else:
-            if self.executor_profile is not None:
-                fields["assignee"] = self.executor_profile
-            if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
-                # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
-                # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
-                fields["transient_hold"] = True
+        elif self.executor_profile is not None:
+            fields["assignee"] = self.executor_profile
         # Core checks the idempotency key before its own write transaction; one outer transaction
         # makes key check and insert atomic, so two processes starting one issue get one task (HF-917 P3).
         with self.conn() as conn, self.kb.write_txn(conn):
@@ -1334,21 +1294,9 @@ class Kanban:
         if self.own_unassigned(task) and task.status in ("blocked", "triage") and self.executor_profile:
             with self.conn() as conn:
                 self.kb.assign_task(conn, task_id, self.executor_profile)
-    def accepts_transient_hold(self) -> bool:
-        """Core create_task takes ``transient_hold`` (older Cores do not: those park as before)."""
-        try:
-            return "transient_hold" in inspect.signature(self.kb.create_task).parameters
-        except (TypeError, ValueError):
-            return False
     def get(self, task_id: str):
         with self.read_conn() as conn:
-            row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if row is None:
-                # Missing is not authoritative if unreadable identity could
-                # have been excluded by the native equality predicate.
-                for key in conn.execute("SELECT id FROM tasks"):
-                    native_text_row(key, "id")
-            return self.task_from_row(row)
+            return self.task_from_row(conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
     def task_from_row(self, row):
         native_text_row(row, "id", "title", "body", "assignee", "status", "created_by", "result",
                         "idempotency_key", "completion_contract", "current_run_id", "claim_lock")
@@ -1366,21 +1314,6 @@ class Kanban:
     @staticmethod
     def native_integrity_ok(conn) -> bool:
         return [row[0] for row in conn.execute("PRAGMA integrity_check")] == ["ok"]
-    def task_keys(self, conn, table: str):
-        # Callers supply fixed native table names. Inspect only the predicate
-        # key before WHERE can hide it, not unrelated historical payloads.
-        # Leave BLOB/numeric/null comparison and affinity to native SQLite.
-        # A read snapshot of unchanged file bytes already passed this exact pass.
-        with _native_validation_lock:
-            snapshot = _native_snapshots.get(id(conn))
-            if snapshot is not None and _native_still_valid(
-                    _native_keys_validated.get((snapshot[0], table)), snapshot[1]):
-                return
-        for row in conn.execute(f"SELECT task_id FROM {table}"):
-            native_text_row(row, "task_id")
-        if snapshot is not None:
-            with _native_validation_lock:
-                _native_keys_validated[(snapshot[0], table)] = (snapshot[1], time.monotonic())
     def subscribe(self, task_id: str, issue_id: str, *, issue: dict | None = None) -> None:
         """Final issue-scope check at the reporting boundary; no core notify subscription.
 
@@ -1434,14 +1367,6 @@ class Kanban:
         with self.conn() as conn:
             return self.kb.complete_task(conn, task_id, summary=summary,
                 result="\n".join([summary, *evidence]), metadata={"recorded_from_chat": True, "evidence": evidence})
-    def subscribe_parent(self, task_id: str, profile: str, route: dict) -> None:
-        with self.conn() as conn:
-            self.kn.add_notify_sub(conn, task_id=task_id, platform=route["platform"], chat_id=route["chat_id"],
-                thread_id=route.get("thread_id") or "", notifier_profile=profile,
-                delivery_mode="notify", chat_type=route.get("chat_type") or "dm",
-                user_id=route.get("user_id") or None,
-                delivery_metadata={"scope_id": route.get("scope_id") or ""})
-
     def history(self, task_id: str, after_id: int) -> list:
         with self.read_conn() as conn:
             return self.history_rows(conn, task_id, after_id)
@@ -1451,7 +1376,6 @@ class Kanban:
         Ordinary reporting retains its original cursor predicate. Owner evidence
         uses None to consume the complete history without inventing a cursor floor.
         """
-        self.task_keys(conn, "task_events")
         for key in conn.execute("SELECT id FROM task_events WHERE task_id=?", (task_id,)):
             native_text_row(key, "id")
         events = []
@@ -1475,7 +1399,6 @@ class Kanban:
             self.comments(conn, task_id)  # Validate before any event in the batch is captured.
         return events
     def comments(self, conn, task_id: str):
-        self.task_keys(conn, "task_comments")
         return [self.kb.Comment.from_row(native_text_row(row, "id", "task_id", "author", "body", "created_at"))
                 for row in conn.execute("SELECT * FROM task_comments WHERE task_id=?", (task_id,))]
     def comment_text(self, task_id: str, author: str, length: int, event_at: int) -> str:
@@ -1501,7 +1424,6 @@ class Kanban:
         body = metadata.get("issue_comment") if isinstance(metadata, dict) else None
         return body if isinstance(body, str) else ""
     def latest_run(self, conn, task_id: str):
-        self.task_keys(conn, "task_runs")
         for key in conn.execute("SELECT id,started_at FROM task_runs WHERE task_id=?", (task_id,)):
             native_text_row(key, "id", "started_at")
             if isinstance(key["started_at"], float):
@@ -1526,7 +1448,7 @@ class Kanban:
         """Hand a scheduled park to a person: a needs_input block while the park's newest event is
         still ``expected_event_id``, so a Stop, answer or resume read since wins.
 
-        Upstream's keywords only (the one fork-guarded call site is ``resume_pr_park``), so the event
+        Upstream's keywords only, so the event
         check is a read just before the block, as in ``resume_wait``. Residual race: something landing
         in that short window is overtaken by this block, which only parks the task for a person. A
         core whose block refuses scheduled work (pure upstream) gets there through its plain unblock."""
@@ -1558,14 +1480,6 @@ class Kanban:
                 (events[1].payload or {}).get("reason") == "initial_status"):
             return events[1].id
         return None
-
-    def resume_pr_park(self, task_id: str, park_event_id: int) -> bool:
-        """Lift the fork respawn guard's park (fork-only Core writes it), guarded on that park event.
-
-        Pure upstream never writes this park, so this is only reached on the fork."""
-        with self.conn() as conn:
-            return self.kb.unblock_task(conn, task_id, expected_event_id=park_event_id,
-                                       request_id=self.activation_request_id(task_id, park_event_id))
 
     def resume_wait(self, task_id: str, expected_event_id: int, *, review: bool = False) -> bool:
         """Plain upstream unblock of a wait whose newest event is still ``expected_event_id``.
@@ -1627,21 +1541,6 @@ class Kanban:
         author = comment_author(marker)
         with self.read_conn() as conn:
             return any(item.author == author for item in self.comments(conn, task_id))
-
-    def newest_pr_url(self, task_id: str) -> str | None:
-        """The last PR link in the newest comment carrying one, as core's respawn guard reads it."""
-        with self.read_conn() as conn:
-            comments = self.comments(conn, task_id)
-        for comment in sorted(comments, key=lambda item: item.id, reverse=True):
-            urls = _GUARD_PR_URL.findall(comment.body or "")
-            if urls:
-                return urls[-1]
-        return None
-
-    def activation_request_id(self, task_id: str, expected_event_id: int) -> str:
-        """The label on a PR-park resume (resume_pr_park), so its own unblock is recognisable."""
-        value = f"activate:{self.executor_profile}:{self.board or 'default'}:{task_id}:{expected_event_id}"
-        return "linear:" + hashlib.sha256(value.encode()).hexdigest()
 
     def stop(self, task_id: str, reason: str, *, run_id: int | None = None, issue: dict | None = None) -> bool:
         """A Linear Stop: upstream's plain block, fenced on the current run. Upstream can't block
@@ -1860,7 +1759,6 @@ class Bridge:
         self._dirty: dict[str, float] = {}  # issue id -> earliest time its coalesced recheck may run
         self._rechecked_at: dict[str, float] = {}
         self._pump_authorized: dict[str, float] = {}  # issue id -> when its cached specialist-scope proof expires
-        self._last_unbound_sweep = 0.0
         self.native_ingress = None
         # (issue id, Agent Session id) of a session start in progress -> _decline answered it.
         self.session_notices: dict[tuple[str, str], bool] = {}
@@ -2391,7 +2289,6 @@ class Bridge:
             if stop is not None:
                 return "stop", stop
         question = (park.kind == "blocked" and not reason.startswith(OWN) and reason != "initial_status"
-                    and payload.get("source") != PR_PARK_SOURCE
                     and _block_message(payload, "blocked")[0] == "elicitation")
         return ("question" if question else "other"), park
     def note(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
@@ -3947,7 +3844,7 @@ class Bridge:
                     failed = True
                     diag.warn("binding.held", "held", diag.exc_reason(exc), kind="pump", iss=issue_id, task=task_id, evt=event_id, exc=type(exc).__name__)
                 # Status first; a delegate failure must never hold the status repair.
-                for step in (self._worker_progress, self._settle_legacy_closeout, self._resume_pr_park, self._resume_external_wait,
+                for step in (self._worker_progress, self._resume_external_wait,
                              self._settle_held_delegate, self._reconcile_status,
                              self._recover_binding_delegate) if caught_up else ():
                     # These steps read Linear; a refusal or error waits (15 s doubling to 1 h, persisted)
@@ -4139,8 +4036,6 @@ class Bridge:
     def _native_state(self, task, adapter, last) -> str | None:
         """The one mapping from a bound task's native status to a Linear state key (running is In Progress)."""
         status, payload = task.status, native_event_payload(last) if last else {}
-        if status == "blocked" and standing_pr_park(adapter.history(task.id, 0)) is not None:
-            return "in_review"  # Core's open-PR guard parked it: it waits on that PR, not on a person.
         if status in ("blocked", "triage", "scheduled"):
             events = adapter.history(task.id, 0)
             park, wait = standing_wait(events)
@@ -4234,9 +4129,6 @@ class Bridge:
                 reason = self._not_started(issue_id, row["task_id"])
                 writes = [message("thought", NOT_STARTED[reason] if reason else
                                   "Queued. Work starts as soon as the agent picks it up; nothing is needed from you.")]
-        elif event.kind == "blocked" and payload.get("source") == PR_PARK_SOURCE:
-            # Core's open-PR guard parked it after a restart: nothing is asked of anyone.
-            writes = [message("thought", pr_park_notice(payload))]
         elif event.kind in ("blocked", "block_loop_detected", "scheduled") and waits.parse_event(event.kind, payload):
             # A worker waiting on CI, a delivery or other issues (HF-889): one Agent Session step at
             # most, never an issue comment, never "Waiting on you". It resumes by itself.
@@ -4351,7 +4243,7 @@ class Bridge:
             projected.append((kind, payload))
         return projected
     def _finish_work(self, issue_id: str, writes: list, *, at: float, event_id: int | None = None,
-                     reconcile_request_id: str | None = None, recheck: dict | None = None) -> bool:
+                     reconcile_request_id: str | None = None) -> bool:
         row = self.store.get(issue_id)
         if not row or row.get("origin") != "native" or event_id is None:
             return False
@@ -4375,26 +4267,14 @@ class Bridge:
                     return self.store.reconcile_completion(issue_id, reconcile_request_id, event_id, writes,
                                                            at=at, status_required=status_required)
             return False
-        if recheck is not None:
-            # The completed event was consumed with the earlier unverified closeout. The store
-            # writes this closeout only while that same closeout is still the latest word.
-            self._native_effect_task(issue_id)
-            writes = [(kind, {"write_started": False, **payload}) if kind == "status" else (kind, payload)
-                      for kind, payload in writes]
-            for kind, payload in writes:
-                if kind == "status" and payload.get("terminal") and payload.get("state") == "done":
-                    self._require_completion_report(payload)
-            return self.store.finish_legacy_closeout(issue_id, recheck, writes, at=at)
         # Cursor and reporting intents commit together, including completion.
         return self._capture_native_event(issue_id, event_id, writes, at=at)
     def _finished(self, row: dict[str, Any], *, event_id: int | None = None,
-                  reconcile_request_id: str | None = None, recheck: dict | None = None) -> bool | str | None:
+                  reconcile_request_id: str | None = None) -> bool | None:
         """Close out a completed native task: Done with its result, or Blocked when it shows no evidence.
 
         Native Done is Linear Done (F28): the closing response, which completes the Agent Session,
         carries the summary, evidence links and each PR's current state; PR checks gate nothing.
-        With ``recheck`` (_settle_legacy_closeout) nothing is captured on the cursor; it returns
-        "failed" when an older Blocked closeout stands, so the caller can settle it.
         """
         if not self.authorize_specialist_effect(row["issue_id"]):
             return
@@ -4404,15 +4284,13 @@ class Bridge:
         if task.status == "done" and not latest:
             raise LinearError("Native Done has no completed event to verify", retryable=False)
         if task.status != "done" or (event_id is not None and latest and event_id != max(latest)):
-            if event_id is not None and recheck is None:
+            if event_id is not None:
                 self._capture_native_event(row["issue_id"], event_id, [], at=self.clock())
             return
         contract = task.completion_contract or "local-only"
         raw_summary = adapter.completion_summary(task)
         summary = _project_summary(raw_summary, 4000, keep_paths=True)
         if not self._completion_scope_matches(row["issue_id"], task, adapter):
-            if recheck is not None:
-                return
             body = ("This stage is finished, but the issue's agreed outcome is not done yet. No new work was "
                     "started; the agent checks what remains before the next step.")
             if summary:
@@ -4431,20 +4309,17 @@ class Bridge:
         # F28 (Ken, 23 Nov 2026): native Done is Linear Done. A PR named as evidence is reported with its
         # current state in the closing note; it no longer gates Done or holds the issue In Review.
         if not evidence and not (contract == "local-only" and residue and (len(residue) > 1 or not residue.isascii()) and residue not in {"done", "complete", "completed", "ok"}):
-            if recheck is not None and recheck.get("kind") == "blocked":
-                return "failed"  # The Blocked closeout already says why; nothing new to report.
             body = ("The run ended without evidence (a PR, merge, deploy check or findings link), so this "
                     "issue stays unfinished. A new attempt needs to deliver and show that evidence.")
             if not self.authorize_specialist_effect(issue_id): return
-            written = self._finish_work(issue_id, [("status", {"issue_id": issue_id, "state": "blocked",
+            self._finish_work(issue_id, [("status", {"issue_id": issue_id, "state": "blocked",
                                                     "task_id": row["task_id"], "terminal": True,
                                                     "owner_issue_id": issue_id, "acceptance_final": True}),
                                          ("activity", {"issue_id": issue_id, "session_id": row["owner_ref"],
                                                        "task_id": row["task_id"],
                                                        "terminal": True, "owner_issue_id": issue_id,
-                                                       "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id,
-                                        recheck=recheck)
-            return ("failed" if written else None) if recheck is not None else None
+                                                       "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id)
+            return None
         assessment = ""
         reader = getattr(adapter, "issue_comment", None)
         if (callable(reader) and row.get("origin") == "native" and
@@ -4454,15 +4329,14 @@ class Bridge:
             if not assessment:
                 body = "The assessment finished without a recommendation, so it is not complete. A new attempt needs to produce one."
                 if not self.authorize_specialist_effect(issue_id): return
-                written = self._finish_work(issue_id, [("status", {"issue_id": issue_id, "state": "blocked",
+                self._finish_work(issue_id, [("status", {"issue_id": issue_id, "state": "blocked",
                                                         "task_id": row["task_id"], "terminal": True,
                                                         "owner_issue_id": issue_id, "acceptance_final": True}),
                                              ("activity", {"issue_id": issue_id, "session_id": row["owner_ref"],
                                                            "task_id": row["task_id"],
                                                            "terminal": True, "owner_issue_id": issue_id,
-                                                           "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id,
-                                  recheck=recheck)
-                return ("failed" if written else None) if recheck is not None else None
+                                                           "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id)
+                return None
         binding = self.store.native_binding(issue_id)
         completion = self._completion_identity(issue_id, adapter, task)
         completed_id = completion["event_id"]
@@ -4509,107 +4383,7 @@ class Bridge:
         if not self.authorize_specialist_effect(issue_id): return
         return self._finish_work(issue_id, [(kind, {**payload, "terminal": True, "owner_issue_id": issue_id})
                                      for kind, payload in writes], at=self.clock(), event_id=event_id,
-                          reconcile_request_id=reconcile_request_id, recheck=recheck)
-    def _settle_legacy_closeout(self, row: dict | None, adapter) -> None:
-        """One-off settle of a closeout an older build left waiting on PR acceptance (F28).
-
-        Covers a finished task whose latest status is that build's In Review acceptance wait or its
-        Blocked "pull request could not be verified" closeout (store.legacy_closeout). It is closed
-        out again through the normal path, which now writes Done with the PR's current state and
-        completes the Agent Session. Local reads until such a closeout exists; decided once.
-        """
-        if not row or row.get("origin") != "native":
-            return
-        task = adapter.require_task(row["task_id"])
-        if task.status != "done":
-            return
-        wait = self.store.legacy_closeout(row["issue_id"], task.id)
-        if not wait:
-            return
-        completed = max((event for event in adapter.history(task.id, 0) if event.kind == "completed"),
-                        key=lambda event: event.id, default=None)
-        if completed is None or row["last_event_id"] < completed.id:
-            return  # Not consumed yet: _finished decides when the pump reaches it.
-        if wait["kind"] == "in_review" and wait.get("event_id") != completed.id:
-            return
-        if not self.store.effect_admitted(row["issue_id"]):
-            return
-        outcome = self._finished(row, event_id=completed.id, recheck=wait)
-        current = self.store.legacy_closeout(row["issue_id"], task.id)
-        if outcome is True or outcome == "failed" or (outcome is False and (current or {}).get("status_id") != wait["status_id"]):
-            # Done written, an evidence-less Blocked that stands, or a newer closeout replaced this one.
-            self.store.settle_legacy_closeout(wait["status_id"])
-        diag.transition("status.write", "queued" if outcome is True else "skipped", "legacy_closeout",
-                        key=("legacy", row["issue_id"], completed.id), iss=row["issue_id"], task=task.id,
-                        evt=completed.id, state="done" if outcome is True else None)
-    def _resume_pr_park(self, row: dict | None, adapter) -> None:
-        """Let work core's open-PR guard parked run again once that PR has merged or closed.
-
-        Only the guard's own park (the newest block-lifecycle event is its ``blocked`` event) of a
-        native binding, already reported, with no later event beyond its own run winding down. Local reads only until
-        the persisted gap (2 min doubling to 1 h) has passed; the next gap is taken before asking
-        GitHub. A merged or closed PR gets one guarded core unblock of exactly that park event,
-        decided once per park (a durable marker written before the call, never replayed). An open
-        PR, a refused or unanswered read, or any change since the read leaves it parked. Core's
-        own release (``promoted``) supersedes the park, so nothing follows it.
-        """
-        if not row or row.get("origin") != "native":
-            return
-        task = adapter.require_task(row["task_id"])
-        if task.status != "blocked":
-            return
-        events = adapter.history(task.id, 0)
-        park = standing_pr_park(events)
-        if park is None or park.id > row["last_event_id"]:
-            return  # A person's block, a Stop, a handoff pause, or a park not reported yet.
-        issue_id = row["issue_id"]
-        marker, fields = f"pr-park-resume:{issue_id}:{task.id}:{park.id}", {"iss": issue_id, "task": task.id, "evt": park.id}
-        if self.store.native_intent(marker):
-            return  # Decided once for this park.
-        if park_tail(events, park) is None:
-            # Something happened since the park (beyond its own run winding down).
-            diag.transition("pr_park.resume", "skipped", "pr_park_changed", key=marker, **fields)
-            return
-        key, now = f"pr_park_recheck:{issue_id}:{task.id}:{park.id}", self.clock()
-        if not self.store.backoff_ready(key, now):
-            return
-        until = self.store.backoff_fail(key, now, base=ACCEPTANCE_RECHECK_BASE, cap=ACCEPTANCE_RECHECK_CAP)
-        url = adapter.newest_pr_url(task.id)
-        link = _PARK_PR.fullmatch(url or "")
-        named = _PARK_PR_NUMBER.search(str(native_event_payload(park).get("reason") or ""))
-        if link is None or (named and named[1] != link[2]):
-            diag.transition("pr_park.resume", "skipped", "pr_park_no_pr", key=marker, next_s=int(until - now), **fields)
-            return
-        try:
-            pr = acceptance.gh_api(f"repos/{link[1]}/pulls/{int(link[2])}")
-            state, merged = pr["state"], pr.get("merged") is True
-        except (acceptance.Denied, acceptance.Unavailable, KeyError, TypeError, AttributeError):
-            diag.transition("pr_park.resume", "skipped", "pr_unreadable", key=marker, next_s=int(until - now), **fields)
-            return
-        if state != "closed":
-            diag.transition("pr_park.resume", "skipped", "pr_open", key=marker, next_s=int(until - now), **fields)
-            return
-        latest = adapter.history(task.id, 0)
-        tail = park_tail(latest, park)
-        if (adapter.require_task(task.id).status != "blocked" or getattr(standing_pr_park(latest), "id", None) != park.id
-                or tail is None):
-            diag.transition("pr_park.resume", "skipped", "pr_park_changed", key=marker, **fields)
-            return
-        _, first = self.store.native_intent_prepare(marker, {"issue_id": issue_id, "task_id": task.id,
-                                                             "park_event_id": park.id})
-        if not first:
-            return
-        diag.evt("pr_park.resume", "started", "pr_park_resolved", **fields)
-        try:
-            accepted = adapter.resume_pr_park(task.id, tail.id)
-        except Exception as exc:  # Uncertain: the marker stays unsettled and is never replayed.
-            self.store.native_intent_settle(marker, {"state": "reconcile", "reason": type(exc).__name__})
-            diag.warn("pr_park.resume", "failed", diag.exc_reason(exc), exc=type(exc).__name__, **fields)
-            return
-        self.store.native_intent_settle(marker, {"state": "applied", "accepted": bool(accepted),
-                                                 "pr": "merged" if merged else "closed"})
-        diag.transition("pr_park.resume", "applied" if accepted else "skipped",
-                        "pr_park_resumed" if accepted else "pr_park_changed", key=marker, **fields)
+                          reconcile_request_id=reconcile_request_id)
     plugins_root = waits.PLUGINS_ROOT
     def _resume_external_wait(self, row: dict | None, adapter) -> None:
         """Resume a worker's wait once what it waits on is done, or its window has passed.
@@ -4921,7 +4695,6 @@ class Bridge:
                     self._ingress_between()
                     self._rechecked_at[row["issue_id"]] = now
                     self._recheck_row(row)
-                self.sweep_unbound()  # paced hourly by itself; optional, so it yields to work when budget is low
         except Throttled:
             diag.evt("api.result", "held", "budget_deferred", kind="recheck")
     def _mark_dirty(self, issue_id: str) -> None:
@@ -5075,88 +4848,6 @@ class Bridge:
         """``Kanban.discover`` without work archived because the issue was closed in Linear: that work ended."""
         return [(adapter, task) for adapter, task in self.kanban.discover(issue)
                 if not (task.status == "archived" and self.closed_in_linear(issue["id"], task.id))]
-    # Unbound sweep bounds: one pass an hour, at most 4 pages of 50 issues and 25 moves per pass.
-    UNBOUND_SWEEP_EVERY = 3600.0
-    UNBOUND_SWEEP_MIN_AGE = 3600.0  # An issue touched in the last hour may be getting linked right now.
-    UNBOUND_SWEEP_PAGES = 4
-    UNBOUND_SWEEP_MOVES = 25
-    def sweep_unbound(self, *, force: bool = False) -> int:
-        """In Progress means an agent is working on it now, so park stale work nobody is doing.
-
-        Issues delegated to this app in a started state with no reporting link
-        in this store and no native task (work from before native execution,
-        records already retired) go to the team's Todo, once per issue version,
-        only when this app set that state (moved it there or created the issue
-        in it) and nobody else changed state, assignee or delegate since
-        (_app_set_started_state), and nothing changed for an hour. Anything
-        else is left alone. The delegate and assignee are unchanged. Bounded per
-        pass; a rate limit ends the pass. Logs one metadata line per decision.
-        """
-        now = self.clock()
-        if not force and now - self._last_unbound_sweep < self.UNBOUND_SWEEP_EVERY:
-            return 0
-        lister = getattr(self.api, "delegated_started_issues", None)
-        if (not callable(lister) or
-                (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"):
-            return 0  # No listing, or no session authority for session-less writes.
-        self._last_unbound_sweep = now
-        viewer, moved, after = self.api.viewer_id(), 0, None
-        for _ in range(self.UNBOUND_SWEEP_PAGES):
-            try:
-                nodes, after = lister(viewer, after=after)
-            except RateLimited:
-                raise
-            except LinearError as exc:
-                log.warning("linear: unbound sweep listing unavailable (%s)", type(exc).__name__)
-                return moved
-            for node in nodes:
-                if moved >= self.UNBOUND_SWEEP_MOVES:
-                    return moved
-                if not isinstance(node.get("id"), str) or not node["id"]:
-                    continue
-                with self.lock(node["id"]):
-                    try:
-                        moved += self._park_unbound(node, viewer, now)
-                    except RateLimited:
-                        raise
-                    except Exception as exc:  # One unreadable issue or board holds only itself.
-                        log.warning("linear: unbound sweep held for %s (%s)", node.get("identifier") or node["id"],
-                                    type(exc).__name__)
-            if not after:
-                break
-        return moved
-    def _park_unbound(self, node: dict, viewer: str, now: float) -> int:
-        issue_id, version = node["id"], node.get("updatedAt")
-        key = f"unbound-sweep:{issue_id}:{version}"
-        if self.store.get(issue_id) or self.store.native_intent(key):
-            return 0  # Linked work follows its task; or already decided for this issue version.
-        if now * 1000 - iso_ms(version) < self.UNBOUND_SWEEP_MIN_AGE * 1000:
-            return 0  # Too fresh to call stale; looked at again next pass.
-        if self.store.scope_fenced(issue_id) or self.store.issue_reconciliation_blocked(issue_id):
-            return 0  # An operator decision is pending for this issue.
-        decision, target = "left", None
-        if self.kanban.discover(node):
-            decision = "native task exists"
-        else:
-            issue = self.api.issue(issue_id)  # Fresh and scoped; never the listing's copy.
-            target = self.state_id(issue, "todo")
-            in_progress = self.state_id(issue, "in_progress")
-            if (issue.get("id") != issue_id or (issue.get("delegate") or {}).get("id") != viewer or not target
-                    or not in_progress or (issue.get("state") or {}).get("id") != in_progress):
-                target = None  # Only In Progress claims active work; Blocked and In Review already say what is true.
-            elif not self._app_set_started_state(issue):
-                target = None  # A human's state, assignee or delegate choice wins.
-            elif self.store.get(issue_id):
-                return 0  # Linked while we looked: its task decides.
-            else:
-                self.api.update_issue(issue_id, {"stateId": target})
-                decision = "moved to Todo"
-        _, first = self.store.native_intent_prepare(key, {"issue_id": issue_id, "updated_at": version})
-        if first:
-            self.store.native_intent_settle(key, {"state": "applied", "decision": decision})
-        log.info("linear: unbound sweep %s (%s): %s", node.get("identifier") or issue_id,
-                 (node.get("state") or {}).get("name"), decision)
-        return 1 if target else 0
     def _task_gone(self, row: dict) -> bool:
         """The bound task was deleted from a board that still has tasks (a wiped board proves nothing)."""
         if not self.store.native_binding(row["issue_id"], self.kanban.executor_profile):

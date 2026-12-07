@@ -49,7 +49,7 @@ ACTIONS = frozenset({
     "stop.decision", "native.event", "status.write", "delegate.write", "content.write",
     "outbox.retry", "tool.result", "binding.held", "auth.reauth_required", "scope.fenced",
     "ingress.parked", "api.result", "diag.throttled", "diag.config", "chat.entrust", "chat.record_done",
-    "session.admit", "pr_park.resume", "external_wait.resume",
+    "session.admit", "external_wait.resume",
     # a person's Linear message on live work, a re-delegation resuming a Stop, one waker per task (HF-917)
     "session.note", "session.resume", "notify.sub",
     # a person closed the issue in Linear: its unfinished work was stopped and archived, then released (HF-917)
@@ -117,10 +117,6 @@ REASONS = frozenset({
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
     "context_or_service_unavailable", "delivery_uncertain", "project_required", "ambiguous_project",
     "unknown_team", "unknown_label", "team_required", "not_found", "ambiguous_issue", "issue_alias", "alias_closed",
-    # an older build's PR-acceptance closeout closed out again as Done (F28)
-    "legacy_closeout",
-    # work core's open-PR guard parked, resumed once that PR merges or closes (_resume_pr_park)
-    "pr_park_resolved", "pr_park_resumed", "pr_park_changed", "pr_park_no_pr", "pr_open", "pr_unreadable",
     "external_wait_resumed", "issue_open", "issue_unreadable", "delivery_pending", "ci_pending", "park_limit", "park_limit_blocked", "wait_changed", "readback_matches",
     # native scheduled waits and unassigned creation holds (HF-889)
     "issue_dropped", "wait_retry", "wait_timed_out", "default_assignee_hold",

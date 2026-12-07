@@ -382,8 +382,7 @@ class CoreContractScenarios(unittest.TestCase):
 
     def test_ownership_and_stop_use_only_upstream_control_keywords(self):
         """Admission, Stop and wait resumes use upstream's Kanban signatures, so a pure-upstream core
-        starts assignments instead of parking them. Only the fork respawn guard's own PR park (which
-        upstream never writes) is lifted with the fork's guarded unblock."""
+        starts assignments instead of parking them. No fork-only control keyword is used."""
         from hermes_cli import kanban_db
         for name, required in (("block_task", {"reason", "kind", "expected_run_id"}),
                                ("create_task", {"idempotency_key", "initial_status"})):
@@ -394,21 +393,7 @@ class CoreContractScenarios(unittest.TestCase):
                          if canonical(use.path) in ("hermes_cli.kanban_db:block_task", "hermes_cli.kanban_db:unblock_task",
                                                     "hermes_cli.kanban_db:create_task")
                          and fork_only & set(use.keywords))
-        park = next(node for node in ast.walk(ast.parse((PLUGIN / "bridge.py").read_text()))
-                    if isinstance(node, ast.FunctionDef) and node.name == "resume_pr_park")
-        self.assertEqual(len(guarded), 1, guarded)
-        self.assertTrue(guarded[0].startswith("plugins/linear/bridge.py:")
-                        and park.lineno <= int(guarded[0].rsplit(":", 1)[1]) <= park.end_lineno, guarded)
-
-    def test_respawn_guard_pr_link_matches_core(self):
-        """bridge._GUARD_PR_URL copies kanban_db_dispatch._RESPAWN_GUARD_PR_URL_RE (bridge.py newest_pr_url)."""
-        from hermes_cli.kanban_db_dispatch import _RESPAWN_GUARD_PR_URL_RE
-        sys.path.insert(0, str(ROOT / "tests"))
-        from linear_fake_api import load_plugin
-        load_plugin()
-        from hermes_fleet_linear_plugin import bridge
-        self.assertEqual((bridge._GUARD_PR_URL.pattern, bridge._GUARD_PR_URL.flags),
-                         (_RESPAWN_GUARD_PR_URL_RE.pattern, _RESPAWN_GUARD_PR_URL_RE.flags))
+        self.assertEqual(guarded, [])
 
     def test_core_passes_over_the_linear_adapter_which_offers_no_worker_prompt_consumer(self):
         """gateway.session_kanban_prompts.consumer asks each adapter's optional ``kanban_prompt_consumer``.
