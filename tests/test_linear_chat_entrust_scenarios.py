@@ -498,7 +498,8 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.echo(NEW_ISSUE, "session-2")  # say, the delegate removed and added again
         self.flush()
         self.assertEqual(self.bridge.store.get(NEW_ISSUE)["owner_ref"], "session-1")
-        self.assertEqual([a["content"]["type"] for a in self.said("session-2")], ["thought"])
+        # Its answer ends the second session (HF-917 R1.1); the owner session stays open for the work.
+        self.assertEqual([a["content"]["type"] for a in self.said("session-2")], ["response"])
         self.assertIn("already started from chat", self.said("session-2")[0]["content"]["body"])
         # Once that session has its final response (Linear closed it), a new one may report the work.
         self.bridge._decline(NEW_ISSUE, "session-1", "Answered.")

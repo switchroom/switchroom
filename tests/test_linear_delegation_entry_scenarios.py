@@ -420,8 +420,11 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.assert_one_owner(), task_id)
         for session in ("echo-again", "person-session"):
             self.assertIn("nothing new was started", self.said(session)[-1])
-            self.assertEqual({r["content"]["type"] for r in self.authority.activity_records
-                              if r["agentSessionId"] == session}, {"thought"})
+            # HF-917 R1.1: the declined second session ends with its answer instead of "Thinking..." forever;
+            # the owner session stays open for the work's own updates.
+            kinds = [kind for kind, _ in self.activities(session)]
+            self.assertEqual((kinds[-1], kinds.count("response")), ("response", 1), kinds)
+        self.assertNotIn("response", [kind for kind, _ in self.activities("echo-session")])
 
     async def test_recorded_done_work_then_own_echo_starts_nothing_through_ingest(self):
         task_id = self.work_on(record_done=True, summary="Counted every directory in the chat.",
@@ -930,7 +933,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.authority.state(), "Canceled")  # the person's state stands
         self.assertEqual(self.authority.state_writes, writes)  # no status written back to Linear
         self.assertEqual(self.activities("session-1")[len(said):],
-                         [("thought", self.CLOSED_NOTICE.format(state="Canceled"))])
+                         [("response", self.CLOSED_NOTICE.format(state="Canceled"))])
         self.assertEqual(self.turns, [])
 
     async def test_a_canceled_issue_stops_the_running_worker_then_archives_its_task(self):
@@ -963,6 +966,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.reconcile()
         self.assertEqual(self.authority.state(), "Done")
         self.assertEqual(self.authority.state_writes, writes)
+        self.assertEqual(self.activities("session-1")[-1], ("response", self.CLOSED_NOTICE.format(state="Done")))
 
     async def test_done_from_this_apps_own_closeout_leaves_the_finished_work_alone(self):
         task_id, run = await self.delegated_and_running()
@@ -1008,7 +1012,57 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history(task_id).count("blocked"), 1)  # stopped once
         self.assertEqual(self.comments(task_id), [self.closing_comment("Canceled")])  # its reason, once
         self.assertEqual(self.activities("session-1")[before:],
-                         [("thought", self.CLOSED_NOTICE.format(state="Canceled"))])
+                         [("response", self.CLOSED_NOTICE.format(state="Canceled"))])
+
+    async def test_a_session_closed_in_linear_ends_with_one_response_not_thinking(self):
+        # Live HF-923: Canceled in Linear stopped and archived the work, but the session's last activity was a
+        # thought, so Linear showed "Thinking..." forever. A response ends it, once, whatever is redelivered.
+        task_id, _ = await self.delegated_and_running()
+        before = len(self.activities("session-1"))
+        event = self.move_in_linear("Canceled")
+        self.bridge.handle_webhook(event)
+        self.assertEqual(self.board.get(task_id).status, "archived")
+        closing = self.activities("session-1")[before:]
+        self.assertEqual(closing, [("response", self.CLOSED_NOTICE.format(state="Canceled"))])
+        for _ in range(2):  # the same webhook again, and the safety net's next reads
+            self.bridge.handle_webhook(event)
+            self.bridge.recheck(force=True)
+            self.reconcile()
+        self.assertEqual(self.activities("session-1")[before:], closing)
+        self.assertEqual(self.activities("session-1")[-1][0], "response")  # the session is no longer active
+        # Delivered as an ordinary final answer: sent once, never held or turned into a lifecycle repair.
+        rows = [self.bridge.store.outbox_row(row_id) for row_id in self.close_rows("session-1")]
+        self.assertEqual([row["state"] for row in rows if row["payload"]["content"]["body"] == closing[0][1]], ["sent"])
+        self.assertFalse(any(row.get("hold_reason") or row["payload"].get("lifecycle_repair_of") for row in rows), rows)
+        self.assertEqual(self.turns, [])
+
+    def close_rows(self, session):
+        with self.bridge.store._tx() as db:
+            return [row[0] for row in db.execute(
+                "SELECT id FROM outbox WHERE json_extract(payload, '$.session_id')=? AND "
+                "json_extract(payload, '$.content.type')='response'", (session,))]
+
+    async def test_a_note_on_live_work_still_gets_a_thought_after_the_close_change(self):
+        task_id, _ = await self.delegated_and_running()
+        before = len(self.activities("session-1"))
+        await self.ingest(self.prompt("session-1", "note-live", "Use the staging copy."), "note-live")
+        self.assertEqual(self.activities("session-1")[before:],
+                         [("thought", "Got it. Your note was passed to the agent working on this; it reads it at its next step.")])
+        self.assertEqual(self.board.get(task_id).status, "running")
+
+    async def test_work_archived_on_the_board_with_no_outcome_ends_its_session_with_a_response(self):
+        # Archived by an operator, unfinished: nothing more runs, so the session must not show "Thinking..."
+        # forever. The issue thread stays quiet (#262); only the session is answered.
+        task_id, _ = await self.delegated_and_running()
+        before, comments = len(self.activities("session-1")), list(self.authority.comments.get(ISSUE, []))
+        with self.board.conn() as conn:
+            self.assertTrue(kb.archive_task(conn, task_id))
+        for _ in range(2):
+            self.reconcile()
+            self.bridge.recheck(force=True)
+        self.assertEqual(self.activities("session-1")[before:],
+                         [("response", "The agent's task was archived before it finished, so no more work runs on it.")])
+        self.assertEqual(self.authority.comments.get(ISSUE, []), comments)
 
     async def test_reopening_a_canceled_issue_and_delegating_it_again_starts_one_new_task(self):
         await self.ingest(self.delegation())

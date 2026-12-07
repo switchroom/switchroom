@@ -787,7 +787,8 @@ NOTE_EMPTY = "This message had no text, so nothing was passed to the agent."
 NOTE_HELD = ("Your note couldn't be passed to the agent's work, so nothing changed. An operator needs to check the "
              "task on the agent's board.")
 RESUMED_NOTICE = "Resumed: the agent continues the stopped work on this issue; updates appear here."
-# The one thought a session gets when its issue was closed in Linear and the work ended here (Bridge._close_work).
+# The one response that ends a session whose issue was closed in Linear and whose work ended here (Bridge._close_work).
+# A response, not a thought: Linear shows a session as active until a response, so a thought left it on "Thinking...".
 CLOSED_NOTICE = ("Closed in Linear ({state}): the agent stopped this work and archived its task unfinished. "
                  "Reopen the issue and delegate it again to start fresh work.")
 STOP_PREFIX = f"{OWN} stopped by "  # how every Linear Stop's reason starts (Bridge._guarded_stop)
@@ -2262,7 +2263,8 @@ class Bridge:
         Adoption: live work reports to this session from now on (progress, the keepalive, and
         Done as its only response), because a ``response`` would close it at once (HF-630). A
         session the work already reports to is never taken over while it may still be open, so
-        that case only gets a thought. Finished work, record_done and specialist
+        the new session gets the answer as a response, which ends it; the owner session stays
+        open (HF-917 R1.1). Finished work, record_done and specialist
         ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
         """
         if not row or (row.get("owner_ref") != session_id and self._release_closed(row)):
@@ -2316,7 +2318,9 @@ class Bridge:
                 if (issue_id, session_id) in self.session_notices:
                     self.session_notices[(issue_id, session_id)] = True
                 return diag.evt("session.reuse", "applied", "session_adopted", **fields) or True
-        self._decline(issue_id, session_id, notice, activity_id=session_id, kind="thought")
+        # The answer ends this second session: work reports only to its owner session, so a thought here
+        # would leave this one on "Thinking..." for good (HF-917 R1.1).
+        self._decline(issue_id, session_id, notice, activity_id=session_id)
         return diag.evt("session.reuse", "skipped", "owner_session_live", **fields) or True
     def _resume_stopped(self, event: dict[str, Any], issue_id: str, row: dict) -> bool:
         """A person delegating Stopped work again resumes the same task (HF-917).
@@ -2443,13 +2447,15 @@ class Bridge:
         diag.evt("session.note", "applied", reason, **fields)
         self._note_reply(issue_id, session_id, activity_id, reply)
         return True
-    def _note_reply(self, issue_id: str, session_id: str, activity_id: str, body: str) -> None:
-        """The one fixed answer to a note (or to closing the issue in Linear, keyed on that close): a thought,
-        so the session stays open for the work's own updates; its stable id posts a repeat only once."""
+    def _note_reply(self, issue_id: str, session_id: str, activity_id: str, body: str, *, kind: str = "thought") -> None:
+        """The one fixed answer to a note, or to closing the issue in Linear (keyed on that close); its stable id
+        posts a repeat only once. A note's answer is a thought, so the session stays open for the work's own
+        updates. The close passes ``kind="response"``: the work has ended, and Linear shows a session whose
+        last activity is a thought as still working (HF-917 R1.1)."""
         if self.authorize_specialist_effect(issue_id):
             self.store.enqueue("activity", {"id": stable_uuid4("native-note", self.profile, issue_id, session_id, activity_id),
                 "issue_id": issue_id, "session_id": session_id, "one_try": True, "reporting_notice_version": 1,
-                "requester_sessions": {issue_id: session_id}, "content": {"type": "thought", "body": _plain_notice(body)}},
+                "requester_sessions": {issue_id: session_id}, "content": {"type": kind, "body": _plain_notice(body)}},
                 at=self.clock())
     def _prompted(self, event, issue, session_id, row, activity) -> None:
         """A person's message when no native conversation receives it (the Linear platform is off)."""
@@ -2568,9 +2574,16 @@ class Bridge:
                 **self._alert_route(row)})]
             self._capture_native_event(issue_id, event_id, self._report_writes(row, writes), at=self.clock())
             return
-        # Archived or cancelled with no outcome: nothing posts; _reconcile_status parks a
-        # started state this app set back to Todo (no agent is working on it now).
-        self._capture_native_event(issue_id, event_id, [], at=self.clock())
+        # Archived or cancelled with no outcome: the issue thread stays quiet and _reconcile_status parks a
+        # started state this app set back to Todo (no agent is working on it now). Its Agent Session gets one
+        # response, so it does not show "Thinking..." for work that will never report again (HF-917 R1.1).
+        # Work closed in Linear already got its own closing response (_close_work).
+        writes = []
+        if row.get("owner_ref") and not self.closed_in_linear(issue_id, row["task_id"]):
+            writes = [("activity", {"issue_id": issue_id, "session_id": row["owner_ref"], "content": {"type": "response",
+                "body": "The agent's task was archived before it finished, so no more work runs on it."},
+                **self._alert_route(row)})]
+        self._capture_native_event(issue_id, event_id, self._report_writes(row, writes), at=self.clock())
     def _start(self, event, issue, session_id, stamp, key, prompt: str = "") -> bool:
         """Start the issue's one task. It is created parked and only becomes runnable once bound
         (``release_parked``), so a crash between creation and binding never leaves unbound work
@@ -4971,7 +4984,7 @@ class Bridge:
         completion, so its task is finished and its Done closeout captured. A live run is stopped as a Linear
         Stop stops it, with the block fenced on that run, so its worker exits. The task then gets one comment
         naming the state and is archived, never completed: completion would claim a delivery. Linear keeps the
-        person's state; nothing is written there but one thought in the session. Finished work and a repeat
+        person's state; nothing is written there but one response that ends the session. Finished work and a repeat
         change nothing. Call under the issue lock. True when this call archived the task."""
         issue_id, state = issue["id"], issue.get("state") or {}
         kind, row = state.get("type"), self.store.get(issue_id)
@@ -5001,7 +5014,7 @@ class Bridge:
         archived = adapter.archive(task.id)
         diag.evt("work.closed", "applied" if archived else "skipped", "closed_in_linear", iss=issue_id, task=task.id, state=kind)
         if archived and row.get("owner_ref"):
-            self._note_reply(issue_id, row["owner_ref"], f"{key}:{kind}", CLOSED_NOTICE.format(state=name))
+            self._note_reply(issue_id, row["owner_ref"], f"{key}:{kind}", CLOSED_NOTICE.format(state=name), kind="response")
         return archived
     def _release_closed(self, row: dict | None) -> bool:
         """Work archived because its issue was closed in Linear holds the issue no more: its link and creation
