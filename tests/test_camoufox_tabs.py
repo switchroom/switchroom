@@ -446,6 +446,7 @@ class TabTests(unittest.TestCase):
     def test_click_at_sends_a_coordinate_click_to_the_current_tab(self):
         out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337.5}, task_id=TASK))
         self.assertTrue(out["success"])
+        self.assertEqual(out["input"], "injected")  # no Bot Desktop display in the test: server fallback
         self.assertEqual(self.camofox.clicked, [("t1", {"userId": USER, "coordinates": {"x": 293.0, "y": 337.5}})])
         bad = json.loads(self.plugin.browser_click_at_tool({"x": "no", "y": 1}, task_id=TASK))
         self.assertFalse(bad["success"])
@@ -468,6 +469,53 @@ class TabTests(unittest.TestCase):
         self.assertTrue(1 <= body["steps"] <= 24)
         self.assertTrue(500 <= body["durationMs"] <= 5000)
         self.assertIsInstance(body["durationMs"], int)
+
+    def _device(self, returncode=0, stdout='{"ok": true}'):
+        """Pretend the Bot Desktop is up: origin (6, 156) at 1x, and the X11 helper process returns as given."""
+        patches = [mock.patch.object(self.tabs, "_display", lambda: ":20"),
+                   mock.patch.object(self.tabs, "_xauthority", lambda: "/state/Xauthority"),
+                   mock.patch.object(self.tabs, "evaluate", lambda *a, **k: "[6, 156, 1]")]
+        run = mock.Mock(return_value=types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=""))
+        patches.append(mock.patch.object(self.tabs.subprocess, "run", run))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return run
+
+    def test_click_at_uses_real_device_input_in_screen_coordinates(self):
+        run = self._device()
+        out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "device"))
+        self.assertEqual(self.camofox.clicked, [])      # no injected click
+        self.assertEqual(self.camofox.activated, ["t1"])  # the tab is brought to the front first
+        argv, kw = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(argv[1], "-I")
+        self.assertTrue(argv[2].endswith("trusted_input.py"))
+        self.assertEqual(json.loads(argv[3]), {"display": ":20", "action": "click", "points": [[299.0, 493.0]]})
+        self.assertEqual((kw["env"]["DISPLAY"], kw["env"]["XAUTHORITY"]), (":20", "/state/Xauthority"))
+        self.assertNotIn("CAMOFOX_API_KEY", kw["env"])  # the child gets no browser key
+
+    def test_drag_uses_real_device_input_in_screen_coordinates(self):
+        run = self._device()
+        out = json.loads(self.plugin.browser_drag_tool(
+            {"from_x": 526, "from_y": 174, "to_x": 455, "to_y": 250}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "device"))
+        self.assertEqual(self.camofox.dragged, [])
+        self.assertEqual(json.loads(run.call_args.args[0][3]),
+                         {"display": ":20", "action": "drag", "points": [[532.0, 330.0], [461.0, 406.0]]})
+
+    def test_click_at_falls_back_to_the_server_click_when_device_input_fails(self):
+        self._device(returncode=1, stdout='{"ok": false, "error": "RuntimeError: cannot open X display :20"}')
+        out = json.loads(self.plugin.browser_click_at_tool({"x": 10, "y": 20}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "injected"))
+        self.assertEqual(len(self.camofox.clicked), 1)
+
+    def test_drag_falls_back_to_the_server_drag_when_device_input_fails(self):
+        self._device(returncode=1, stdout="")
+        out = json.loads(self.plugin.browser_drag_tool(
+            {"from_x": 1, "from_y": 2, "to_x": 30, "to_y": 40}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "injected"))
+        self.assertEqual(len(self.camofox.dragged), 1)
 
     def test_drag_rejects_bad_input_without_calling_the_browser(self):
         for args in ({"from_x": "no", "from_y": 1, "to_x": 2, "to_y": 3},

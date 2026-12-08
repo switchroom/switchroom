@@ -585,12 +585,69 @@ def browser_tabs(args: dict, task_id: Optional[str], scrub: Callable[[str, list[
         return _fail(f"browser_tabs {action} failed: {type(exc).__name__}")
 
 
+# ---- real pointer input (see trusted_input.py) ----
+
+TRUSTED_INPUT = Path(__file__).with_name("trusted_input.py")
+TRUSTED_TIMEOUT_S = 25.0
+_ORIGIN_JS = "JSON.stringify([window.mozInnerScreenX, window.mozInnerScreenY, window.devicePixelRatio])"
+
+
+def _display() -> str:
+    """The Bot Desktop's X display, or "" when the screen is not up."""
+    try:
+        from tools.bot_desktop import runtime
+        return str((runtime.published_env() or {}).get("DISPLAY") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _xauthority() -> str:
+    try:
+        from tools.bot_desktop import runtime
+        return str((runtime.published_env() or {}).get("XAUTHORITY") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _run_trusted(action: str, session: dict[str, Any], points: list[tuple[float, float]]) -> Optional[str]:
+    """Perform the gesture as real X11 pointer input at viewport ``points``. Returns None when it was
+    performed, or a short reason it could not be (the caller then falls back to the Camofox server's
+    injected input)."""
+    display = _display()
+    if not display:
+        return "no Bot Desktop display"
+    user, tab = session["user_id"], session["tab_id"]
+    try:
+        client = _client()
+        activate(user, tab, client)          # the tab must be the one on screen
+        raw = evaluate(user, tab, _ORIGIN_JS, 5000, client)
+        ox, oy, dpr = json.loads(raw) if isinstance(raw, str) else (None, None, None)
+        if not all(isinstance(v, (int, float)) for v in (ox, oy, dpr)) or dpr <= 0:
+            return "window origin unavailable"
+        screen = [[ox + x * dpr, oy + y * dpr] for x, y in points]
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "HOME")}
+        env["DISPLAY"] = display
+        xauth = _xauthority()
+        if xauth:
+            env["XAUTHORITY"] = xauth
+        done = subprocess.run(
+            [sys.executable, "-I", str(TRUSTED_INPUT),
+             json.dumps({"display": display, "action": action, "points": screen})],
+            env=env, capture_output=True, text=True, timeout=TRUSTED_TIMEOUT_S)
+        reply = json.loads((done.stdout or "").strip().splitlines()[-1]) if (done.stdout or "").strip() else {}
+        if done.returncode == 0 and reply.get("ok"):
+            return None
+        return str(reply.get("error") or f"exit {done.returncode}")[:120]
+    except Exception as exc:  # noqa: BLE001 - never fatal: the server path still works
+        return type(exc).__name__
+
+
 # ---- browser_click_at ----
 
 BROWSER_CLICK_AT_SCHEMA = {
     "name": "browser_click_at",
     "description": (
-        "Click the page at viewport coordinates (x, y), using real mouse events. Use it for a challenge widget "
+        "Click the page at viewport coordinates (x, y) with real pointer input (a humanised move, then a held click). Use it for a challenge widget "
         "that exposes no ref in browser_snapshot, such as the Cloudflare Turnstile or reCAPTCHA checkbox inside "
         "a cross-origin iframe: find the checkbox with browser_vision, click its centre, then re-check with "
         "browser_vision. Prefer browser_click with a ref whenever the snapshot has one."),
@@ -619,9 +676,13 @@ def browser_click_at(args: dict, task_id: Optional[str]) -> str:
     if session is None or not session.get("tab_id"):
         return _fail("No browser session. Call browser_navigate first.")
     try:
+        why = _run_trusted("click", session, [(x, y)])
+        if why is None:
+            return _dump({"success": True, "clicked_at": {"x": x, "y": y}, "input": "device"})
+        logger.info("camoufox-desktop: device click unavailable (%s); using the server click", why)
         _client(timeout=20.0).request("POST", f"/tabs/{_quote(session['tab_id'])}/click",
                                       {"userId": session["user_id"], "coordinates": {"x": x, "y": y}})
-        return _dump({"success": True, "clicked_at": {"x": x, "y": y}})
+        return _dump({"success": True, "clicked_at": {"x": x, "y": y}, "input": "injected"})
     except urllib.error.HTTPError as exc:
         return _fail(f"Camoufox answered HTTP {exc.code} for the click")
     except Exception as exc:  # noqa: BLE001
@@ -638,7 +699,7 @@ BROWSER_DRAG_SCHEMA = {
     "name": "browser_drag",
     "description": (
         "Press the mouse at viewport (from_x, from_y), move to (to_x, to_y) along a smooth, humanised path "
-        "and release, using real mouse events. Use it for drag puzzles that cannot be clicked: hCaptcha "
+        "and release, with real pointer input. Use it for drag puzzles that cannot be clicked: hCaptcha "
         "drag-the-piece or drag-to-target challenges, slider CAPTCHAs, sortable lists. Read both points off "
         "a browser_vision screenshot (grab the piece by its centre, drop it on the centre of the target), "
         "then re-check with browser_vision. Prefer browser_click with a ref whenever a click is enough."),
@@ -672,14 +733,20 @@ def browser_drag(args: dict, task_id: Optional[str]) -> str:
     session = _session_for_tool(task_id)
     if session is None or not session.get("tab_id"):
         return _fail("No browser session. Call browser_navigate first.")
-    # A little timing jitter so repeated drags are not identical; the server interpolates the path
-    # and Camoufox humanises each pointer move.
-    duration = DRAG_DEFAULT_MS + random.randint(-DRAG_JITTER_MS, DRAG_JITTER_MS)
-    body = {"userId": session["user_id"], "start": {"x": fx, "y": fy}, "end": {"x": tx, "y": ty},
-            "steps": DRAG_DEFAULT_STEPS, "durationMs": duration, "button": "left"}
     try:
+        why = _run_trusted("drag", session, [(fx, fy), (tx, ty)])
+        if why is None:
+            return _dump({"success": True, "dragged": {"from": {"x": fx, "y": fy}, "to": {"x": tx, "y": ty}},
+                          "input": "device"})
+        logger.info("camoufox-desktop: device drag unavailable (%s); using the server drag", why)
+        # Timing jitter so repeated drags are not identical; the server interpolates the path and
+        # Camoufox humanises each pointer move.
+        duration = DRAG_DEFAULT_MS + random.randint(-DRAG_JITTER_MS, DRAG_JITTER_MS)
+        body = {"userId": session["user_id"], "start": {"x": fx, "y": fy}, "end": {"x": tx, "y": ty},
+                "steps": DRAG_DEFAULT_STEPS, "durationMs": duration, "button": "left"}
         _client(timeout=30.0).request("POST", f"/tabs/{_quote(session['tab_id'])}/drag", body)
-        return _dump({"success": True, "dragged": {"from": {"x": fx, "y": fy}, "to": {"x": tx, "y": ty}}})
+        return _dump({"success": True, "dragged": {"from": {"x": fx, "y": fy}, "to": {"x": tx, "y": ty}},
+                      "input": "injected"})
     except urllib.error.HTTPError as exc:
         return _fail(f"Camoufox answered HTTP {exc.code} for the drag")
     except Exception as exc:  # noqa: BLE001

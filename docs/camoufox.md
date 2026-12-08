@@ -126,13 +126,24 @@ adds the Bot Desktop behaviour without patching it:
   before a `screen_handoff`, no paid solving service), the human is still needed for approvals, payments,
   irreversible actions, consent and secrets, and how to handle popups in each browser
   (`browser_tabs`; in `browser_exec`, `list_tabs()`, `switch_tab()` and `close_tab()`).
-- `browser_click_at` clicks viewport coordinates through the Camofox server's coordinate click (real mouse
-  events). It exists for challenge checkboxes (Turnstile, reCAPTCHA, hCaptcha) inside cross-origin iframes,
-  which expose no ref in `browser_snapshot`.
-- `browser_drag(from_x, from_y, to_x, to_y)` presses at the first viewport point, moves to the second along an
-  interpolated path (20 steps over about 0.9 s, jittered; Camoufox humanises each pointer move) and releases,
-  through the Camofox server's atomic `/tabs/:id/drag`. It exists for drag puzzles (hCaptcha drag-the-piece,
-  sliders) that a click cannot solve. Like `browser_click_at`, it is fenced while a human holds the screen.
+- `browser_click_at(x, y)` and `browser_drag(from_x, from_y, to_x, to_y)` act on viewport coordinates. They exist for
+  challenge widgets that expose no ref in `browser_snapshot` (Turnstile, reCAPTCHA and hCaptcha checkboxes in
+  cross-origin iframes) and for drag puzzles (hCaptcha drag-the-piece, sliders).
+  Both send **real device input**: `trusted_input.py` runs in a short-lived child process and moves the pointer through
+  the Bot Desktop X server's XTEST extension along an eased, slightly curved, jittered path (press and release are
+  held like a hand). The viewport point is mapped to the screen with `window.mozInnerScreenX/Y`, and the tab is
+  brought to the front first. If the display, the origin or the helper is unavailable, they fall back to the Camofox
+  server's injected input (`/tabs/:id/click`, `/tabs/:id/drag`) and the result says `"input": "injected"` instead of
+  `"device"`. Both are fenced while a human holds the screen. The dock at the bottom of the screen sits over the
+  page, so a target under it cannot be hit.
+
+  Why device input: Cloudflare's managed-challenge checkbox ("Verify you are human" on a "Just a moment..." page)
+  ignores the mouse events Playwright injects into Firefox and never ticks, even though the events are trusted and
+  reach the page. Measured on a live agent (8 Dec 2026), same browser, same home IP (a residential ISP),
+  same fingerprint: injected clicks on nopecha.com/demo/cloudflare left the widget unchecked after 4 attempts with
+  three click positions; one device click passed it in under 3 s. Chromium over CDP, also from that IP, passed after
+  one click. So the block is on the input channel, not on the IP reputation or the Camoufox fingerprint (the
+  fingerprint is coherent: timezone, locale and IP agree, headed, 1440x900 screen).
 - The dock gets a Camoufox icon. It opens or raises the agent's own session (the same Camofox
   `userId` the agent uses), never a second browser.
 
