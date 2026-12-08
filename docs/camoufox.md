@@ -121,7 +121,7 @@ adds the Bot Desktop behaviour without patching it:
     (host/path)`, or Chromium after `browser_exec`), and the Camoufox tab is brought to front before
     the person takes over.
 - A short system-prompt section steers the model: Camoufox first, Chromium for CDP-only jobs, a
-  CAPTCHA or human-verification challenge is cleared by the agent itself (checkbox, Turnstile, press-and-hold,
+  CAPTCHA or human-verification challenge is cleared by the agent itself (checkbox, Turnstile, press-and-hold, drag puzzles with `browser_drag`,
   "just a moment" waits; image or puzzle challenges get at most 2 tries with `browser_vision` and clicks
   before a `screen_handoff`, no paid solving service), the human is still needed for approvals, payments,
   irreversible actions, consent and secrets, and how to handle popups in each browser
@@ -129,6 +129,10 @@ adds the Bot Desktop behaviour without patching it:
 - `browser_click_at` clicks viewport coordinates through the Camofox server's coordinate click (real mouse
   events). It exists for challenge checkboxes (Turnstile, reCAPTCHA, hCaptcha) inside cross-origin iframes,
   which expose no ref in `browser_snapshot`.
+- `browser_drag(from_x, from_y, to_x, to_y)` presses at the first viewport point, moves to the second along an
+  interpolated path (20 steps over about 0.9 s, jittered; Camoufox humanises each pointer move) and releases,
+  through the Camofox server's atomic `/tabs/:id/drag`. It exists for drag puzzles (hCaptcha drag-the-piece,
+  sliders) that a click cannot solve. Like `browser_click_at`, it is fenced while a human holds the screen.
 - The dock gets a Camoufox icon. It opens or raises the agent's own session (the same Camofox
   `userId` the agent uses), never a second browser.
 

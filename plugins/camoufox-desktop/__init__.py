@@ -49,7 +49,7 @@ CAMOFOX_TOOLSET = "camofox"
 CAMOFOX_TOOLS = frozenset({
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_scroll",
     "browser_back", "browser_press", "browser_get_images", "browser_vision", "browser_console",
-    "browser_import_cookies", "browser_tabs", "browser_click_at",
+    "browser_import_cookies", "browser_tabs", "browser_click_at", "browser_drag",
 })
 CHROMIUM_TOOLS = frozenset({"browser_exec", "browser_dialog"})
 VAULT_WRITES = frozenset({"fill", "save_login", "enter_code"})
@@ -65,7 +65,8 @@ STEERING = (
     "- Clear CAPTCHAs and human-verification challenges yourself, in Camoufox or the Chromium backup: "
     "Cloudflare \"Verify you are human\" or Turnstile, reCAPTCHA or hCaptcha checkboxes, press-and-hold, "
     "and \"just a moment\" interstitials (wait and retry). For image or puzzle challenges, try with "
-    "browser_vision plus clicks (browser_click_at clicks viewport coordinates when a widget has no ref), "
+    "browser_vision plus clicks (browser_click_at clicks viewport coordinates when a widget has no ref; "
+    "browser_drag drags from one viewport point to another for drag-the-piece and slider puzzles), "
     "at most 2 attempts per challenge; only then use screen_handoff with the "
     "reason \"challenge not cleared after 2 tries\". Never use a paid or third-party CAPTCHA-solving service.\n"
     "- A human is still needed to approve changes, payments or purchases, irreversible or destructive "
@@ -502,6 +503,10 @@ def browser_click_at_tool(args: dict, **kw: Any) -> str:
     return tabs.browser_click_at(args, kw.get("task_id"))
 
 
+def browser_drag_tool(args: dict, **kw: Any) -> str:
+    return tabs.browser_drag(args, kw.get("task_id"))
+
+
 def on_session_end(session_id: str = "", task_id: str = "", **_: Any) -> None:
     """End of a turn: close agent popups the session no longer uses (not while it waits for a human)."""
     if not _camofox_live():
@@ -556,6 +561,9 @@ def register(ctx) -> None:
         ctx.register_tool(name=tabs.BROWSER_CLICK_AT_SCHEMA["name"], toolset=CAMOFOX_TOOLSET,
                           schema=tabs.BROWSER_CLICK_AT_SCHEMA, handler=browser_click_at_tool, check_fn=_camofox_live,
                           description=tabs.BROWSER_CLICK_AT_SCHEMA["description"], emoji="🎯")
+        ctx.register_tool(name=tabs.BROWSER_DRAG_SCHEMA["name"], toolset=CAMOFOX_TOOLSET,
+                          schema=tabs.BROWSER_DRAG_SCHEMA, handler=browser_drag_tool, check_fn=_camofox_live,
+                          description=tabs.BROWSER_DRAG_SCHEMA["description"], emoji="↔️")
     if hasattr(ctx, "register_system_prompt_section"):
         try:
             ctx.register_system_prompt_section("camoufox-desktop.browsers", STEERING, position="after_memory")
@@ -569,4 +577,4 @@ def register(ctx) -> None:
 
 
 __all__ = ["register", "pre_tool_call", "pre_llm_call", "configure_environment", "user_id", "browser_middleware",
-           "scrub_passwords", "browser_tabs_tool", "browser_click_at_tool", "on_session_end", "on_session_finalize", "transform_tool_result"]
+           "scrub_passwords", "browser_tabs_tool", "browser_click_at_tool", "browser_drag_tool", "on_session_end", "on_session_finalize", "transform_tool_result"]

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 # Tools that can open a tab. A click, key press or script can start a popup; type and navigate
 # rarely do, so they get the immediate check only.
-ACTION_TOOLS = frozenset({"browser_click", "browser_click_at", "browser_press", "browser_type", "browser_console", "browser_navigate"})
+ACTION_TOOLS = frozenset({"browser_click", "browser_click_at", "browser_drag", "browser_press", "browser_type", "browser_console", "browser_navigate"})
 POPUP_PRONE = frozenset({"browser_click", "browser_press", "browser_console"})
 # The server registers a popup from the page's ``popup`` event, which can land just after the click
 # route answers, so a popup-prone action polls the tab list this long before saying "no popup".
@@ -627,6 +628,64 @@ def browser_click_at(args: dict, task_id: Optional[str]) -> str:
         return _fail(f"browser_click_at failed: {type(exc).__name__}")
 
 
+# ---- browser_drag ----
+
+DRAG_DEFAULT_STEPS = 20
+DRAG_DEFAULT_MS = 900
+DRAG_JITTER_MS = 250
+
+BROWSER_DRAG_SCHEMA = {
+    "name": "browser_drag",
+    "description": (
+        "Press the mouse at viewport (from_x, from_y), move to (to_x, to_y) along a smooth, humanised path "
+        "and release, using real mouse events. Use it for drag puzzles that cannot be clicked: hCaptcha "
+        "drag-the-piece or drag-to-target challenges, slider CAPTCHAs, sortable lists. Read both points off "
+        "a browser_vision screenshot (grab the piece by its centre, drop it on the centre of the target), "
+        "then re-check with browser_vision. Prefer browser_click with a ref whenever a click is enough."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "from_x": {"type": "number", "description": "Viewport x where the drag starts."},
+            "from_y": {"type": "number", "description": "Viewport y where the drag starts."},
+            "to_x": {"type": "number", "description": "Viewport x where the button is released."},
+            "to_y": {"type": "number", "description": "Viewport y where the button is released."},
+        },
+        "required": ["from_x", "from_y", "to_x", "to_y"],
+        "additionalProperties": False,
+    },
+}
+
+
+def browser_drag(args: dict, task_id: Optional[str]) -> str:
+    args = args or {}
+    try:
+        fx, fy = float(args.get("from_x")), float(args.get("from_y"))
+        tx, ty = float(args.get("to_x")), float(args.get("to_y"))
+    except (TypeError, ValueError):
+        return _fail("from_x, from_y, to_x and to_y must be numbers")
+    if not all(0 <= v <= 10000 for v in (fx, fy, tx, ty)):
+        return _fail("from and to must be viewport coordinates")
+    if (fx, fy) == (tx, ty):
+        return _fail("from and to are the same point; nothing to drag")
+    if not (os.environ.get("CAMOFOX_URL") or "").strip():
+        return _fail("Camoufox is not configured on this agent.")
+    session = _session_for_tool(task_id)
+    if session is None or not session.get("tab_id"):
+        return _fail("No browser session. Call browser_navigate first.")
+    # A little timing jitter so repeated drags are not identical; the server interpolates the path
+    # and Camoufox humanises each pointer move.
+    duration = DRAG_DEFAULT_MS + random.randint(-DRAG_JITTER_MS, DRAG_JITTER_MS)
+    body = {"userId": session["user_id"], "start": {"x": fx, "y": fy}, "end": {"x": tx, "y": ty},
+            "steps": DRAG_DEFAULT_STEPS, "durationMs": duration, "button": "left"}
+    try:
+        _client(timeout=30.0).request("POST", f"/tabs/{_quote(session['tab_id'])}/drag", body)
+        return _dump({"success": True, "dragged": {"from": {"x": fx, "y": fy}, "to": {"x": tx, "y": ty}}})
+    except urllib.error.HTTPError as exc:
+        return _fail(f"Camoufox answered HTTP {exc.code} for the drag")
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"browser_drag failed: {type(exc).__name__}")
+
+
 # ---- screen handoff naming ----
 
 def _short_url(url: str, room: int) -> str:
@@ -690,5 +749,5 @@ def handoff_reason(reason: str, view: dict[str, str]) -> str:
 
 
 __all__ = ["ACTION_TOOLS", "BROWSER_TABS_SCHEMA", "adopt_focused_tab", "after_action", "before_action",
-           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_SCHEMA", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
+           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_SCHEMA", "browser_drag", "BROWSER_DRAG_SCHEMA", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
            "remember", "settle_snapshot", "start_keepalive", "tracked_session"]
