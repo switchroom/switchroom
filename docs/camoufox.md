@@ -123,7 +123,8 @@ adds the Bot Desktop behaviour without patching it:
 - A short system-prompt section steers the model: Camoufox first, Chromium for CDP-only jobs, a
   CAPTCHA or human-verification challenge is cleared by the agent itself (checkbox, Turnstile, press-and-hold, drag puzzles with `browser_drag`,
   "just a moment" waits; image or puzzle challenges get at most 2 tries with `browser_vision` and clicks
-  before a `screen_handoff`, no paid solving service), the human is still needed for approvals, payments,
+  (if it declines to give coordinates, `vision_analyze` on its `screenshot_path`)
+  before a `screen_handoff` (reason "not cleared after up to 2 tries", or "puzzle challenge: vision model would not locate the pieces"), no paid solving service), the human is still needed for approvals, payments,
   irreversible actions, consent and secrets, and how to handle popups in each browser
   (`browser_tabs`; in `browser_exec`, `list_tabs()`, `switch_tab()` and `close_tab()`).
 - `browser_click_at(x, y)` and `browser_drag(from_x, from_y, to_x, to_y)` act on viewport coordinates. They exist for
@@ -180,7 +181,7 @@ Measured on a live agent after the first rollout:
 - Typing through `browser_type` fills fields at once; only cursor movement is humanised (a click
   moves the pointer along a curved path for about half a second).
 - An interactive Cloudflare Turnstile widget waits at "Verify you are human". The agent clicks it
-  itself (see the system-prompt rule above); only a challenge still uncleared after 2 tries goes to
+  itself (see the system-prompt rule above); only a challenge still uncleared after up to 2 tries goes to
   the human. A plain Cloudflare challenge page passed on its own in testing.
 - File chooser and downloads: a human can use the file picker in the window; the agent's tools
   have no upload or download tool (the server has the routes).
