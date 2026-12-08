@@ -46,6 +46,14 @@ def contents_payload(content: bytes, blob_sha: str = "blob" + "0" * 36) -> dict[
     return {"type": "file", "encoding": "base64", "content": base64.b64encode(content).decode("ascii"), "sha": blob_sha}
 
 
+def queue_payload(queued: bool) -> str:
+    return json.dumps({"data": {"repository": {"pullRequest": {"isInMergeQueue": queued}}}})
+
+
+def is_queue_read(args: list[str]) -> bool:
+    return args[:2] == ["api", "graphql"] and "isInMergeQueue" in args[3]
+
+
 class FakeGh:
     """Scripted stand-in for the gh CLI; records every call and serves canned responses."""
 
@@ -73,6 +81,8 @@ class FakeGh:
 
     def __call__(self, args: list[str], input_text: str | None = None) -> str:
         self.calls.append((list(args), input_text))
+        if is_queue_read(args):
+            return queue_payload(bool(self.pr_view.get("isInMergeQueue")))
         if args[0] == "api":
             return self.api(args[1], args[3], input_text)
         if args[:2] == ["pr", "list"]:
@@ -384,11 +394,14 @@ class StrictMainReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.HandoffError, "expected pin content"):
             mod.reconcile_and_wait(github, PR_URL, expected_content=mod.canonical_json(manifest()).encode("utf-8"))
 
-    def _slow_gh(self, *, auto_merge: Any, head_content: bytes, final_state: str = "OPEN") -> tuple[Any, list[int]]:
+    def _slow_gh(self, *, auto_merge: Any, head_content: bytes, final_state: str = "OPEN",
+                 queued: bool = False) -> tuple[Any, list[int]]:
         """gh fake whose PR stays OPEN/BLOCKED (checks still running) for the whole wait budget."""
         views = [0]
 
         def gh(args: list[str], input_text: str | None = None) -> str:
+            if is_queue_read(args):
+                return queue_payload(queued)
             if args[:2] == ["pr", "view"]:
                 views[0] += 1
                 state = final_state if views[0] > mod.WAIT_ATTEMPTS else "OPEN"
@@ -447,13 +460,16 @@ class StrictMainReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.HandoffError, "CLOSED"):
             mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
 
-    def _clean_gh(self, *, merge_applies: bool, head_content: bytes, clean_from: int = 1) -> tuple[Any, list[list[str]], list[int]]:
+    def _clean_gh(self, *, merge_applies: bool, head_content: bytes, clean_from: int = 1,
+                  queued: bool = False) -> tuple[Any, list[list[str]], list[int]]:
         """gh fake for switchroom#560: the PR is CLEAN and armed, but GitHub's auto-merge never fires."""
         merges: list[list[str]] = []
         views = [0]
         merged = [False]
 
         def gh(args: list[str], input_text: str | None = None) -> str:
+            if is_queue_read(args):
+                return queue_payload(queued)
             if args[:2] == ["pr", "view"]:
                 views[0] += 1
                 return json.dumps({
@@ -514,6 +530,48 @@ class StrictMainReconciliationTests(unittest.TestCase):
         github = mod.GitHub(REPO, gh, sleep=lambda _: None)
         self.assertEqual(mod.reconcile_and_wait(github, PR_URL, expected_content=expected), "merged")
         self.assertEqual(len(merges), 1)
+
+    def test_queued_pr_with_auto_merge_request_cleared_is_still_armed(self) -> None:
+        # Under a merge queue GitHub can clear autoMergeRequest once it takes the PR.
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, _ = self._slow_gh(auto_merge=None, head_content=expected, queued=True)
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        import contextlib
+        import io
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            outcome = mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
+        self.assertTrue(outcome.startswith("auto-merge armed"), outcome)
+        self.assertIn("in the merge queue", err.getvalue())
+
+    def test_clean_pr_already_in_the_merge_queue_is_left_to_the_queue(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, _ = self._clean_gh(merge_applies=True, head_content=expected, queued=True)
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        import contextlib
+        import io
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            outcome = mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
+        self.assertEqual(merges, [])
+        self.assertTrue(outcome.startswith("auto-merge armed"), outcome)
+        self.assertIn("already in the merge queue", err.getvalue())
+
+    def test_queue_read_is_one_graphql_query_for_this_pr(self) -> None:
+        seen: list[list[str]] = []
+
+        def gh(args: list[str], input_text: str | None = None) -> str:
+            seen.append(list(args))
+            return queue_payload(True)
+
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        self.assertTrue(github.in_merge_queue(77))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][:3], ["api", "graphql", "-f"])
+        self.assertIn('repository(owner:"switchroom",name:"switchroom")', seen[0][3])
+        self.assertIn("pullRequest(number:77)", seen[0][3])
 
     def test_wait_budget_is_twelve_minutes(self) -> None:
         self.assertEqual(mod.WAIT_ATTEMPTS * mod.WAIT_SECONDS, 12 * 60)

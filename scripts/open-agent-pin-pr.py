@@ -32,6 +32,8 @@ Behaviour, in order:
    checks are still running when the wait ends, succeed with a notice as long
    as the PR is open, auto-merge is armed and the pin content matches. A PR
    that is CLEAN at the deadline but still unmerged fails the run instead.
+   A PR in the merge queue counts as armed (``isInMergeQueue``) and is left
+   to the queue.
 
 ``--dry-run`` performs every read and prints every write without performing
 it (auto-merge included).
@@ -306,7 +308,25 @@ class GitHub:
             "--json", "url,number,state,headRefOid,mergeStateStatus,autoMergeRequest",
         ]) or {}
         require_sha(payload.get("headRefOid"), f"PR {number} head")
+        if payload.get("state") == "OPEN" and not payload.get("autoMergeRequest"):
+            # Only read when it decides something: an unarmed open PR may be queued instead.
+            payload["isInMergeQueue"] = self.in_merge_queue(number)
         return payload
+
+    def in_merge_queue(self, number: int) -> bool:
+        """Whether the PR sits in a merge queue (``gh pr view`` has no such field).
+
+        Once a merge queue takes an armed PR, ``autoMergeRequest`` can read null
+        while the PR waits in the queue, so "armed" means either signal.
+        """
+        owner, _, name = self.repo.partition("/")
+        query = (
+            f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)})'
+            f'{{pullRequest(number:{int(number)}){{isInMergeQueue}}}}}}'
+        )
+        payload = self.json(["api", "graphql", "-f", f"query={query}"]) or {}
+        pull = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+        return pull.get("isInMergeQueue") is True
 
     def update_branch(self, number: int, expected_head_sha: str) -> None:
         self.api(
@@ -325,15 +345,20 @@ class GitHub:
         view = self.pr_status(number)
         if view.get("state") == "MERGED":
             return "already merged"
-        if view.get("autoMergeRequest"):
+        if is_armed(view):
             return "auto-merge already enabled"
         try:
             self.gh(["pr", "merge", "--auto", "--squash", "-R", self.repo, str(number)], None)
         except GhError:
             reconciled = self.pr_status(number)
-            if reconciled.get("state") != "MERGED" and not reconciled.get("autoMergeRequest"):
+            if reconciled.get("state") != "MERGED" and not is_armed(reconciled):
                 raise HandoffError(f"ambiguous auto-merge request for PR {number} was not applied")
         return "auto-merge enabled"
+
+
+def is_armed(status: dict[str, Any]) -> bool:
+    """Auto-merge armed, or already taken into the merge queue (which merges it on its own)."""
+    return bool(status.get("autoMergeRequest")) or status.get("isInMergeQueue") is True
 
 
 def require_sha(value: Any, label: str) -> str:
@@ -546,6 +571,7 @@ def reconcile_and_wait(github: GitHub, url: str, *, expected_content: bytes) -> 
             # The refresh has landed.  A subsequent main advance may require another update.
             updated_from = None
 
+        # A queued PR is already on its way; only an armed PR the queue has not taken needs a push.
         if merge_state == "CLEAN" and status.get("autoMergeRequest"):
             clean_polls = clean_polls + 1 if clean_head == head else 1
             clean_head = head
@@ -574,6 +600,9 @@ def merge_clean_pr(github: GitHub, number: int, head: str, *, expected_content: 
     actual, _ = github.file(FLEET_MANIFEST_PATH, head)
     if actual != expected_content:
         raise HandoffError(f"PR {number} head {short(head)} no longer carries the expected pin content")
+    if github.in_merge_queue(number):
+        log(f"PR {number} is already in the merge queue; leaving it to the queue")
+        return
     log(f"PR {number} is CLEAN with auto-merge armed but not merged; merging {short(head)} directly")
     try:
         github.merge_now(number, head)
@@ -604,17 +633,24 @@ def settle_after_wait(github: GitHub, number: int, *, expected_content: bytes,
         return "merged"
     if state != "OPEN":
         raise HandoffError(f"{budget}; it ended in state {state!r}")
-    if not status.get("autoMergeRequest"):
+    if not is_armed(status):
         raise HandoffError(f"{budget} and auto-merge is not armed on it")
-    if status.get("mergeStateStatus") == "CLEAN":
+    queued = status.get("isInMergeQueue") is True or (
+        status.get("mergeStateStatus") == "CLEAN" and github.in_merge_queue(number)
+    )
+    if status.get("mergeStateStatus") == "CLEAN" and not queued:
         if head not in (merged_heads or set()):
             merge_clean_pr(github, number, head, expected_content=expected_content)
             again = github.pr_status(number)
             if again.get("state") == "MERGED":
                 return "merged"
-        raise HandoffError(f"{budget}; it is CLEAN with auto-merge armed but GitHub did not merge it")
+            if is_armed(again) and github.in_merge_queue(number):
+                queued = True
+        if not queued:
+            raise HandoffError(f"{budget}; it is CLEAN with auto-merge armed but GitHub did not merge it")
     print(
-        f"::notice::{budget}, but auto-merge is armed and the pin content matches; "
+        f"::notice::{budget}, but auto-merge is armed{' (in the merge queue)' if queued else ''} "
+        f"and the pin content matches; "
         f"hermes-fleet's required checks will merge it ({status.get('url') or number})",
         file=sys.stderr,
         flush=True,
