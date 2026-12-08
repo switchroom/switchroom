@@ -728,7 +728,6 @@ class IdleTickTests(unittest.TestCase):
             return real(event, **kwargs) if event.get("type") == "Issue" else None
         bridge.handle_webhook = handle
         bridge._recheck_row = lambda row: None
-        bridge.sweep_unbound = lambda: None
         bridge._last_recheck = time.time()  # only the dirty issue is rechecked
         bridge._ingress_path, bridge._ingress_seen = self.inbox, bridge_module.file_signature(self.inbox)
         with patch.object(bridge_module, "INGRESS_CHECK_S", 0):

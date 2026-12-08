@@ -64,7 +64,6 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         from gateway.session_contract import SessionActor, Submission
         from gateway.session_authority import SessionAuthority
         from gateway.session_kanban import build_kanban_policy
-        from gateway.session_kanban_prompts import bind_consumer
         from gateway.session_local import create_local_session
 
         requests = []
@@ -155,7 +154,6 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
             params = {'board': fixture.board.board or 'default', 'task_id': task.id,
                       'run_id': task.current_run_id, 'claim_lock': task.claim_lock}
             policy, secrets = build_kanban_policy(connection, params, cfg)
-            policy = await bind_consumer(fixture.authority, policy)
             # No Linear conversation exists for this work, so the worker gets no clarify consumer.
             self.assertNotIn('prompt_consumer_admission_id', json.loads(policy.kanban_json))
             ref = create_local_session(fixture.authority, actor, {'request_id': request_id},

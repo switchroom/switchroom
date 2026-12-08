@@ -134,10 +134,16 @@ class HeartbeatNoteStoreTests(unittest.TestCase):
 class WorkerTemplateTests(unittest.TestCase):
     def test_workers_are_told_to_show_progress_between_milestones(self):
         for phrase in ("Status line says what is happening now", "indented sub-steps",
-                       "at least every 15 minutes of work", "kanban_heartbeat with a one-line plain note",
-                       "never becomes a comment"):
+                       "only when a checklist item changes"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, TASK_BODY)
+
+    def test_workers_are_not_asked_for_timed_resends_or_per_step_heartbeats(self):
+        # HF-917: each plan resend is a description write plus its issue read; a timed resend or a
+        # heartbeat per sub-step costs Linear requests and says nothing new.
+        for phrase in ("every 15 minutes", "sub-step begins", "kanban_heartbeat"):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, TASK_BODY)
 
     def test_code_changes_use_same_card_review(self):
         for phrase in ("kanban_request_review", "exact head SHA", "fresh reviewer run on this same task",

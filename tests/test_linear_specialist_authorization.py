@@ -246,6 +246,9 @@ class FakeKanban:
     def find_created(self, key):
         return [task for task in self.tasks.values() if getattr(task, "idempotency_key", None) == key]
 
+    def require_writable(self):
+        return None
+
     def discover(self, issue):
         from hermes_fleet_linear_plugin.bridge import task_issue_match
         return [(self, task) for task in self.tasks.values()

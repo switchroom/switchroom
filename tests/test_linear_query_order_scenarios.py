@@ -1,4 +1,8 @@
-"""Raw selection keys are inspected before native WHERE/ORDER/LIMIT consume them."""
+"""Raw values native WHERE/ORDER/LIMIT read keep SQLite's own semantics.
+
+Board reads take no whole-table key pass (HF-917 P4): a row whose ``task_id`` (or a ``tasks.id``)
+is a BLOB or undecodable is excluded by ``WHERE task_id=?`` like any other non-matching row, rather
+than refusing the read. Writes still inspect the whole board before native connect."""
 from contextlib import closing
 from datetime import datetime, timezone
 import unittest
@@ -103,27 +107,6 @@ class QueryOrderScenarios(unittest.TestCase):
             self.assertEqual(case.remote.state(native.ISSUE), "Done")
             fixture.check_independent_delivery(case)
 
-    def test_unreadable_task_predicate_keys_cannot_disappear_through_where(self):
-        for table in ("task_runs", "task_events", "task_comments"):
-            with self.subTest(table=table):
-                fixture = events.EventDataScenarios()
-                with fixture.event_case("commented", events.GENERATED, invalid=False, comment=True) as case:
-                    self.runs(case)
-                    self.independent_board(case)
-                    self.raw_write(case, f"UPDATE {table} SET task_id=? WHERE task_id=?", (b"\xff", case.task_id))
-                    reader = (lambda: case.board.completion_summary(case.board.get(case.task_id))) if table == "task_runs" else (
-                        (lambda: case.board.history(case.task_id, case.before["last_event_id"])) if table == "task_events" else
-                        (lambda: case.board.find_comment(case.task_id, "retained note", "retained-request")))
-                    with self.assertRaises(native.LinearError):
-                        reader()
-                    case.reporter.tick()
-                    self.assertEqual(case.reporter.store.get(native.ISSUE), case.before)
-                    self.assertEqual(case.reporter.store.native_binding(native.ISSUE), case.binding)
-                    self.assertNotEqual(case.remote.state(native.ISSUE), "Done")
-                    self.assertEqual(case.remote.state("other-board"), "Done")
-                    self.assertEqual(case.reporter.store.outbox_row(case.content_id)["state"], "sent")
-                    self.assertEqual(case.database.read_bytes(), case.committed)
-
     def test_readable_predicate_storage_keeps_native_sqlite_equality_and_affinity(self):
         for raw in ("123", 123, b"other-task", "matching-blob"):
             with self.subTest(raw=raw):
@@ -142,17 +125,6 @@ class QueryOrderScenarios(unittest.TestCase):
                     case.reporter.tick()
                     self.assertEqual(case.remote.state(native.ISSUE), "Done")
                     fixture.check_independent_delivery(case)
-
-    def test_missing_task_read_refuses_unknown_ids_but_other_known_task_still_reports(self):
-        fixture = events.EventDataScenarios()
-        with fixture.event_case("heartbeat", {}, invalid=False) as case:
-            self.raw_write(case, "UPDATE tasks SET id=? WHERE id=?", (b"\xff", case.task_id))
-            with self.assertRaises(native.LinearError):
-                case.board.get(case.task_id)
-            case.reporter.tick()
-            self.assertEqual(case.reporter.store.get(native.ISSUE), case.before)
-            self.assertEqual(case.reporter.store.native_binding(native.ISSUE), case.binding)
-            fixture.check_independent_delivery(case)
 
 
 if __name__ == "__main__":

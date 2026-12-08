@@ -7,16 +7,13 @@ waiting on PR acceptance, so they can be closed out again as Done.
 from __future__ import annotations
 
 import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from linear_fake_api import load_plugin
 
 load_plugin()
 from hermes_fleet_linear_plugin import acceptance, bridge  # noqa: E402
-from hermes_fleet_linear_plugin.store import Store  # noqa: E402
 
 REPO = "acme/app"
 URL = f"https://github.com/{REPO}/pull/7"
@@ -180,83 +177,6 @@ class PrStateTests(unittest.TestCase):
     def test_every_state_line_survives_the_captured_outcome_check(self):
         for said in ("open, a required check did not run", "open, a required check is outside github actions"):
             self.assertTrue(bridge._CAPTURED_TAIL.fullmatch(f"\n\nPull request: {URL} ({said})"), said)
-
-
-LEGACY_AUTH_BLOCK = (
-    "The work finished, but its pull request could not be verified as ready (https://github.com/acme/app/pull/7: "
-    f"auth: GitHub refused the acceptance read (HTTP 403 on repos/acme/app/commits/{SHA}/check-runs) as the "
-    "ambient gh login; fix that profile's GitHub credentials/access to the repository, then retry completion.). "
-    "The issue stays open until the PR's required checks pass on its latest commit.")
-EXPIRED_BLOCK = (f"The work is finished, but its pull request's checks could not be confirmed within 7 days ({URL}): "
-                 "GitHub did not answer. The agent has stopped checking. Confirm the checks, then complete the work again.")
-
-
-class LegacyCloseoutTests(unittest.TestCase):
-    """The closeouts an older build left waiting on PR acceptance, found so they settle as Done."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.store = Store(Path(tmp.name) / "state.db")
-        self.store.bind_native("issue-1", "t_1", "default", "default", at=0)
-
-    def closeout(self, state, body, *, terminal=True, sent=True, **extra):
-        status = {"issue_id": "issue-1", "state": state, "task_id": "t_1", "terminal": terminal,
-                  "owner_issue_id": "issue-1", "source_ms": 1_000_000.0, "write_started": False, **extra}
-        writes = [("status", status), ("comment", {"issue_id": "issue-1", "task_id": "t_1", "terminal": terminal,
-                                                   "owner_issue_id": "issue-1", "body": body})]
-        self.assertTrue(self.store.finish("issue-1", writes, at=10))
-        if sent:
-            with self.store._tx() as db:
-                db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',1)")
-
-    def wait_in_review(self):
-        self.store.update("issue-1", last_event_id=9)  # the completion event was consumed with the In Review
-        self.store.enqueue("status", {"issue_id": "issue-1", "state": "in_review", "task_id": "t_1",
-                                      "acceptance_wait": {"event_id": 9, "classification": "auth"}}, at=5)
-        return self.store.legacy_closeout("issue-1", "t_1")
-
-    DONE = [("status", {"issue_id": "issue-1", "state": "done", "task_id": "t_1", "terminal": True,
-                        "owner_issue_id": "issue-1", "write_started": False})]
-
-    def test_every_pr_refusal_blocked_closeout_is_found_including_final_ones(self):
-        # Ken, 23 Nov 2026: all 16 finished-but-Blocked "PR could not be verified" issues settle as Done.
-        for body, extra in ((LEGACY_AUTH_BLOCK, {}), (LEGACY_AUTH_BLOCK.replace("auth:", "failure:"), {"acceptance_final": True}),
-                            (EXPIRED_BLOCK, {"acceptance_final": True})):
-            with self.subTest(body=body[:60], **extra):
-                self.setUp()
-                self.closeout("blocked", body, **extra)
-                self.assertEqual(self.store.legacy_closeout("issue-1", "t_1")["kind"], "blocked")
-
-    def test_other_blocked_closeouts_and_unsent_ones_are_not_legacy(self):
-        self.closeout("blocked", "The run ended without evidence (a PR, merge, deploy check or findings link), so this "
-                                 "issue stays unfinished.", acceptance_final=True)
-        self.assertIsNone(self.store.legacy_closeout("issue-1", "t_1"))
-        self.setUp()
-        self.closeout("blocked", LEGACY_AUTH_BLOCK, sent=False)
-        self.assertIsNone(self.store.legacy_closeout("issue-1", "t_1"))
-
-    def test_an_in_review_wait_is_written_over_once_and_only_while_current(self):
-        wait = self.wait_in_review()
-        self.assertEqual((wait["kind"], wait["event_id"]), ("in_review", 9))
-        self.assertTrue(self.store.finish_legacy_closeout("issue-1", wait, self.DONE, at=30))
-        self.assertIsNone(self.store.legacy_closeout("issue-1", "t_1"))  # a pending Done ends it
-        self.assertFalse(self.store.finish_legacy_closeout("issue-1", wait, self.DONE, at=31))
-
-    def test_a_done_refused_by_an_older_builds_reverify_does_not_end_it(self):
-        wait = self.wait_in_review()
-        self.assertTrue(self.store.finish_legacy_closeout("issue-1", wait, self.DONE, at=30))
-        with self.store._tx() as db:
-            db.execute("UPDATE outbox SET state='failed', attempts=3, payload=json_set(json_set(payload,"
-                       "'$.failure_kind','rejected'), '$.last_error', ?) WHERE json_extract(payload,'$.state')='done'",
-                       (Store.DELIVERY_REFUSAL + " (https://github.com/acme/app/pull/7: failure: build)",))
-        again = self.store.legacy_closeout("issue-1", "t_1")
-        self.assertEqual((again["kind"], again["status_id"]), ("in_review", wait["status_id"]))
-
-    def test_a_settled_closeout_is_not_revisited(self):
-        wait = self.wait_in_review()
-        self.store.settle_legacy_closeout(wait["status_id"])
-        self.assertIsNone(self.store.legacy_closeout("issue-1", "t_1"))
 
 
 if __name__ == "__main__":

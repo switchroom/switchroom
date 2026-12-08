@@ -20,19 +20,16 @@ which also runs in source-tests.
 from __future__ import annotations
 
 import ast
-import asyncio
 import importlib
 import importlib.util
 import inspect
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
-from contextlib import closing
 from dataclasses import dataclass
 from unittest.mock import patch
 
@@ -382,8 +379,7 @@ class CoreContractScenarios(unittest.TestCase):
 
     def test_ownership_and_stop_use_only_upstream_control_keywords(self):
         """Admission, Stop and wait resumes use upstream's Kanban signatures, so a pure-upstream core
-        starts assignments instead of parking them. Only the fork respawn guard's own PR park (which
-        upstream never writes) is lifted with the fork's guarded unblock."""
+        starts assignments instead of parking them. No fork-only control keyword is used."""
         from hermes_cli import kanban_db
         for name, required in (("block_task", {"reason", "kind", "expected_run_id"}),
                                ("create_task", {"idempotency_key", "initial_status"})):
@@ -394,29 +390,11 @@ class CoreContractScenarios(unittest.TestCase):
                          if canonical(use.path) in ("hermes_cli.kanban_db:block_task", "hermes_cli.kanban_db:unblock_task",
                                                     "hermes_cli.kanban_db:create_task")
                          and fork_only & set(use.keywords))
-        park = next(node for node in ast.walk(ast.parse((PLUGIN / "bridge.py").read_text()))
-                    if isinstance(node, ast.FunctionDef) and node.name == "resume_pr_park")
-        self.assertEqual(len(guarded), 1, guarded)
-        self.assertTrue(guarded[0].startswith("plugins/linear/bridge.py:")
-                        and park.lineno <= int(guarded[0].rsplit(":", 1)[1]) <= park.end_lineno, guarded)
+        self.assertEqual(guarded, [])
 
-    def test_respawn_guard_pr_link_matches_core(self):
-        """bridge._GUARD_PR_URL copies kanban_db_dispatch._RESPAWN_GUARD_PR_URL_RE (bridge.py newest_pr_url)."""
-        from hermes_cli.kanban_db_dispatch import _RESPAWN_GUARD_PR_URL_RE
-        sys.path.insert(0, str(ROOT / "tests"))
-        from linear_fake_api import load_plugin
-        load_plugin()
-        from hermes_fleet_linear_plugin import bridge
-        self.assertEqual((bridge._GUARD_PR_URL.pattern, bridge._GUARD_PR_URL.flags),
-                         (_RESPAWN_GUARD_PR_URL_RE.pattern, _RESPAWN_GUARD_PR_URL_RE.flags))
-
-    def test_core_passes_over_the_linear_adapter_which_offers_no_worker_prompt_consumer(self):
-        """gateway.session_kanban_prompts.consumer asks each adapter's optional ``kanban_prompt_consumer``.
-
-        HF-917: the Linear adapter no longer offers one (a worker blocks with its question and the
-        person's reply in Linear resumes it), so Core must pass over the real adapter without error and
-        bind no consumer: the worker is told to block instead of clarifying."""
-        from gateway import session_kanban_prompts
+    def test_the_linear_adapter_offers_no_worker_prompt_consumer(self):
+        """HF-917: a worker blocks with its question and the person's reply in Linear resumes it, so the
+        Linear adapter offers Core no ``kanban_prompt_consumer`` (F2 retires Core's consumer seam)."""
         from gateway.config import PlatformConfig
         sys.path.insert(0, str(ROOT / "tests"))
         from linear_fake_api import load_plugin
@@ -427,21 +405,6 @@ class CoreContractScenarios(unittest.TestCase):
         with patch.object(platform_registry, "is_registered", lambda name, *args, **kwargs: name == "linear"):
             adapter = native_input.create_adapter(PlatformConfig(enabled=True, typing_indicator=False), {})
         self.assertFalse(hasattr(adapter, "kanban_prompt_consumer"))
-        with tempfile.TemporaryDirectory() as temp:
-            db = Path(temp, "kanban.db")
-            with closing(sqlite3.connect(db)):
-                pass
-            context = {"board": "default", "task_id": "t_0123abcd", "run_id": 7, "db": str(db)}
-            # Core with the process-Stop fence keeps the claim check in session_kanban_stop; Core
-            # without it (Stop is the native interrupt) moved it into session_kanban.
-            try:
-                import gateway.session_kanban_stop as claim_home
-            except ImportError:
-                import gateway.session_kanban as claim_home
-            with patch.object(claim_home, "require_current_claim", lambda conn, ctx: None), \
-                    patch("gateway.session_local_recovery.local_adapter_map", lambda authority: {"linear": adapter}):
-                result = asyncio.run(session_kanban_prompts.consumer(object(), context))
-        self.assertIsNone(result)
 
     def _registered_hooks(self, state: Path) -> dict:
         sys.path.insert(0, str(ROOT / "tests"))

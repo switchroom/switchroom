@@ -443,8 +443,9 @@ class NativeBridgeScenarios(unittest.TestCase):
         with self.board.conn() as conn:
             task_id = kb.create_task(conn, title="native task", assignee="default")
         self.bridge.track(ISSUE, task_id)
-        self.board.subscribe_parent(task_id, "default", {"platform": "api_server", "chat_id": "authorized-chat"})
-        with self.board.conn() as conn:
+        with self.board.conn() as conn:  # a chat subscribed to the task, as core's own create does
+            self.board.kn.add_notify_sub(conn, task_id=task_id, platform="api_server", chat_id="authorized-chat",
+                                         notifier_profile="default", delivery_mode="notify")
             self.assertEqual(conn.execute("SELECT delivery_mode FROM kanban_notify_subs WHERE task_id=?", (task_id,)).fetchone()[0], "notify")
             kb.block_task(conn, task_id, reason="operator decision", kind="needs_input")
         self.bridge.pump_kanban()

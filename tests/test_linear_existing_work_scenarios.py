@@ -572,8 +572,8 @@ connection.close()
         self.assertEqual(self.bridge.native_status(other["id"])["task_id"], task.id)
         self.assertEqual(self.archive_bytes(database.parent), before)
 
-    def corrupt_status_index(self):
-        adapter, task_id = self.existing()
+    def corrupt_status_index(self, **existing):
+        adapter, task_id = self.existing(**existing)
         database = Path(native.kb.kanban_db_path(board="default"))
         from hermes_cli.sqlite_safe_read import connect_tracked, offline_file_access
         with closing(connect_tracked(database)) as conn:
@@ -599,6 +599,17 @@ connection.close()
         self.assign()
         self.assertEqual(self.archive_bytes(database.parent), before)
         self.assertIsNone(self.store.get(native.ISSUE))
+        self.assertIsNone(self.store.native_intent(f"create:{native.ISSUE}"))
+
+    def test_index_mismatch_without_matching_work_holds_assignment_before_create_intent(self):
+        # The damaged board holds only unrelated work, so discovery finds nothing and assignment
+        # would create: the board is still inspected before the create intent is saved.
+        _, _, database = self.corrupt_status_index(body="Unrelated operator work", key="chat-work:unrelated")
+        before = self.archive_bytes(database.parent)
+        self.assign()  # No exception escapes handle_webhook.
+        self.assertEqual(self.archive_bytes(database.parent), before)
+        self.assertIsNone(self.store.get(native.ISSUE))
+        self.assertIsNone(self.store.native_binding(native.ISSUE))
         self.assertIsNone(self.store.native_intent(f"create:{native.ISSUE}"))
 
     def test_unrelated_valid_native_binding_stays_readable_when_default_index_is_damaged(self):

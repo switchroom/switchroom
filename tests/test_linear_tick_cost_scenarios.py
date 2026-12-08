@@ -16,7 +16,7 @@ import test_linear_native_bridge_scenarios as native
 from hermes_fleet_linear_plugin import bridge as bridge_module
 from hermes_fleet_linear_plugin.bridge import Kanban
 
-STEPS = ("_worker_progress", "_settle_legacy_closeout", "_resume_pr_park", "_reconcile_status", "_recover_binding_delegate")
+STEPS = ("_worker_progress", "_reconcile_status", "_recover_binding_delegate")
 
 
 @unittest.skipIf(native.CORE is not None, f"native source unavailable ({native.CORE})")
@@ -27,7 +27,6 @@ class BoardValidationScenarios(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         with bridge_module._native_validation_lock:
             bridge_module._native_validated.clear()
-            bridge_module._native_keys_validated.clear()
         self.board = self.fixture.board
         with self.board.conn() as conn:
             self.task_id = native.kb.create_task(conn, title="native task", assignee="default")
@@ -54,51 +53,41 @@ class BoardValidationScenarios(unittest.TestCase):
             self.board.get(self.task_id)
         self.assertEqual(self.checks, [])
 
-    def test_any_write_or_checkpoint_validates_again(self):
-        from hermes_cli.sqlite_safe_read import connect_tracked
-        # An open reader keeps the write's frames in the WAL (no checkpoint on last close), so the
-        # checkpoint below really moves pages into the database file and empties the WAL.
-        with closing(connect_tracked(self.database)) as keeper:
-            keeper.execute("SELECT count(*) FROM tasks").fetchone()
-            # Core picks the journal mode (a rollback journal on SQLite builds with the WAL-reset bug).
-            wal = keeper.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-            for n in range(2):
-                # A same-size rewrite is told apart by mtime/ctime, so let the clock tick past
-                # coarse filesystem timestamp granularity (a few ms) since the cached stat.
-                time.sleep(0.05)
-                with self.board.conn() as conn:
-                    native.kb.add_comment(conn, self.task_id, "operator", f"a later native note {n}")
+    def test_reads_take_no_whole_file_pass_and_the_write_path_validates_each_change(self):
+        # HF-917 P4: integrity_check ran on a board read after any write to the board, so on most busy ticks.
+        # Only native connect, which may initialize, migrate or repair the file, is guarded by it now.
+        for n in range(3):
+            # A same-size rewrite is told apart by mtime/ctime, so let the clock tick past
+            # coarse filesystem timestamp granularity (a few ms) since the cached stat.
+            time.sleep(0.05)
+            with self.board.conn() as conn:
+                native.kb.add_comment(conn, self.task_id, "operator", f"a later native note {n}")
+            self.assertEqual(len(self.checks), n + 1)  # the change before this write, before native connect
+            for _ in range(3):
                 self.read()
-                self.assertEqual(len(self.checks), n + 1)
-                self.read()
-                self.assertEqual(len(self.checks), n + 1)
-            if wal:
-                self.assertGreater(os.stat(str(self.database) + "-wal").st_size, 0)
-                time.sleep(0.05)
-                keeper.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-                self.assertEqual(os.stat(str(self.database) + "-wal").st_size, 0)
-                self.read()
-                self.assertEqual(len(self.checks), 3)
-                self.read()
-                self.assertEqual(len(self.checks), 3)
-            else:
-                self.assertFalse(os.path.exists(str(self.database) + "-wal"))
+                self.board.get(self.task_id)
+            self.assertEqual(len(self.checks), n + 1)
 
     def test_validation_expires(self):
+        with self.board.conn():
+            pass
+        self.checks.clear()
         later = bridge_module.time.monotonic() + bridge_module.NATIVE_VALIDATION_MAX_AGE + 1
-        with patch.object(bridge_module.time, "monotonic", return_value=later):
-            self.read()
+        with patch.object(bridge_module.time, "monotonic", return_value=later), self.board.conn():
+            pass
         self.assertEqual(len(self.checks), 1)
 
     def test_failed_validation_is_refused_and_never_remembered(self):
         with self.board.conn() as conn:
             native.kb.add_comment(conn, self.task_id, "operator", "a later native note")
+        self.checks.clear()
         with patch.object(Kanban, "native_integrity_ok", staticmethod(lambda conn: self.checks.append(1) or False)):
             for _ in range(2):
-                with self.assertRaises(native.LinearError):
-                    self.read()
+                with self.assertRaises(native.LinearError), self.board.conn():
+                    pass
         self.assertEqual(len(self.checks), 2)
-        self.read()
+        with self.board.conn():
+            pass
         self.assertEqual(len(self.checks), 3)
 
     def test_corrupted_board_is_refused_after_a_cached_pass(self):
@@ -120,16 +109,6 @@ class BoardValidationScenarios(unittest.TestCase):
         moved = self.database.with_name("moved.db")
         os.replace(self.database, moved)
         os.symlink(moved, self.database)
-        with self.assertRaises(native.LinearError):
-            self.read()
-
-    def test_unreadable_keys_written_later_are_refused(self):
-        with self.board.conn() as conn:
-            other = native.kb.create_task(conn, title="other native task", assignee="default")
-        from hermes_cli.sqlite_safe_read import connect_tracked
-        with closing(connect_tracked(self.database)) as conn:
-            conn.execute("UPDATE task_events SET task_id=? WHERE task_id=?", (b"native-\xff", other))
-            conn.commit()
         with self.assertRaises(native.LinearError):
             self.read()
 
@@ -282,7 +261,6 @@ class MissedCloseScenarios(unittest.TestCase):
             self.reporter.track(f"issue-{name}", task)
         self.reporter.pump_kanban()
         self.reporter.flush()
-        self.reporter._last_unbound_sweep = self.clock()  # the hourly unbound sweep is its own bounded pass
 
     @contextmanager
     def requests(self):
