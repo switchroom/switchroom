@@ -182,17 +182,17 @@ class ReleaseHandoffWorkflowTests(unittest.TestCase):
     def test_release_bot_secret_is_referenced_only_by_handoffs_and_every_action_is_sha_pinned(self) -> None:
         workflows = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
         pin_handoff = WORKFLOWS / "plugin-pin-handoff.yml"
-        pr_auto_update = WORKFLOWS / "pr-auto-update.yml"
         # The auto-revert bot pushes its revert branch with the App so the revert PR's CI runs.
         auto_revert = WORKFLOWS / "auto-revert.yml"
         # The CLI bump bot (HF-851) opens its PRs with the App so their CI runs (a GITHUB_TOKEN PR runs none).
         cli_bump = WORKFLOWS / "cli-bump.yml"
-        allowed = {HANDOFF, pin_handoff, pr_auto_update, auto_revert, cli_bump}
+        allowed = {HANDOFF, pin_handoff, auto_revert, cli_bump}
+        # The merge queue retired the pr-auto-update sweep and its App token use.
+        self.assertNotIn(WORKFLOWS / "pr-auto-update.yml", workflows)
         self.assertIn(auto_revert, workflows)
         self.assertIn(cli_bump, workflows)
         self.assertIn(HANDOFF, workflows)
         self.assertIn(pin_handoff, workflows)
-        self.assertIn(pr_auto_update, workflows)
         for path in workflows:
             text = path.read_text(encoding="utf-8")
             if path in allowed:

@@ -2,6 +2,10 @@ name: CI
 
 on:
   pull_request:
+  # Merge queue: every required context (source-checks, history-root) runs on the queue commit,
+  # which becomes the main push SHA. The push run reuses this proof for that exact commit.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch: # Always full validation, without publication.
@@ -44,18 +48,20 @@ jobs:
           fetch-depth: 0
       - id: select
         # Pass event data as quoted arguments, never interpolate it into shell source.
-        # On push, a green PR run of the identical tree (current with main, source-checks green)
-        # is reused instead of re-testing it; any doubt runs the normal selection.
+        # On push, the green merge queue run of this exact commit, or a green PR run of the
+        # identical tree (current with main, source-checks green), is reused instead of re-testing
+        # it; any doubt runs the normal selection. A queue entry selects like a PR (same fast lane)
+        # over its queue base..head range.
         # A pin-only PR (the Agent manifest and plugin UPSTREAM.json records, nothing else) reuses
         # the Agent repository's green fleet-integration push run of the pinned revision for the
         # real-Agent legs when it ran this same switchroom tree; units still run. Any doubt runs all.
         # To reuse that PR on push, recheck its exact Agent run and attempt alongside the PR proof.
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           TESTED: ${{ github.sha }}
-          # Only a push or pull_request looks anything up (read-only); other events see no token.
-          GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.token || '' }}
+          # Only a push, pull_request or merge_group looks anything up (read-only); other events see no token.
+          GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.token || '' }}
         run: |
           python3 scripts/source-ci.py select --event "$GITHUB_EVENT_NAME" \
             --base "$BASE" --head "$HEAD" --tested "$TESTED" --github-output "$GITHUB_OUTPUT" \

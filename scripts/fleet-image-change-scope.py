@@ -106,7 +106,8 @@ def decide(
     """Return (run_image_jobs, reason, matched_inputs); unknown ranges fail open."""
     if event == "pull_request":
         paths = changed(base, head, True)
-    elif event == "push":
+    elif event in ("push", "merge_group"):
+        # A merge queue entry diffs its queue commit against the queue base, like a push.
         paths = changed(base, head, False)
     else:
         return True, f"{event or 'unknown'} event always bakes the image", []
@@ -121,8 +122,8 @@ def decide(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, help="github.event_name")
-    parser.add_argument("--base", default="", help="pull_request base sha or push event.before")
-    parser.add_argument("--head", default="", help="pull_request head sha or push sha")
+    parser.add_argument("--base", default="", help="pull_request base sha, merge_group base_sha or push event.before")
+    parser.add_argument("--head", default="", help="pull_request head sha, merge_group head_sha or push sha")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--github-output", type=Path, default=None)
     args = parser.parse_args()

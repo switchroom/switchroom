@@ -72,10 +72,12 @@ class ChangeScopeDecisionTests(unittest.TestCase):
         calls = []
         self.scope.decide("pull_request", "base", "head", lambda b, h, m: calls.append((b, h, m)) or [])
         self.scope.decide("push", "before", "sha", lambda b, h, m: calls.append((b, h, m)) or [])
-        self.assertEqual(calls, [("base", "head", True), ("before", "sha", False)])
+        self.scope.decide("merge_group", "queue-base", "queue-head", lambda b, h, m: calls.append((b, h, m)) or [])
+        self.assertEqual(calls, [("base", "head", True), ("before", "sha", False), ("queue-base", "queue-head", False)])
 
     def test_unknown_ranges_and_dispatches_fail_open(self):
-        for event, base, head in (("push", "0" * 40, "b" * 40), ("pull_request", "", "b" * 40), ("push", "a" * 40, "b" * 40)):
+        for event, base, head in (("push", "0" * 40, "b" * 40), ("pull_request", "", "b" * 40), ("push", "a" * 40, "b" * 40),
+                                  ("merge_group", "", "b" * 40)):
             with self.subTest(event=event, base=base):
                 run, reason, _ = self.scope.decide(event, base, head, lambda *_: None)
                 self.assertTrue(run)
@@ -158,8 +160,10 @@ class ScopedWorkflowTests(unittest.TestCase):
         checkout, decide = scope["steps"]
         self.assertEqual(checkout["with"], {"persist-credentials": False, "fetch-depth": 0})
         self.assertIn("scripts/fleet-image-change-scope.py", decide["run"])
-        self.assertEqual(decide["env"]["BASE"], "${{ github.event.pull_request.base.sha || github.event.before }}")
-        self.assertEqual(decide["env"]["HEAD"], "${{ github.event.pull_request.head.sha || github.sha }}")
+        self.assertEqual(decide["env"]["BASE"],
+                         "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}")
+        self.assertEqual(decide["env"]["HEAD"],
+                         "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}")
         self.assertNotIn("docker", json.dumps(scope))
 
     def test_bake_and_publish_are_gated_by_scope_and_fail_open(self):
@@ -182,6 +186,7 @@ class ScopedWorkflowTests(unittest.TestCase):
         self.assertNotIn("environment", gate)
         self.assertIn("always()", gate["if"])
         self.assertIn("github.event_name == 'pull_request'", gate["if"])
+        self.assertIn("github.event_name == 'merge_group'", gate["if"])
         self.assertIn("github.event.inputs.publish != 'true'", gate["if"])
         self.assertNotIn("github.event_name == 'push'", gate["if"])
         self.assertEqual(len(gate["steps"]), 1)
@@ -190,7 +195,40 @@ class ScopedWorkflowTests(unittest.TestCase):
             "SCOPE_RESULT": "${{ needs.scope.result }}",
             "IMAGE": "${{ needs.scope.outputs.image }}",
             "BAKE_RESULT": "${{ needs.preflight_bake.result }}",
+            "EVENT": "${{ github.event_name }}",
         })
+
+    def test_merge_queue_reports_preflight_without_baking_or_publishing(self):
+        import yaml
+        loaded = yaml.safe_load(self.text)
+        on = loaded.get("on", loaded.get(True))  # PyYAML reads a bare `on` key as True
+        self.assertEqual(on["merge_group"], {"types": ["checks_requested"]})
+        self.assertIn("github.event.merge_group.head_ref", self.text.split("jobs:", 1)[0])
+        for job in ("preflight_bake", "promotion", "publish", "promote"):
+            with self.subTest(job=job):
+                self.assertNotIn("merge_group", self.jobs[job]["if"])
+        gate = self.jobs["preflight"]["steps"][0]
+        cases = (
+            ("success", "false", "skipped", True),
+            ("success", "true", "skipped", True),
+            ("success", "true", "success", False),
+            ("success", "false", "success", False),
+            ("success", "true", "failure", False),
+            ("failure", "true", "skipped", False),
+            ("cancelled", "false", "skipped", False),
+            ("skipped", "false", "skipped", False),
+            ("success", "", "skipped", False),
+            ("success", "TRUE", "skipped", False),
+        )
+        for scope_result, image, bake_result, expected in cases:
+            with self.subTest(scope=scope_result, image=image, bake=bake_result):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+                    env={**os.environ, "SCOPE_RESULT": scope_result, "IMAGE": image, "BAKE_RESULT": bake_result,
+                         "EVENT": "merge_group"},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
 
     def test_required_preflight_result_truth_table(self):
         gate = self.jobs["preflight"]["steps"][0]
@@ -249,6 +287,9 @@ class ScopedWorkflowTests(unittest.TestCase):
             ("push", "", "success", "true", (False, False, True)),
             ("workflow_dispatch", "false", "success", "true", (True, True, False)),
             ("workflow_dispatch", "true", "success", "true", (False, False, True)),
+            ("merge_group", "", "success", "true", (False, True, False)),
+            ("merge_group", "", "success", "false", (False, True, False)),
+            ("merge_group", "", "failure", "", (False, True, False)),
         )
         for event, publish, scope_result, image, expected in cases:
             with self.subTest(event=event, publish=publish, scope=scope_result, image=image):
@@ -280,6 +321,7 @@ class ScopedWorkflowTests(unittest.TestCase):
         self.assertFalse(applies("promotion", event="push", image="false", promote=""))
         self.assertFalse(applies("promotion", event="workflow_dispatch", image="true", promote="", publish="true"))
         self.assertFalse(applies("promotion", event="pull_request", image="true", promote=""))
+        self.assertFalse(applies("promotion", event="merge_group", image="true", promote=""))
         for promote, publishes, promotes in (("true", False, True), ("false", True, False), ("", True, False)):
             with self.subTest(promote=promote):
                 self.assertEqual(applies("publish", event="push", image="true", promote=promote), publishes)

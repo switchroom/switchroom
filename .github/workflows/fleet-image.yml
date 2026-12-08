@@ -1,7 +1,12 @@
 name: Fleet Image
 
+# Merge queue entries report the required `preflight` context from scope alone: the PR head
+# already passed its own preflight bake to enter the queue, and main publish still builds,
+# scans and attests its own candidate. A queue entry never bakes or publishes.
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch:
@@ -18,7 +23,8 @@ permissions:
 
 concurrency:
   # Per-SHA on main: a push publication is never cancelled by a later push or a dispatch re-run.
-  group: fleet-image-${{ github.event.pull_request.number || github.sha }}
+  # A queue entry's head SHA becomes the main push SHA, so it groups by its queue ref instead.
+  group: fleet-image-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -70,8 +76,8 @@ jobs:
       - name: Match changed paths against the Fleet image input set
         id: scope
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: |
           set -euo pipefail
           python3 scripts/fleet-image-change-scope.py \
@@ -527,10 +533,13 @@ jobs:
   preflight:
     # Required PR context: a successful explicit no-image decision permits a skipped bake;
     # image changes require the full bake to have succeeded. Scope and bake errors fail closed.
+    # Merge queue entries never bake (preflight_bake is PR/dispatch only): the queue admits only
+    # a PR whose own required preflight passed, and main publish builds, scans and attests its own
+    # candidate. On a queue entry this job still requires a successful scope and a skipped bake.
     needs: [scope, preflight_bake]
     if: >-
       always() &&
-      (github.event_name == 'pull_request' ||
+      (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.publish != 'true')) &&
       github.repository == 'switchroom/switchroom'
     runs-on: ubuntu-latest
@@ -543,11 +552,27 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           IMAGE: ${{ needs.scope.outputs.image }}
           BAKE_RESULT: ${{ needs.preflight_bake.result }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [[ "$SCOPE_RESULT" != success ]]; then
             echo "scope did not succeed: $SCOPE_RESULT" >&2
             exit 1
+          fi
+          if [[ "${EVENT:-}" == merge_group ]]; then
+            case "$IMAGE" in
+              true|false) ;;
+              *)
+                echo "scope returned invalid image decision: $IMAGE" >&2
+                exit 1
+                ;;
+            esac
+            if [[ "$BAKE_RESULT" != skipped ]]; then
+              echo "merge queue entry expected skipped preflight bake; got $BAKE_RESULT" >&2
+              exit 1
+            fi
+            echo "merge queue entry (image input: $IMAGE): no bake; the PR head passed its own preflight and main publish rebuilds and scans"
+            exit 0
           fi
           case "$IMAGE" in
             true)
@@ -1189,8 +1214,9 @@ jobs:
   promote:
     # HF-851 content-identity promotion: publish the exact digest the merged PR built, runtime-checked,
     # smoke-tested and scanned, instead of rebuilding it. Its revision label is the PR head and its
-    # hermes-fleet.source-tree label is this main commit's tree (identical by construction: main requires
-    # PRs to be up to date and squash-merges them). Before the first registry write this job binds
+    # hermes-fleet.source-tree label is this main commit's tree (`verify-stage` requires the trees to be
+    # identical, which holds when the PR was current with main as it entered the squash merge queue;
+    # otherwise `publish` rebuilds). Before the first registry write this job binds
     # the registry config to that identity, re-runs the CRITICAL Trivy scan against today's database,
     # re-checks VEX and waits for green exact-main CI; then it tags, attests and hands off the digest.
     # Any failure fails the run (no silent fallback that could publish a second digest for one

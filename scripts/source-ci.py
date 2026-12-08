@@ -135,6 +135,12 @@ def is_runtime_input(path):
     return path in RUNTIME_INPUTS or path.startswith(RUNTIME_INPUT_PREFIXES)
 
 
+# Events whose change set is known: a push or merge queue entry diffs base..head, a PR base...head.
+PR_LIKE_EVENTS = ('pull_request', 'merge_group')
+RANGE_EVENTS = ('push', *PR_LIKE_EVENTS)
+QUEUE_PROOF_PR = 'merge_group'
+
+
 def select(paths, full=False, reason='changed paths', event='push', added=()):
     """`units_full` runs every unit module; `runtime_full` also runs every real-Agent leg.
 
@@ -175,7 +181,8 @@ def select(paths, full=False, reason='changed paths', event='push', added=()):
     elif units_full:
         reason = 'units_full: unmapped non-runtime input; real-Agent legs scoped'
     deferred = [] if full else deferrable_lanes(paths, lanes, added)
-    if event == 'pull_request' and deferred:
+    # A merge queue entry tests what its PR tested, so it defers the same legs to main push.
+    if event in PR_LIKE_EVENTS and deferred:
         lanes = {lane: lanes[lane] and lane not in deferred for lane in LANES}
         reason = 'fast lane: real-Agent legs ' + ', '.join(deferred) + ' run after merge on main push'
     return {'tests': sorted(tests), **lanes,
@@ -214,10 +221,11 @@ def changed_paths(repo, event, base, head, added=None):
 
     `added` (a set) collects paths that did not exist at base: additions and rename/copy targets.
     """
-    if event not in ('push', 'pull_request'):
+    if event not in RANGE_EVENTS:
         return None
     if not all(re.fullmatch(r'[0-9a-f]{40}', value or '') and value != '0' * 40 for value in (base, head)):
         return None
+    # A merge queue commit sits directly on its queue base, so its own range is two-dot.
     args = [base + '...' + head] if event == 'pull_request' else [base, head]
     try:
         raw = subprocess.check_output(['git', '-C', str(repo), 'diff', '--name-status',
@@ -279,9 +287,44 @@ def source_proof(plan, *, repository, pr, base, head, tested, tree, run_id, atte
             'coverage': hashlib.sha256(encoded).hexdigest()}
 
 
+def emit_queue_proof(plan):
+    """Record what this successful source-checks job proved for a merge queue commit on main.
+
+    The queue commit is the exact commit main fast-forwards to, so the proof binds that SHA, its
+    tree, the queue base and this run and attempt.
+    """
+    try:
+        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+        group = event['merge_group']
+        repository = os.environ['GITHUB_REPOSITORY']
+        if group['base_ref'] != 'refs/heads/main' or not group['head_ref'].startswith('refs/heads/gh-readonly-queue/main/'):
+            return
+        run_id = os.environ['GITHUB_RUN_ID']
+        attempt = os.environ['GITHUB_RUN_ATTEMPT']
+        base, head = group['base_sha'], group['head_sha']
+        tested, tree = subprocess.check_output(
+            ['git', '-C', str(ROOT), 'show', '-s', '--format=%H%n%T', 'HEAD'],
+            text=True, stderr=subprocess.PIPE, timeout=10,
+        ).splitlines()
+        if (tested != os.environ['GITHUB_SHA'] or tested != head
+                or not all(isinstance(sha, str) and re.fullmatch(SHA_RE, sha) for sha in (tested, tree, base, head))
+                or not all(re.fullmatch(POSITIVE_ID, value) for value in (run_id, attempt))):
+            return
+        proof = source_proof(plan, repository=repository, pr=QUEUE_PROOF_PR, base=base, head=head,
+                             tested=tested, tree=tree, run_id=run_id, attempt=attempt)
+        print(f'::notice file={PROOF_PATH},line=1,title={PROOF_TITLE}::' + json.dumps(proof, separators=(',', ':')))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        print(f'reuse: could not record merge queue source proof ({type(exc).__name__})', file=sys.stderr)
+
+
 def emit_pr_proof(plan):
     """Record what this successful source-checks job proved for a same-repository PR to main."""
-    if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request' or plan.get('reused_from'):
+    if plan.get('reused_from'):
+        return
+    if os.environ.get('GITHUB_EVENT_NAME') == 'merge_group':
+        emit_queue_proof(plan)
+        return
+    if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
         return
     try:
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
@@ -364,6 +407,75 @@ def action_job_matches(job, repository, head, run_id, attempt):
             and job['head_sha'] == head
             and job['run_url'] == f'{api_repo}/actions/runs/{run_id}'
             and job['url'] == f'{api_repo}/actions/jobs/{job_id}')
+
+
+def find_queue_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m, file=sys.stderr), *,
+                     delegated_plan=None):
+    """URL of the green merge queue CI run of this exact pushed commit, else None.
+
+    A merge queue fast-forwards main to the queue commit its CI tested, so the push SHA is that
+    run's head SHA. The newest such run must be green with a single successful source-checks job
+    whose one proof names this repository, the queue, base `before`, this commit and its tree, and
+    the same coverage this push would select. Missing or uncertain evidence runs the normal selection.
+    """
+    if not all(re.fullmatch(SHA_RE, v or '') and v != '0' * 40 for v in (sha, before)):
+        log('queue reuse: no exact before/after range')
+        return None
+    try:
+        run_page = api(f'repos/{repository}/actions/workflows/ci.yml/runs'
+                       f'?event=merge_group&head_sha={sha}&per_page=100')
+        runs = []
+        for candidate in complete_action_page(run_page, 'workflow_runs'):
+            head_repository = candidate['head_repository']['full_name']
+            if (candidate['repository']['full_name'] != repository
+                    or not re.fullmatch(SHA_RE, candidate['head_sha'])
+                    or not all(isinstance(value, str) and value for value in
+                               (head_repository, candidate['path'], candidate['event'], candidate['head_branch']))):
+                raise ValueError('incomplete GitHub Actions workflow run identity')
+            if (candidate['head_sha'] == sha and candidate['path'] == WORKFLOW_PATH
+                    and candidate['event'] == 'merge_group'
+                    and candidate['head_branch'].startswith('gh-readonly-queue/main/')
+                    and head_repository == repository):
+                runs.append(candidate)
+        if not runs:
+            log(f'queue reuse: no merge queue CI run for {sha}')
+            return None
+        run = max(runs, key=lambda r: (datetime.strptime(r['created_at'], GITHUB_TIMESTAMP), int(r['id'])))
+        if run.get('status') != 'completed' or run.get('conclusion') != 'success':
+            log(f'queue reuse: newest merge queue CI run {run.get("html_url")} is {run.get("status")}/{run.get("conclusion")}')
+            return None
+        run_id, attempt = run['id'], run['run_attempt']
+        if not all(type(value) is int and value > 0 for value in (run_id, attempt)):
+            log('queue reuse: missing a valid run or attempt ID')
+            return None
+        job_page = api(f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+        jobs = complete_action_page(job_page, 'jobs')
+        aggregate = [j for j in jobs if j['name'] == 'source-checks']
+        if (len(aggregate) != 1 or aggregate[0].get('status') != 'completed'
+                or aggregate[0].get('conclusion') != 'success'
+                or not action_job_matches(aggregate[0], repository, sha, run_id, attempt)):
+            log(f'queue reuse: source-checks of {run.get("html_url")} is not a single success of that run')
+            return None
+        proofs = job_records(api, repository, aggregate[0]['id'], lambda record: 'coverage' in record)
+        if len(proofs) != 1 or len(proofs[0][0]) > 1024:
+            log(f'queue reuse: no single source proof for {run.get("html_url")}')
+            return None
+        proof = proofs[0][1]
+        tree = api(f'repos/{repository}/git/commits/{sha}')['tree']['sha']
+        if not re.fullmatch(SHA_RE, tree):
+            return None
+        identity = dict(repository=repository, pr=QUEUE_PROOF_PR, base=before, head=sha,
+                        tested=sha, tree=tree, run_id=str(run_id), attempt=str(attempt))
+        if proof != source_proof(plan, **identity):
+            alternate = delegated_plan() if delegated_plan is not None else None
+            if alternate is None or proof != source_proof(alternate, **identity):
+                log(f'queue reuse: source proof does not cover this push in {run.get("html_url")}')
+                return None
+        log(f'queue reuse: commit {sha} already proved by merge queue run {run.get("html_url")}')
+        return run.get('html_url') or str(run_id)
+    except Exception as exc:  # Any surprise in an optimisation must fall back, never fail selection.
+        log(f'queue reuse: lookup failed ({type(exc).__name__}); running the normal selection')
+        return None
 
 
 def find_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m, file=sys.stderr), *,
@@ -689,7 +801,7 @@ def main():
     choose.add_argument('--reuse-repository', default='',
                         help='owner/repo: look up a green PR run of the identical push tree or the '
                              'Agent fleet-integration run for a pin-only change')
-    choose.add_argument('--tested', default='', help='pull_request: the merge commit CI checked out')
+    choose.add_argument('--tested', default='', help='pull_request or merge_group: the commit CI checked out')
     choose.add_argument('--agent-repository', default=AGENT_REPOSITORY)
     sub.add_parser('legs', help='the runtime matrix as JSON, for the Agent fleet-integration workflow')
     for command in ('gate', 'units'):
@@ -702,7 +814,7 @@ def main():
     if args.command == 'select':
         added = set(args.added)
         paths = args.files if args.files is not None else changed_paths(args.repo, args.event, args.base, args.head, added)
-        plan = select(paths or [], full=paths is None or args.event not in ('push', 'pull_request'),
+        plan = select(paths or [], full=paths is None or args.event not in RANGE_EVENTS,
                       event=args.event, added=added)
         pin = args.reuse_repository and args.files is None and is_pin_only(paths or [])
 
@@ -714,10 +826,11 @@ def main():
         if (args.event == 'push' and args.reuse_repository and args.files is None and paths is not None
                 and not plan['deferred_on_pr']):
             delegated_plan = (lambda: verified_pin_plan(args.head)) if pin else None
-            reuse = find_reuse(args.reuse_repository, args.head, args.base, plan, delegated_plan=delegated_plan)
+            reuse = (find_queue_reuse(args.reuse_repository, args.head, args.base, plan, delegated_plan=delegated_plan)
+                     or find_reuse(args.reuse_repository, args.head, args.base, plan, delegated_plan=delegated_plan))
             if reuse is not None:
                 plan = reused_plan(reuse)
-        if args.event == 'pull_request' and pin:
+        if args.event in PR_LIKE_EVENTS and pin:
             plan = verified_pin_plan(args.tested) or plan
         encoded = json.dumps(plan, separators=(',', ':'))
         print(encoded)

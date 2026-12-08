@@ -357,13 +357,18 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("needs.selection.outputs." + flag + " == 'true'", jobs['runtime'])
             self.assertIn(flag + ': ${{ steps.select.outputs.' + flag + ' }}', jobs['selection'])
         self.assertIn('fetch-depth: 0', jobs['selection'])
-        self.assertIn('github.event.pull_request.base.sha || github.event.before', jobs['selection'])
-        self.assertIn('github.event.pull_request.head.sha || github.sha', jobs['selection'])
+        self.assertIn('github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before',
+                      jobs['selection'])
+        self.assertIn('github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha',
+                      jobs['selection'])
+        # Merge queue: required contexts must run on queue commits too.
+        self.assertIn('  merge_group:\n    types: [checks_requested]\n', text.split('jobs:\n', 1)[0])
         self.assertIn('workflow_dispatch:', text)
         self.assertIn("    - cron: '23 4 * * *'", text)
         self.assertIn("reused: ${{ steps.select.outputs.reused }}", jobs['selection'])
         self.assertIn('--reuse-repository "$GITHUB_REPOSITORY"', jobs['selection'])
-        self.assertIn("GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.token || '' }}", jobs['selection'])
+        self.assertIn("GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || "
+                      "github.event_name == 'merge_group') && github.token || '' }}", jobs['selection'])
         self.assertIn('--tested "$TESTED"', jobs['selection'])
         self.assertIn('TESTED: ${{ github.sha }}', jobs['selection'])
         self.assertIn('scripts/run-runtime-leg.sh "$LANE" "$SHARD"', jobs['runtime'])
@@ -645,6 +650,7 @@ class PushReuseTests(unittest.TestCase):
                 out = io.StringIO()
                 with mock.patch.object(sys, 'argv', argv), \
                         mock.patch.object(self.module, 'changed_paths', return_value=['tests/test_perplexity_provider.py']), \
+                        mock.patch.object(self.module, 'find_queue_reuse', return_value=None), \
                         mock.patch.object(self.module, 'find_reuse', side_effect=lookup), contextlib.redirect_stdout(out):
                     self.assertEqual(self.module.main(), 0)
                 plan = json.loads(out.getvalue())
@@ -680,6 +686,205 @@ class PushReuseTests(unittest.TestCase):
                                     cwd=ROOT, capture_output=True, text=True, env={'PATH': '/nonexistent'})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn('reused_from', json.loads(result.stdout))
+
+
+class MergeQueueSelectionTests(unittest.TestCase):
+    """A merge queue entry selects like a PR over its queue base..head range."""
+
+    def setUp(self):
+        self.module = load_selector()
+
+    def test_queue_entry_is_a_known_range_and_defers_like_a_pr(self):
+        plugin = next(iter(sorted(self.module.FAST_LANE_FILES)))
+        pr = self.module.select([plugin], event='pull_request')
+        queue = self.module.select([plugin], event='merge_group')
+        push = self.module.select([plugin], event='push')
+        self.assertTrue(pr['deferred_on_pr'])
+        self.assertEqual(queue, pr)
+        self.assertNotEqual(push, pr)  # main push still runs the deferred legs
+        for event in ('merge_group', 'push', 'pull_request'):
+            with self.subTest(event=event):
+                self.assertFalse(self.module.select(['README.md'], event=event)['full'])
+
+    def test_real_git_queue_range_is_two_dot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=T', '-c', 'user.email=t@example.invalid',
+                                                *args], text=True).strip()
+            git('init', '-q', '-b', 'main')
+            (repo / 'README.md').write_text('a')
+            git('add', '-A'); git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            (repo / 'docs').mkdir()
+            (repo / 'docs/x.md').write_text('queued')
+            git('add', '-A'); git('commit', '-qm', 'queue commit')
+            head = git('rev-parse', 'HEAD')
+            self.assertEqual(self.module.changed_paths(repo, 'merge_group', base, head), ['docs/x.md'])
+            self.assertIsNone(self.module.changed_paths(repo, 'merge_group', '0' * 40, head))
+            result = subprocess.run([sys.executable, str(SCRIPT), 'select', '--event', 'merge_group', '--repo', str(repo),
+                                     '--base', base, '--head', head, '--tested', head],
+                                    cwd=ROOT, capture_output=True, text=True, env={'PATH': os.environ['PATH']})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads(result.stdout)
+            self.assertFalse(plan['full'])
+            self.assertFalse(plan['runtime'])
+            self.assertNotIn('reused_from', plan)
+
+
+class QueueReuseTests(unittest.TestCase):
+    """Main push reuses the green merge queue run of the exact same commit, or falls back."""
+    SHA, BEFORE, TREE = 'a' * 40, 'b' * 40, 'e' * 40
+    REPO = 'switchroom/switchroom'
+    API_REPO = f'https://api.github.com/repos/{REPO}'
+    RUNS = f'repos/{REPO}/actions/workflows/ci.yml/runs?event=merge_group&head_sha={SHA}&per_page=100'
+    JOBS = f'repos/{REPO}/actions/runs/2/attempts/1/jobs?per_page=100'
+    NOTES = f'repos/{REPO}/actions/jobs/202/logs'
+
+    def setUp(self):
+        self.module = load_selector()
+        self.plan = self.module.select(['tests/test_perplexity_provider.py'])
+
+    def proof(self, plan=None, **override):
+        proof = self.module.source_proof(self.plan if plan is None else plan, repository=self.REPO, pr='merge_group',
+                                         base=self.BEFORE, head=self.SHA, tested=self.SHA, tree=self.TREE,
+                                         run_id='2', attempt='1')
+        return dict(proof, **override)
+
+    def notice(self, **override):
+        return {'title': 'source-ci-reuse-proof', 'annotation_level': 'notice', 'path': 'scripts/source-ci.py',
+                'message': json.dumps(self.proof(**override))}
+
+    def responses(self, **override):
+        repo = {'full_name': self.REPO}
+        run = {'head_branch': f'gh-readonly-queue/main/pr-7-{self.BEFORE}', 'repository': repo, 'head_repository': repo,
+               'head_sha': self.SHA, 'event': 'merge_group', 'path': '.github/workflows/ci.yml',
+               'status': 'completed', 'run_attempt': 1}
+        r = {
+            self.RUNS: {'total_count': 2, 'workflow_runs': [
+                dict(run, id=1, created_at='2026-12-01T00:00:00Z', conclusion='failure', html_url='https://x/runs/1'),
+                dict(run, id=2, created_at='2026-12-02T00:00:00Z', conclusion='success', html_url='https://x/runs/2')]},
+            self.JOBS: {'total_count': 2, 'jobs': [
+                {'id': 202, 'name': 'source-checks', 'status': 'completed', 'conclusion': 'success',
+                 'run_id': 2, 'run_attempt': 1, 'head_sha': self.SHA,
+                 'run_url': f'{self.API_REPO}/actions/runs/2', 'url': f'{self.API_REPO}/actions/jobs/202'},
+                {'name': 'history-root', 'conclusion': 'success'}]},
+            self.NOTES: job_log('##[group]Run python3 scripts/source-ci.py gate', {'message': 'unrelated'},
+                                self.notice(), '##[endgroup]'),
+            f'repos/{self.REPO}/git/commits/{self.SHA}': {'tree': {'sha': self.TREE}},
+        }
+        r.update(override)
+        return r
+
+    def find(self, responses, sha=None, before=None, plan=None, delegated_plan=None):
+        def api(path):
+            if path not in responses:
+                raise subprocess.CalledProcessError(1, ['gh', 'api', path])
+            return responses[path]
+        logs = []
+        return self.module.find_queue_reuse(self.REPO, sha or self.SHA, self.BEFORE if before is None else before,
+                                            self.plan if plan is None else plan, api=api, log=logs.append,
+                                            delegated_plan=delegated_plan), logs
+
+    def test_green_queue_run_of_the_exact_commit_is_reused(self):
+        url, logs = self.find(self.responses())
+        self.assertEqual(url, 'https://x/runs/2', logs)
+
+    def test_any_failed_condition_or_doubt_falls_back(self):
+        base = self.responses()
+        green = base[self.RUNS]['workflow_runs'][1]
+        def page(*runs):
+            return {'total_count': len(runs), 'workflow_runs': list(runs)}
+        job = base[self.JOBS]['jobs'][0]
+        cases = {
+            'no run': {self.RUNS: page()},
+            'newest red': {self.RUNS: page(green, dict(green, id=3, conclusion='failure', created_at='2026-12-03T00:00:00Z'))},
+            'newest running': {self.RUNS: page(green, dict(green, id=3, status='in_progress', conclusion=None,
+                                                             created_at='2026-12-03T00:00:00Z'))},
+            'pull_request event': {self.RUNS: page(dict(green, event='pull_request'))},
+            'other branch': {self.RUNS: page(dict(green, head_branch='gh-readonly-queue/other/pr-7'))},
+            'other sha': {self.RUNS: page(dict(green, head_sha='c' * 40))},
+            'other workflow': {self.RUNS: page(dict(green, path='.github/workflows/fleet-image.yml'))},
+            'fork head': {self.RUNS: page(dict(green, head_repository={'full_name': 'evil/switchroom'}))},
+            'incomplete identity': {self.RUNS: page(dict(green, head_branch=None))},
+            'truncated page': {self.RUNS: {'total_count': 3, 'workflow_runs': [green]}},
+            'aggregate red': {self.JOBS: {'total_count': 1, 'jobs': [dict(job, conclusion='failure')]}},
+            'two aggregates': {self.JOBS: {'total_count': 2, 'jobs': [job, dict(job, id=203)]}},
+            'job of another run': {self.JOBS: {'total_count': 1, 'jobs': [dict(job, run_id=9)]}},
+            'job of another sha': {self.JOBS: {'total_count': 1, 'jobs': [dict(job, head_sha='c' * 40)]}},
+            'no proof': {self.NOTES: job_log()},
+            'two proofs': {self.NOTES: job_log(self.notice(), self.notice())},
+            'other base': {self.NOTES: job_log(self.notice(base='c' * 40))},
+            'other tree': {self.NOTES: job_log(self.notice(tree='c' * 40))},
+            'pr proof': {self.NOTES: job_log(self.notice(pr='7'))},
+            'other attempt': {self.NOTES: job_log(self.notice(attempt='2'))},
+            'other coverage': {self.NOTES: job_log(self.notice(coverage='0' * 64))},
+            'tree unreadable': {f'repos/{self.REPO}/git/commits/{self.SHA}': {'tree': {'sha': 'nope'}}},
+        }
+        for name, override in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(self.find(self.responses(**override))[0])
+        for sha, before in (('0' * 40, self.BEFORE), (self.SHA, ''), (self.SHA, '0' * 40)):
+            with self.subTest(sha=sha, before=before):
+                self.assertIsNone(self.find(self.responses(), sha=sha, before=before)[0])
+
+    def test_deferred_queue_plan_never_stands_in_for_the_push(self):
+        plugin = next(iter(sorted(self.module.FAST_LANE_FILES)))
+        queued = self.module.select([plugin], event='merge_group')
+        pushed = self.module.select([plugin], event='push')
+        notes = job_log({'title': 'source-ci-reuse-proof', 'message': json.dumps(self.proof(plan=queued))})
+        self.assertIsNone(self.find(self.responses(**{self.NOTES: notes}), plan=pushed)[0])
+
+    def test_delegated_pin_plan_may_match(self):
+        alternate = dict(self.plan, tests=[])
+        notes = job_log({'title': 'source-ci-reuse-proof', 'message': json.dumps(self.proof(plan=alternate))})
+        responses = self.responses(**{self.NOTES: notes})
+        self.assertIsNone(self.find(responses)[0])
+        self.assertEqual(self.find(responses, delegated_plan=lambda: alternate)[0], 'https://x/runs/2')
+
+    def test_unexpected_exception_falls_back(self):
+        def api(path):
+            raise RuntimeError('boom')
+        logs = []
+        self.assertIsNone(self.module.find_queue_reuse(self.REPO, self.SHA, self.BEFORE, self.plan, api=api, log=logs.append))
+        self.assertIn('RuntimeError', logs[-1])
+
+    def test_push_selector_prefers_the_queue_run_and_falls_back_to_pr_reuse(self):
+        import contextlib
+        import io
+        from unittest import mock
+        argv = [str(SCRIPT), 'select', '--event', 'push', '--base', self.BEFORE, '--head', self.SHA,
+                '--reuse-repository', self.REPO]
+        for queue, pr, expected in (('https://x/runs/2', None, 'https://x/runs/2'),
+                                    (None, 'https://x/runs/9', 'https://x/runs/9'),
+                                    (None, None, None)):
+            with self.subTest(queue=queue, pr=pr):
+                out = io.StringIO()
+                with mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(self.module, 'changed_paths', return_value=['tests/test_perplexity_provider.py']), \
+                        mock.patch.object(self.module, 'find_queue_reuse', return_value=queue), \
+                        mock.patch.object(self.module, 'find_reuse', return_value=pr) as pr_lookup, \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(self.module.main(), 0)
+                plan = json.loads(out.getvalue())
+                self.assertEqual(plan.get('reused_from'), expected)
+                self.assertEqual(pr_lookup.called, queue is None)
+
+    def test_queue_events_never_consult_push_reuse(self):
+        from unittest import mock
+        import contextlib
+        import io
+        argv = [str(SCRIPT), 'select', '--event', 'merge_group', '--base', self.BEFORE, '--head', self.SHA,
+                '--tested', self.SHA, '--reuse-repository', self.REPO]
+        out = io.StringIO()
+        with mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(self.module, 'changed_paths', return_value=['tests/test_perplexity_provider.py']), \
+                mock.patch.object(self.module, 'find_queue_reuse', side_effect=AssertionError('push only')), \
+                mock.patch.object(self.module, 'find_reuse', side_effect=AssertionError('push only')), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(self.module.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), self.module.select(['tests/test_perplexity_provider.py'],
+                                                                         event='merge_group'))
 
 
 class PinReuseTests(unittest.TestCase):
@@ -1168,6 +1373,67 @@ class AggregateTests(unittest.TestCase):
             mismatched = gate(needs)
             self.assertEqual(mismatched.returncode, 0, mismatched.stderr)
             self.assertNotIn('source-ci-reuse-proof', mismatched.stdout)
+
+    def test_records_a_merge_queue_commit_only_for_main_queue_refs(self):
+        module = load_selector()
+        plan = module.select(['README.md'], event='merge_group')
+        needs = {'selection': {'result': 'success'}, 'source-tests': {'result': 'success'},
+                 'runtime': {'result': 'skipped'}}
+        repository = 'switchroom/switchroom'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            origin, checkout = root / 'origin', root / 'checkout'
+            origin.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(
+                    ['git', '-C', str(origin), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args],
+                    text=True,
+                ).strip()
+
+            git('init', '-q', '-b', 'main')
+            (origin / 'scripts').mkdir()
+            (origin / 'scripts/source-ci.py').write_bytes(SCRIPT.read_bytes())
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            (origin / 'README.md').write_text('queued docs')
+            git('add', '-A')
+            git('commit', '-qm', 'queue commit')
+            head = git('rev-parse', 'HEAD')
+            tree = git('rev-parse', 'HEAD^{tree}')
+            git('clone', '-q', '--depth=2', origin.as_uri(), str(checkout))
+            event_path = root / 'event.json'
+
+            def gate(group, sha=head, results=needs):
+                event_path.write_text(json.dumps({'merge_group': group}))
+                env = dict(os.environ, GITHUB_EVENT_NAME='merge_group', GITHUB_EVENT_PATH=str(event_path),
+                           GITHUB_REPOSITORY=repository, GITHUB_SHA=sha, GITHUB_RUN_ID='2', GITHUB_RUN_ATTEMPT='1')
+                return subprocess.run([sys.executable, str(checkout / 'scripts/source-ci.py'), 'gate',
+                                       '--plan', json.dumps(plan), '--needs', json.dumps(results), '--record-pr-proof'],
+                                      env=env, capture_output=True, text=True)
+
+            group = {'base_ref': 'refs/heads/main', 'base_sha': base, 'head_sha': head,
+                     'head_ref': f'refs/heads/gh-readonly-queue/main/pr-7-{base}'}
+            green = gate(group)
+            self.assertEqual(green.returncode, 0, green.stderr)
+            proof_text = green.stdout.split('title=source-ci-reuse-proof::', 1)[1]
+            self.assertEqual(json.loads(proof_text), module.source_proof(
+                plan, repository=repository, pr='merge_group', base=base, head=head,
+                tested=head, tree=tree, run_id='2', attempt='1',
+            ))
+            failed = gate(group, results=dict(needs, selection={'result': 'failure'}))
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertNotIn('source-ci-reuse-proof', failed.stdout)
+            for name, bad, sha in (('other base ref', dict(group, base_ref='refs/heads/dev'), head),
+                                   ('other queue ref', dict(group, head_ref='refs/heads/gh-readonly-queue/dev/pr-7'), head),
+                                   ('head mismatch', dict(group, head_sha='c' * 40), head),
+                                   ('checkout mismatch', group, 'c' * 40),
+                                   ('missing base', {k: v for k, v in group.items() if k != 'base_sha'}, head)):
+                with self.subTest(case=name):
+                    result = gate(bad, sha=sha)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn('source-ci-reuse-proof', result.stdout)
 
     def test_truth_table_missing_failed_cancelled_skipped(self):
         self.assertTrue(SCRIPT.is_file(), 'source CI aggregate is not implemented')
