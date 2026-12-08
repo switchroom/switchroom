@@ -15,7 +15,7 @@ from .api import LinearError
 from .transport import Unavailable
 
 # How long a worker's own kanban_heartbeat note stays on the Agent Session before a generic
-# tool step may replace it. Workers are asked for a note per sub-step (HF-775).
+# tool step may replace it, so a note a worker chooses to send is not overwritten at once.
 NOTE_HOLD_SECONDS = 600
 # A run found with no tool in flight is asked again after this long, not every 2 s tick: each ask
 # reads its history and makes gateway RPCs. A live step is shown at most once a minute anyway.

@@ -1181,6 +1181,12 @@ class Kanban:
         path = Path(self.kb.kanban_db_path(board=self.board))
         with self.history_conn(path, validate=validate) as conn:
             yield conn
+    def require_writable(self) -> None:
+        """The write path's inspection, on its own: raises ``LinearError`` for a board native connect
+        must not touch. A history-only board is read, never written, so it needs none."""
+        if not getattr(self, "history_only", False):
+            with self.read_conn(validate=True):
+                pass
     @contextmanager
     def conn(self):
         if getattr(self, "history_only", False):
@@ -2532,6 +2538,11 @@ class Bridge:
         if self.store.native_intent(f"create:{issue_id}") is None:
             try:
                 existing = self._discover(fresh)
+                # Reads take no whole-file pass (HF-917 P4), so the board that existing work will be
+                # bound on is inspected here, before any store write: a damaged board holds the
+                # assignment with nothing saved.
+                if len(existing) == 1:
+                    existing[0][0].require_writable()
             except LinearError:
                 # A board locked for a moment (a 0.1 s read timeout) is not an answer: retried, not refused.
                 return diag.because("board_unavailable", False, "held")
