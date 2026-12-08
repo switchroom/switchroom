@@ -82,7 +82,7 @@ There is no `sidecars/` copy in the private overlay, and no private compose in t
 
 ## What CI runs and how to reproduce it locally
 
-Required checks: `source-checks` (aggregate of `selection`, `source-tests` and every `runtime (*)` leg), `preflight` (Fleet Image bake, only when image inputs change) and `history-root`. Branch protection is strict.
+Required checks: `source-checks` (aggregate of `selection`, `source-tests` and every `runtime (*)` leg), `preflight` (Fleet Image bake, only when image inputs change) and `history-root`. `main` merges through a merge queue (squash, one PR per merge) with strict up-to-date off: a PR that is behind `main` needs no update. The queue reruns the required checks on its queue commit (`merge_group`); `preflight` there reports from scope alone and never bakes, because the PR head already passed its own preflight and main publish builds and scans its own candidate.
 
 - **Preview the plan:** `python3 scripts/source-ci.py select --event pull_request --files $(git diff --name-only origin/main...)`. `units_full: true` means an unmapped path (every unit module, no real-Agent legs). `full: true` means a workflow or selector edit, a runtime input (agent manifest, scenario requirements, runners, `tests/` helpers) or an unknown change set: every leg runs. `deferred_on_pr` lists legs a Linear-plugin PR leaves to main push CI (fast lane: only the allowlisted non-authority plugin files in `FAST_LANE_FILES` plus existing tests; everything else in the plugin and any new file stays gated; pass new files with `--added`; a red push is auto-reverted).
 - **Fast local gate** (what `source-tests` runs; use it instead of a whole `discover`, which takes 4 min and skips every real-Agent scenario): `plan=$(python3 scripts/source-ci.py select --event pull_request --files <paths>); python3 scripts/source-ci.py units --plan "$plan"; python3 scripts/verify-public-tree.py`.
@@ -94,7 +94,7 @@ Required checks: `source-checks` (aggregate of `selection`, `source-tests` and e
   - Worker journeys need Core's own environment, not the scenario venv: `(cd agent-source && python -m pm.build_env --source . --out ../journey-env --group dev --group test --extra all --ci)`, then `journey-env/bin/python scripts/run-linear-scenarios.py --agent-source agent-source --pattern test_linear_native_work_journey.py`.
 - **Flakes:** known flaky real-Agent tests live only in `tests/ci-quarantine.json`; the runner retries those once with a `::warning::`. Anything else that fails twice is a bug: fix the test's race with a bounded wait-until on the condition, never product code to suit an old Core.
 - **Workflow shape is tested:** edit `tests/test_source_ci_scope.py`, `tests/test_ci_linear_scenarios.py`, `tests/test_release_handoff_workflow.py` and `tests/test_image_scope_and_scans.py` together with `ci.yml`, `source-ci.py`, the runners or `fleet-image-change-scope.py`.
-- **Main push CI** reuses the PR's green run when the merged tree is identical and the PR was current with main; a nightly run covers everything. Never wait on or poll a pipeline by hand.
+- **Main push CI** reuses the green merge queue run of the exact same commit (the queue fast-forwards `main` to the commit it tested), or else the PR's green run when the merged tree is identical and the PR was current with main; a nightly run covers everything. Never wait on or poll a pipeline by hand.
 - **Agent pin PRs** (only `release/agent-image-manifest.json` and `plugins/<name>/UPSTREAM.json`) reuse the real-Agent legs from the Agent repository's green `fleet-integration.yml` push run of the pinned revision when it ran this same switchroom tree (or one whose later changes select no real-Agent leg); units still run, anything else runs the full matrix. Both sides run the legs through `scripts/run-runtime-leg.sh` and the matrix in `RUNTIME_LEGS` (`scripts/source-ci.py`).
 
 If you change the Dockerfile or anything it copies, also expect `.github/workflows/fleet-image.yml` to bake. Keep `scripts/fleet-image-change-scope.py` in sync with every `COPY` source.
@@ -108,7 +108,8 @@ If you change the Dockerfile or anything it copies, also expect `.github/workflo
 
 ## Pull requests
 
-- Small, one topic. Keep the branch current (merge or rebase `main`; pr-auto-update merges `main` into auto-merge PRs). Never force-push a shared branch.
+- Small, one topic. A branch behind `main` is fine: the merge queue tests it on current `main`. Update it only to resolve a real conflict. Never force-push a shared branch.
+- Merge by entering the queue: `gh pr merge <n> --auto --match-head-commit <reviewed sha>` (no method flag; the queue squashes). Bots arm the same way.
 - Independent cold review before merge, by a fresh session that did not write the change. Reviewers are read-only.
 - Merge only when required CI is green on the exact reviewed head.
 - Before any commit, scan the diff for household names, emails, chat IDs, and profile registries. `python3 scripts/verify-public-tree.py` and `tests/test_public_product.py` catch some of it, not all.

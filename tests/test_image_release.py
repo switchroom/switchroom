@@ -319,7 +319,8 @@ class FleetImageReleaseTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("pull_request:", text)
         self.assertIn("workflow_dispatch:", text)
-        self.assertIn("on:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", text)
+        self.assertIn("on:\n  pull_request:\n  merge_group:\n    types: [checks_requested]\n"
+                      "  push:\n    branches: [main]\n  workflow_dispatch:\n", text)
         publish_if = text.split("\n  publish:\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertIn("github.ref == 'refs/heads/main'", publish_if)
         self.assertIn("github.event_name == 'push'", publish_if)
@@ -330,7 +331,7 @@ class FleetImageReleaseTests(unittest.TestCase):
         bake_if = text.split("\n  preflight_bake:\n", 1)[1].split("    runs-on:", 1)[0]
         self.assertIn("github.event_name == 'pull_request'", bake_if)
         self.assertIn("needs.scope.outputs.image == 'true'", bake_if)
-        self.assertIn("group: fleet-image-${{ github.event.pull_request.number || github.sha }}", text)
+        self.assertIn("group: fleet-image-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.sha }}", text)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
         self.assertIn("github.repository == 'switchroom/switchroom'", text)
         self.assertIn("ghcr.io/switchroom/switchroom", text)
