@@ -194,7 +194,8 @@ class NativeStoreTests(unittest.TestCase):
         self.assertFalse(self.bind())  # Ordinary tracking still cannot adopt legacy work.
         self.assertEqual(self.replace(request_id=request_id)["task_id"], "replacement")
         receipt = self.store.native_intent(f"track:issue-1:{request_id}")
-        self.assertEqual(receipt["payload"]["previous"]["work"], original)
+        # closed_at is loop bookkeeping (HF-924), not part of the archived reporting projection.
+        self.assertEqual(receipt["payload"]["previous"]["work"], {k: v for k, v in original.items() if k != "closed_at"})
         self.assertIsNone(receipt["payload"]["previous"]["native_binding"])
         self.assertEqual(receipt["state"], "applied")
         self.assertEqual(self.store.issue_reconciliation_blocked("issue-1"), uncertain)
@@ -238,6 +239,7 @@ class NativeStoreTests(unittest.TestCase):
         self.assertTrue(self.replace(task="task-1", request_id=request_id))
         self.assertEqual(self.store.get("issue-1")["last_event_id"], 12)
         receipt = self.store.native_intent(f"track:issue-1:{request_id}")
+        original.pop("closed_at")  # loop bookkeeping (HF-924), not part of the archived reporting projection
         self.assertEqual(receipt["payload"]["previous"], {"work": original, "native_binding": raw_binding})
         self.assertTrue(self.replace(task="new-target"))
         self.assertEqual(self.store.get("issue-1")["last_event_id"], 0)

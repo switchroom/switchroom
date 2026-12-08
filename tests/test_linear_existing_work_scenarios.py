@@ -612,6 +612,16 @@ connection.close()
         self.assertIsNone(self.store.native_binding(native.ISSUE))
         self.assertIsNone(self.store.native_intent(f"create:{native.ISSUE}"))
 
+    def test_index_mismatch_holds_manual_tracking_before_the_binding_is_saved(self):
+        # Tracking links existing work: it saves a binding, so the board is inspected first (as for assignment).
+        _, task_id, database = self.corrupt_status_index()
+        before = self.archive_bytes(database.parent)
+        with self.assertRaises(native.LinearError):
+            self.bridge.track(native.ISSUE, task_id)
+        self.assertEqual(self.archive_bytes(database.parent), before)
+        self.assertIsNone(self.store.get(native.ISSUE))
+        self.assertIsNone(self.store.native_binding(native.ISSUE))
+
     def test_unrelated_valid_native_binding_stays_readable_when_default_index_is_damaged(self):
         from test_linear_specialist_authorization import issue_record
         other = issue_record(id="issue-other", identifier="OPS-2", url="https://linear.example/issue/OPS-2")

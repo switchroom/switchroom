@@ -562,6 +562,7 @@ class LinearAPI:
         self._viewer: str | None = None
         self._activities_refused_until = 0.0  # Linear refused the internal Issue.agentSessions selection
         self._mutation_guard = threading.local()
+        self.mutations = 0  # mutations sent by this client, so a cached issue read knows it may be stale
         self._expected_missing = threading.local()
         self._priority = threading.local()
         self._deadline = threading.local()
@@ -763,7 +764,11 @@ class LinearAPI:
             try:
                 diag.api_sent()
                 with guard() if guard else nullcontext():
-                    status, response_headers, raw = self.transport(self.endpoint, body, headers)
+                    try:
+                        status, response_headers, raw = self.transport(self.endpoint, body, headers)
+                    finally:
+                        if query.lstrip().startswith("mutation"):
+                            self.mutations += 1  # an issue read before this may be stale now (Bridge._effect_issue)
             except (OSError, TimeoutError) as exc:
                 category = "network error" if isinstance(exc, TimeoutError) else "OS error"
                 raise LinearError(f"Linear unreachable ({category})") from None
@@ -959,8 +964,9 @@ class LinearAPI:
         _require_mutation_success(data, "issueUpdate")
         issue = data["issueUpdate"].get("issue")
         return issue if isinstance(issue, dict) else None
-    def replace_description(self, issue_id: str, expected: str, body: str) -> None:
-        current = self.issue(issue_id)
+    def replace_description(self, issue_id: str, expected: str, body: str, *, current: dict[str, Any] | None = None) -> None:
+        """``current`` is the caller's authoritative read of this issue, when it already made one."""
+        current = current if current is not None else self.issue(issue_id)
         if current.get("id") != issue_id:
             raise LinearError("Description target could not be verified", retryable=False)
         if markdown_matches(current.get("description"), body):
@@ -969,8 +975,7 @@ class LinearAPI:
             raise LinearError("Description changed or could not be verified; no replacement made", retryable=False)
         # This is an optimistic preflight, not a server-side CAS: a concurrent
         # edit between this read and mutation can still be overwritten.
-        self.update_issue(issue_id, {"description": body})
-        verified = self.issue(issue_id)
+        verified = self.update_issue(issue_id, {"description": body}) or self.issue(issue_id)  # the response is the written issue
         if verified.get("id") != issue_id or not markdown_matches(verified.get("description"), body):
             raise LinearError("Description replacement could not be verified; reconcile before retrying")
     def verify_comment(self, comment_id: str, issue_id: str, body: str) -> bool:
@@ -1087,8 +1092,26 @@ class LinearAPI:
             stamps.append(stamp)
         return stamps[0] < stamps[1]
 
-    def create_comment(self, client_id: str, issue_id: str, body: str) -> None:
-        self._create("commentCreate", "CommentCreateInput", {"id": client_id, "issueId": issue_id, "body": body})
+    def create_comment(self, client_id: str, issue_id: str, body: str) -> bool:
+        """Create the comment under ``client_id``, confirming its issue and body from the create's own response
+        (HF-924: no readback request). True when the caller must read it back: a comment with this id already
+        existed (a retry whose create landed), or the response did not carry the comment."""
+        fields = {"id": client_id, "issueId": issue_id, "body": body}
+        try:
+            data = self.graphql("mutation Create($input: CommentCreateInput!) { commentCreate(input: $input) "
+                                "{ success comment { id body issue { id } } } }", {"input": fields})
+            _require_mutation_success(data, "commentCreate")
+        except LinearError as exc:
+            if not is_duplicate_create_error(exc.errors, client_id):
+                raise
+            return True
+        comment = data["commentCreate"].get("comment")
+        if comment is None:
+            return True
+        if not (isinstance(comment, dict) and comment.get("id") == client_id and markdown_matches(comment.get("body"), body)
+                and isinstance(comment.get("issue"), dict) and comment["issue"].get("id") == issue_id):
+            raise LinearError("Comment target/body readback did not match; reconcile before retrying")
+        return False
     def create_activity(self, client_id: str, session_id: str, content: dict[str, Any], *,
                         issue_id: str | None = None, ephemeral: bool = False,
                         signal: str | None = None, signal_metadata: dict[str, Any] | None = None) -> None:

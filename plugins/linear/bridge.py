@@ -1317,6 +1317,11 @@ class Kanban:
             return {row["id"]: (row["status"], row["newest"]) for row in conn.execute(
                 "SELECT t.id AS id, t.status AS status, m.newest AS newest FROM tasks t LEFT JOIN "
                 "(SELECT task_id, MAX(id) AS newest FROM task_events GROUP BY task_id) m ON m.task_id = t.id")}
+    def events_after(self, event_id: int) -> dict:
+        """Each task's newest event id among this board's events newer than ``event_id``: one range read."""
+        with self.read_conn() as conn:
+            return {row[0]: row[1] for row in conn.execute(
+                "SELECT task_id, MAX(id) FROM task_events WHERE id > ? GROUP BY task_id", (int(event_id),))}
     @staticmethod
     def native_integrity_ok(conn) -> bool:
         return [row[0] for row in conn.execute("PRAGMA integrity_check")] == ["ok"]
@@ -2030,15 +2035,39 @@ class Bridge:
         targets = issue_ids if issue_ids is not None else self._outbox_scope_issue_ids(row)
         with self._outbox_requester_scope(row):
             return bool(targets) and all(self.authorize_specialist_effect(issue_id) for issue_id in targets)
+    @contextmanager
+    def _issue_snapshot(self):
+        """One authoritative issue read per send (HF-924). A send's scope, send and guard checks used to read the
+        issue five times; inside this block the first read is shared by the rest, until this client makes a
+        mutation. Thread-local, so no other thread sees it. The guard at the HTTP boundary opens its own, so a
+        person's takeover or cancel that lands mid-send is still read fresh before the write. Specialist scope
+        keeps every read fresh: each one re-proves the requester's authority."""
+        local = self.__dict__.setdefault("_snapshot", threading.local())
+        saved = getattr(local, "issues", None)
+        if not isinstance(getattr(self.api, "mutations", None), int) or self._specialist_scope_active():
+            yield
+            return
+        local.issues = {}
+        try:
+            yield
+        finally:
+            local.issues = saved
     def _effect_issue(self, issue_id: str) -> dict[str, Any]:
+        issues = getattr(self.__dict__.get("_snapshot"), "issues", None)
+        stamp = getattr(self.api, "mutations", None)  # read before the request: a mutation meanwhile voids this read
+        hit = issues.get(issue_id) if issues is not None else None
+        if hit is not None and hit[0] == stamp:
+            return copy.deepcopy(hit[1])
         try:
             issue = self.api.issue(issue_id)
             if not isinstance(issue, dict) or issue.get("id") != issue_id:
                 raise LinearError("Linear issue resolution changed its identity")
-            return diag.remember(issue)
         except LinearError as exc:
             if not exc.retryable: self._fence_scope_denial(issue_id, exc)
             raise
+        if issues is not None:
+            issues[issue_id] = (stamp, copy.deepcopy(issue))
+        return diag.remember(issue)
     def _specialist_session_event(self, event: dict[str, Any], issue_id: str, session_id: str):
         session = self.api.agent_session(session_id)
         authoritative_issue_id = session["issue"]["id"]
@@ -2194,7 +2223,7 @@ class Bridge:
         open (HF-917 R1.1). Finished work, record_done and specialist
         ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
         """
-        if not row or (row.get("owner_ref") != session_id and self._release_closed(row)):
+        if not row or (row.get("owner_ref") != session_id and (self._release_closed(row) or self._release_gone(row))):
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
                                                               prompt=assignment_prompt), iss=issue["id"], sess=session_id)
         issue_id, fields = issue["id"], {"iss": issue["id"], "sess": session_id, "task": row.get("task_id")}
@@ -2880,6 +2909,7 @@ class Bridge:
         adapter = self.kanban if board is None else self.kanban.for_board(board)
         task = adapter.require_task(task_id)
         require_task_issue_scope(task, issue)
+        adapter.require_writable()  # a binding is state: the board is inspected before it is saved
         if type(reconcile_complete) is not bool or reconcile_complete and (not replace or completion_scope != "outcome" or task.status != "done"):
             raise LinearError("Completion reconciliation requires an explicit outcome replacement and an already completed native task", retryable=False)
         completed = [event for event in adapter.history(task.id, 0) if event.kind == "completed"] if reconcile_complete else []
@@ -2941,6 +2971,9 @@ class Bridge:
                 return self._entrust_bound(row, route, record_done, route_delegate, issue)
             if self.store.native_intent(f"create:{issue_id}") is None:
                 existing = self._discover(issue)
+                # The board this request will write (the existing work's, or the default board a new task is
+                # created on) is inspected before any store write: a damaged board holds it with nothing saved.
+                (existing[0][0] if len(existing) == 1 else self.kanban).require_writable()
                 if existing:
                     return self._entrust_existing(issue, existing, route, record_done, route_delegate)
             return self._entrust_create(issue, route, record_done, route_delegate, note=note, takeover_from=takeover_from,
@@ -2971,8 +3004,8 @@ class Bridge:
                                   "agent was not touched. To move the work here, use take_over: it asks that agent to "
                                   "pause its work and hand it over, then continues here as one task", retryable=False)
             row = self.store.get(issue_id)
-            if self._release_closed(row):
-                row = None  # Its work ended when the issue was closed in Linear: new work starts fresh.
+            if self._release_closed(row) or self._release_gone(row):
+                row = None  # Its work ended when the issue was closed in Linear, or its task is gone: new work starts fresh.
             if row is not None and row.get("origin") != "native":
                 raise LinearError("This issue has older work from a previous setup that needs a check first; nothing was started", retryable=False)
             if row is None and not allow_closed and (issue.get("state") or {}).get("type") in CLOSED:
@@ -3782,9 +3815,52 @@ class Bridge:
                 return self._pump_unchanged(issue_id, inputs, status)
             if version is not None:
                 known[issue_id] = (version, work, adapter, native)
+            self._close_finished(issue_id, row, adapter, newest, boards)
             return True
         except Exception:  # noqa: BLE001 - the full pump below owns every error report
             return False
+    CLOSE_RETRY_S = 60.0  # a board that failed its inspection is not inspected again for this long
+    def _close_finished(self, issue_id: str, row: dict, adapter, newest: int, boards: dict) -> None:
+        """Close a finished binding whose reporting is settled: later ticks skip it until its board or reporting
+        changes (``_reopen_closed``). A close saves state, so its board is inspected first, as every path that
+        saves state does (``Kanban.require_writable``): a damaged board holds the binding open with nothing saved."""
+        key = ("writable", adapter.board)  # one inspection per board per tick, and after a refusal one a minute
+        if key not in boards:
+            refused = self.__dict__.setdefault("_close_refused", {})
+            boards[key] = refused.get(adapter.board, -math.inf) <= self.clock()
+            if boards[key]:
+                try:
+                    adapter.require_writable()
+                    refused.pop(adapter.board, None)
+                except LinearError as exc:
+                    boards[key] = False
+                    refused[adapter.board] = self.clock() + self.CLOSE_RETRY_S
+                    diag.warn("binding.held", "held", diag.exc_reason(exc), kind="close", board=adapter.board or "default")
+        if not boards[key]:
+            return
+        if self.store.close_work(issue_id, row["task_id"], row["last_event_id"], at=self.clock()):
+            self.__dict__.get("_quiescent", {}).pop(issue_id, None)
+            marks = self.__dict__.get("_closed_marks")
+            if marks is not None:  # events newer than this binding's cursor may reopen it
+                marks[adapter.board or "default"] = min(marks.get(adapter.board or "default", newest), newest)
+            diag.evt("work.closed", "applied", "finished", level=logging.DEBUG, iss=issue_id, task=row["task_id"])
+    def _reopen_closed(self) -> None:
+        """Open each closed binding whose task has an event newer than its cursor. Per board, one range read of
+        the events newer than the last one seen: an idle tick costs the same however many bindings are closed."""
+        marks = self.__dict__.get("_closed_marks")
+        if marks is None:
+            marks = self._closed_marks = self.store.closed_marks()
+        for board, mark in list(marks.items()):
+            try:
+                adapter = self.kanban if board == (self.kanban.board or "default") else self.kanban.for_board(board)
+                newest = adapter.events_after(mark)
+            except Exception as exc:  # noqa: BLE001 - an unreadable board keeps its bindings closed until readable
+                diag.warn("binding.held", "held", diag.exc_reason(exc), kind="reopen", exc=type(exc).__name__)
+                continue
+            if newest:
+                if self.store.reopen_tasks(newest):
+                    diag.evt("work.closed", "released", "native_event", level=logging.DEBUG, board=board)
+                marks[board] = max(mark, *newest.values())
     # A parked or finished binding whose last full pump changed nothing is pumped again only when
     # the store or its board changes, or after UNCHANGED_REPUMP_S for the time-based steps (waits
     # rechecked on minute-scale gaps). Running work is always pumped: its live step is polled.
@@ -3806,9 +3882,20 @@ class Bridge:
         inputs = self.__dict__.setdefault("_pump_inputs", {}).pop(issue_id, None)
         if idle and inputs is not None:
             self.__dict__.setdefault("_unchanged", {})[issue_id] = (inputs, self.clock())
+    PRUNE_EVERY, PRUNE_AGE = 3600.0, 7 * 86400.0  # closed bindings' live steps go after a week, checked hourly
+    def _prune_closed(self) -> None:
+        now = self.clock()
+        if now - self.__dict__.get("_last_prune", float("-inf")) < self.PRUNE_EVERY:
+            return
+        self._last_prune = now
+        pruned = self.store.prune_closed(now - self.PRUNE_AGE)
+        if pruned:
+            diag.evt("work.closed", "applied", "pruned", level=logging.DEBUG, rows=pruned)
     def pump_kanban(self) -> None:
+        self._reopen_closed()
+        self._prune_closed()
         boards: dict = {}  # board -> {task id: (status, newest event id)}, read once per tick
-        for row in self.store.active("native"):
+        for row in self.store.open_work("native"):
             self._ingress_between()
             with self.lock(row["issue_id"]):
                 if not self._pump_authorize(row["issue_id"]):
@@ -4690,7 +4777,7 @@ class Bridge:
         full = force or now - self._last_recheck >= self.recheck_every
         if full:
             self._last_recheck = now
-            rows = self.store.active()
+            rows = self.store.open_work()  # a closed binding's work is finished: nothing to keep alive or close
             self._dirty.clear()
         else:
             due = [issue_id for issue_id, at in self._dirty.items() if at <= now]
@@ -4854,6 +4941,21 @@ class Bridge:
         if released:
             diag.evt("work.closed", "released", "closed_in_linear", iss=row["issue_id"], task=row["task_id"])
         return released
+    def _release_gone(self, row: dict | None) -> bool:
+        """A bound task deleted from its board (``hermes kanban gc``) holds the issue no more: its link and creation
+        record are dropped at the next delegation, so it starts fresh work. A closed binding is no longer
+        rechecked, which used to retire it (HF-924)."""
+        if not row or row.get("origin") != "native" or not row.get("task_id"):
+            return False
+        try:
+            if not self._task_gone(row):
+                return False
+        except LinearError:
+            return False  # an unreadable board proves nothing
+        released = self.store.release_closed(row["issue_id"], row["task_id"])
+        if released:
+            diag.evt("work.closed", "released", "task_gone", iss=row["issue_id"], task=row["task_id"])
+        return released
     def _discover(self, issue: dict) -> list:
         """``Kanban.discover`` without work archived because the issue was closed in Linear: that work ended."""
         return [(adapter, task) for adapter, task in self.kanban.discover(issue)
@@ -4986,7 +5088,8 @@ class Bridge:
                 with self._optional_action_budget(row) as allowed:
                     if not allowed:
                         continue
-                    with self.lock(row["payload"]["issue_id"]), self._outbox_requester_scope(row), self._one_try(row):
+                    with self.lock(row["payload"]["issue_id"]), self._outbox_requester_scope(row), self._one_try(row), \
+                            self._issue_snapshot():
                         if not self._authorize_outbox_effect(row):
                             if advisory(row):
                                 if row['payload'].get('worker_step') and row['payload'].get('write_started') is True:
@@ -5086,7 +5189,7 @@ class Bridge:
             raise ProjectUpdateDeferred
         prior_started = {}
         @contextmanager
-        def guard():
+        def checks():
             row = self.store.outbox_row(row_id)
             payload = (row or {}).get("payload", {})
             admission_id = payload.get("admission_id")
@@ -5184,12 +5287,8 @@ class Bridge:
             if (row and row['kind'] == 'activity' and payload.get('content', {}).get('type') in ('response', 'error')
                     and self.store.unsettled_worker_action(payload['issue_id'], payload['session_id'])):
                 raise ProjectUpdateDeferred
-            if payload.get("native_outcome_pointer"):
-                if not self.store.outcome_comment_applied(payload):
-                    raise ProjectUpdateDeferred
-                comment = self.store.outbox_row(payload["requires_comment_id"])
-                if not self.api.verify_completion_comment(comment["id"], payload["issue_id"], comment["payload"]["body"]):
-                    raise ProjectUpdateDeferred
+            if payload.get("native_outcome_pointer") and not self.store.outcome_comment_applied(payload):
+                raise ProjectUpdateDeferred  # The applied comment's own stable-id create is its receipt (HF-924).
             if ((final_reply and self._conversation_final_type(payload) != payload["content"]["type"])
                     or (repair_reply and not self._conversation_repair_current(payload))):
                 raise ProjectUpdateDeferred  # HTTP body is already encoded; reproject on the next pass.
@@ -5253,6 +5352,12 @@ class Bridge:
             finally:
                 if not entered_transport and prior_started.get("value") is False:
                     self.store.mutation_not_attempted(row_id, prior_started["attempt_id"])
+        @contextmanager
+        def guard():
+            # At the HTTP boundary the issue is read again, once, whatever the send read before: a person's
+            # takeover or cancel that lands while the request is being built still stops it (HF-924).
+            with self._issue_snapshot(), checks():
+                yield
         if (self.store.outbox_row(row_id) or {}).get("kind") == "project_update":
             guard.rejected = lambda: self.store.project_not_applied(
                 row_id, known_rejection=True, started_before=prior_started.get("value"),
@@ -5577,7 +5682,10 @@ class Bridge:
                 return
             self.store.plan_record(issue_id, backoff=True, last_comment=section, comment_row=row["id"])
             chosen["mode"] = "comment"
-            self.api.create_comment(row["id"], issue_id, fallback)
+            verify = getattr(self.api, "verify_comment", None)
+            if self.api.create_comment(row["id"], issue_id, fallback) is True and callable(verify) and not verify(
+                    row["id"], issue_id, fallback):  # it already existed under this id: read that one back
+                raise LinearError("Comment target/body readback did not match; reconcile before retrying")
         def write() -> None:
             state = self.store.plan_state(issue_id)
             if state.get("backoff"):
@@ -5586,9 +5694,7 @@ class Bridge:
             if order is not None and isinstance(newest, int) and order < newest:
                 chosen["mode"] = "superseded"  # A newer update is already in the description.
                 return
-            current = self.api.issue(issue_id)
-            if not isinstance(current, dict) or current.get("id") != issue_id:
-                raise LinearError("Description target could not be verified")
+            current = self._effect_issue(issue_id)
             description = current.get("description") or ""
             human, tail = plan_split(description)
             if tail is not None and markdown_matches(tail, section):
@@ -5605,7 +5711,7 @@ class Bridge:
             text = f"{human.rstrip()}\n\n{section}" if human.strip() else section
             self.store.plan_record(issue_id, pending=section, pending_row=row["id"])
             try:
-                self.api.replace_description(issue_id, description, text)
+                self.api.replace_description(issue_id, description, text, current=current)
             except LinearError as exc:
                 if exc.retryable:
                     raise
@@ -5614,10 +5720,6 @@ class Bridge:
             chosen["mode"] = "description"
             self.store.plan_record(issue_id, written=section, written_event=order, pending=None, pending_row=None)
         self._mutate_outbox(row["id"], write)
-        if chosen.get("mode") == "comment":
-            verify = getattr(self.api, "verify_comment", None)
-            if callable(verify) and not verify(row["id"], issue_id, fallback):
-                raise LinearError("Comment target/body readback did not match; reconcile before retrying")
         return True
     def _send(self, row: dict[str, Any]) -> bool:
         if not self.store.delivery_allowed(row["id"]):
@@ -5787,9 +5889,13 @@ class Bridge:
             verify = getattr(self.api, "verify_completion_comment" if closing else "verify_comment", None)
             if closing and payload.get("write_started") is True and callable(verify) and verify(row["id"], payload["issue_id"], payload["body"]):
                 return True  # The original stable-id comment landed; a reporter retry only reads it.
-            self._mutate_outbox(row["id"], lambda: self.api.create_comment(
-                row["id"], payload["issue_id"], payload["body"]))
-            if (closing or payload.get("content_action") or payload.get("native_history") or attempted_progress) and (not callable(verify) or not verify(row["id"], payload["issue_id"], payload["body"])):
+            # The create carries this row's id, so a retry cannot duplicate it, and its own response is the
+            # receipt (HF-924). Only a comment that already existed under this id is read back.
+            readback = []
+            self._mutate_outbox(row["id"], lambda: readback.append(self.api.create_comment(
+                row["id"], payload["issue_id"], payload["body"])))
+            if (readback and readback[0] is True and (closing or payload.get("content_action") or payload.get("native_history") or attempted_progress)
+                    and (not callable(verify) or not verify(row["id"], payload["issue_id"], payload["body"]))):
                 raise LinearError("Comment target/body readback did not match; reconcile before retrying")
             return True
         elif kind == "description":

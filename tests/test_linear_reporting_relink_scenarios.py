@@ -38,7 +38,8 @@ class ReportingRelinkScenarios(unittest.TestCase):
         self.assertEqual(self.board.get(task.id).status, "blocked")
         self.assertEqual(len(self.board.history(task.id, 0)), 2)
         receipt = self.bridge.store.native_intent(f"track:issue-1:{request['id']}")
-        self.assertEqual(receipt["payload"]["previous"]["work"], old)
+        # closed_at is loop bookkeeping (HF-924), not part of the archived reporting projection.
+        self.assertEqual(receipt["payload"]["previous"]["work"], {k: v for k, v in old.items() if k != "closed_at"})
         held = self.bridge.store.outbox_row(pending)
         self.assertTrue(held["hold_reason"])
         self.assertEqual({k: v for k, v in held.items() if k != "hold_reason"},

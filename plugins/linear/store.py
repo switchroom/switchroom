@@ -26,7 +26,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS work (
   issue_id TEXT PRIMARY KEY, origin TEXT NOT NULL, owner_ref TEXT NOT NULL,
   task_id TEXT, project_id TEXT, last_updated_at REAL NOT NULL DEFAULT 0,
-  linear_session_id TEXT, last_event_id INTEGER NOT NULL DEFAULT 0);
+  linear_session_id TEXT, last_event_id INTEGER NOT NULL DEFAULT 0, closed_at REAL);
 CREATE TABLE IF NOT EXISTS outbox (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
@@ -90,6 +90,17 @@ CREATE TRIGGER IF NOT EXISTS quiet_inputs_metadata_update AFTER UPDATE ON metada
 WHEN {_QUIET_KEYS.replace('key', 'OLD.key')} OR {_QUIET_KEYS.replace('key', 'NEW.key')} BEGIN {_QUIET_BUMP}; END;
 CREATE TRIGGER IF NOT EXISTS quiet_inputs_metadata_delete AFTER DELETE ON metadata
 WHEN {_QUIET_KEYS.replace('key', 'OLD.key')} BEGIN {_QUIET_BUMP}; END;
+"""
+# A closed binding (work.closed_at, HF-924) is finished and fully reported, so the service loop skips it. Any
+# new or changed reporting row for its issue opens it again, in the writing process's own transaction.
+_REOPEN = ("UPDATE work SET closed_at=NULL WHERE closed_at IS NOT NULL AND issue_id IN "
+           "(CASE WHEN json_valid(NEW.payload) THEN json_extract(NEW.payload,'$.issue_id') END, "
+           "CASE WHEN json_valid(NEW.payload) THEN json_extract(NEW.payload,'$.owner_issue_id') END)")
+REOPEN_TRIGGERS = f"""
+CREATE TRIGGER IF NOT EXISTS reopen_work_outbox_insert AFTER INSERT ON outbox BEGIN {_REOPEN}; END;
+CREATE TRIGGER IF NOT EXISTS reopen_work_outbox_update AFTER UPDATE OF state, hold_reason ON outbox
+WHEN (OLD.state IS NOT NEW.state AND NEW.state IS NOT 'sent') OR OLD.hold_reason IS NOT NEW.hold_reason
+BEGIN {_REOPEN}; END;
 """
 # Retained outbox history grows without bound and nearly every per-issue or per-task lookup
 # filters on these payload fields; without an index each one parses every payload.
@@ -167,6 +178,10 @@ class Store:
                 db.execute("ALTER TABLE work ADD COLUMN linear_session_id TEXT")
             if "last_event_id" not in columns:
                 db.execute("ALTER TABLE work ADD COLUMN last_event_id INTEGER NOT NULL DEFAULT 0")
+            if "closed_at" not in columns:  # existing bindings start open; the first pump closes the finished ones
+                db.execute("ALTER TABLE work ADD COLUMN closed_at REAL")
+            db.commit()
+            db.executescript(REOPEN_TRIGGERS)
             db.commit()
             self._drop_retired_tables(db)
     @staticmethod
@@ -888,7 +903,9 @@ class Store:
     def _binding_snapshot(db: sqlite3.Connection, issue_id: str) -> dict[str, Any]:
         work = db.execute("SELECT * FROM work WHERE issue_id=?", (issue_id,)).fetchone()
         binding = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-binding:{issue_id}",)).fetchone()
-        return {"work": dict(work) if work else None, "native_binding": binding[0] if binding else None}
+        # Closing or reopening is loop bookkeeping, not a change of the reporting projection.
+        work = {key: value for key, value in dict(work).items() if key != "closed_at"} if work else None
+        return {"work": work, "native_binding": binding[0] if binding else None}
     @staticmethod
     def _binding_revision(issue_id: str, snapshot: dict[str, Any]) -> str:
         # Include absence and the exact stored binding text, not only its parsed target.
@@ -986,7 +1003,7 @@ class Store:
                 if same_target:
                     # Reporting metadata cannot manufacture a newer execution
                     # instruction or suppress an already valid source Stop.
-                    db.execute("UPDATE work SET owner_ref=?,project_id=?,linear_session_id=? WHERE issue_id=?",
+                    db.execute("UPDATE work SET owner_ref=?,project_id=?,linear_session_id=?,closed_at=NULL WHERE issue_id=?",
                                (owner_ref, project_id, owner_ref or None, issue_id))
                 else:
                     db.execute("DELETE FROM work WHERE issue_id=?", (issue_id,))
@@ -1431,6 +1448,43 @@ class Store:
         with self._tx() as db:
             rows = db.execute("SELECT * FROM work WHERE ? IS NULL OR origin = ?", (origin, origin)).fetchall()
         return [dict(row) for row in rows]
+    def open_work(self, origin: str | None = None) -> list[dict[str, Any]]:
+        """Bindings the service loop still works on: every one not closed (``close_work``)."""
+        with self._tx() as db:
+            rows = db.execute("SELECT * FROM work WHERE closed_at IS NULL AND (? IS NULL OR origin = ?)",
+                              (origin, origin)).fetchall()
+        return [dict(row) for row in rows]
+    def close_work(self, issue_id: str, task_id: str, event_id: int, *, at: float) -> bool:
+        """Close a finished binding whose reporting is settled: still this task at this cursor, with nothing
+        pending for its issue. A newer board event (``reopen_tasks``) or reporting row (trigger) opens it."""
+        with self._tx() as db:
+            return bool(db.execute(
+                "UPDATE work SET closed_at=? WHERE issue_id=? AND task_id=? AND last_event_id=? AND closed_at IS NULL "
+                "AND origin='native' AND NOT EXISTS (SELECT 1 FROM outbox WHERE json_extract(payload, '$.issue_id')=? "
+                "AND state='pending')", (at, issue_id, task_id, event_id, issue_id)).rowcount)
+    def closed_marks(self) -> dict[str, int]:
+        """Per board, the lowest cursor of its closed native bindings: newer events there may reopen one."""
+        with self._tx() as db:
+            rows = db.execute("SELECT COALESCE(json_extract(m.value, '$.board'), 'default'), MIN(w.last_event_id) "
+                              "FROM work w JOIN metadata m ON m.key = 'native-binding:' || w.issue_id "
+                              "WHERE w.closed_at IS NOT NULL AND w.origin = 'native' AND json_valid(m.value) "
+                              "GROUP BY 1").fetchall()
+        return {board: int(mark) for board, mark in rows if isinstance(board, str)}
+    def reopen_tasks(self, newest: dict[str, int]) -> int:
+        """Open closed bindings whose task has an event newer than their cursor."""
+        with self._tx() as db:
+            return sum(db.execute("UPDATE work SET closed_at=NULL WHERE closed_at IS NOT NULL AND task_id=? "
+                                  "AND last_event_id < ?", (task_id, event_id)).rowcount
+                       for task_id, event_id in newest.items())
+    def prune_closed(self, before: float) -> int:
+        """Delete closed bindings' live steps (sent or failed ephemeral actions and thoughts, never held) enqueued
+        before ``before``. Nothing reads them once their work is finished; statuses, comments and responses stay."""
+        with self._tx() as db:
+            return db.execute(
+                "DELETE FROM outbox WHERE kind='activity' AND state IN ('sent','failed') AND hold_reason IS NULL "
+                "AND json_extract(payload,'$.ephemeral')=1 AND json_extract(payload,'$.content.type') IN ('action','thought') "
+                "AND json_extract(payload,'$.enqueued_at') < ? AND json_extract(payload,'$.issue_id') IN "
+                "(SELECT issue_id FROM work WHERE closed_at IS NOT NULL)", (before,)).rowcount
     def stop_or_park_pending(self) -> list[dict[str, Any]]:
         """Native bindings with a Stop recorded before binding, or with this bridge's own parked creation not
         yet released (one still attempting may only need its receipt settled). The service loop's recovery
@@ -1773,7 +1827,7 @@ class Store:
     def diag_counts(self, now: float) -> dict[str, int]:
         """Gauges for the hourly health line: counts only, never content."""
         with self._tx() as db:
-            bindings = db.execute("SELECT COUNT(*) FROM work").fetchone()[0]
+            bindings, open_ = db.execute("SELECT COUNT(*), COUNT(*) - COUNT(closed_at) FROM work").fetchone()
             pending, oldest = db.execute("SELECT COUNT(*), MIN(json_extract(payload, '$.enqueued_at')) FROM outbox "
                                          "WHERE state='pending'").fetchone()
             held = db.execute("SELECT COUNT(*) FROM outbox WHERE state='pending' AND (hold_reason IS NOT NULL OR "
@@ -1781,7 +1835,7 @@ class Store:
             # unreported_failed()'s rows: a retired thought or action is never reported, so never counted.
             failed = db.execute("SELECT COUNT(*) FROM outbox WHERE state='failed' AND hold_reason IS NULL AND NOT "
                                 + ADVISORY + " AND COALESCE(json_extract(payload, '$.reported'), 0)=0").fetchone()[0]
-        return {"n_bindings": bindings, "n_pending": pending, "n_held": held, "n_failed_unreported": failed,
+        return {"n_bindings": bindings, "n_open": open_, "n_pending": pending, "n_held": held, "n_failed_unreported": failed,
                 "oldest_pending_s": max(0, int(now - float(oldest))) if oldest is not None else None}
     def native_status_receipt(self, issue_id: str, task_id: str) -> dict | None:
         """Read the latest acknowledged issue write for this native binding."""

@@ -228,6 +228,34 @@ class LinearPluginUnitTests(unittest.TestCase):
 
                 invoke(linear_api.LinearAPI(lambda: "t", transport=transport))
 
+    def test_create_comment_is_confirmed_by_its_own_response_without_a_readback(self) -> None:
+        # HF-924: one request. Only a comment that already existed under the id, or a response that does not
+        # carry the comment, leaves the caller to read it back (True).
+        conflict = {"message": "conflict on insert of Comment", "extensions": {
+            "type": "invalid input", "code": "INPUT_ERROR", "statusCode": 400,
+            "userPresentableMessage": "Entity Comment with id client-1 already exists."}}
+        matching = {"id": "client-1", "body": "body", "issue": {"id": "issue-1"}}
+        cases = (
+            ({"data": {"commentCreate": {"success": True, "comment": matching}}}, False),
+            ({"data": {"commentCreate": {"success": True}}}, True),
+            ({"data": None, "errors": [conflict]}, True),
+            ({"data": {"commentCreate": {"success": True, "comment": {**matching, "issue": {"id": "foreign"}}}}}, "mismatch"),
+            ({"data": {"commentCreate": {"success": True, "comment": {**matching, "body": "other"}}}}, "mismatch"),
+        )
+        for reply, expected in cases:
+            with self.subTest(expected=expected):
+                requests = []
+                def transport(url, body, headers):
+                    requests.append(json.loads(body)["query"])
+                    return 200, {}, json.dumps(reply).encode()
+                api = linear_api.LinearAPI(lambda: "t", transport=transport)
+                if expected == "mismatch":
+                    with self.assertRaises(linear_api.LinearError):
+                        api.create_comment("client-1", "issue-1", "body")
+                else:
+                    self.assertIs(api.create_comment("client-1", "issue-1", "body"), expected)
+                self.assertEqual(len(requests), 1)
+
     def test_unauthorized_refreshes_the_token_once(self) -> None:
         class Token:
             refreshed = 0
@@ -290,7 +318,7 @@ class LinearPluginUnitTests(unittest.TestCase):
                 db.execute("INSERT INTO work VALUES ('i', 'chat', 'chat-key', NULL, NULL, 0)")
             store = Store(path)
             self.assertEqual(set(store.get("i")) - {"issue_id", "origin", "owner_ref", "task_id", "project_id",
-                                                    "last_updated_at"}, {"linear_session_id", "last_event_id"})
+                                                    "last_updated_at"}, {"linear_session_id", "last_event_id", "closed_at"})
             store.update("i", linear_session_id="session-1")
             for retired in ("panel_note", "stop_requested_at"):
                 with self.assertRaises(ValueError):

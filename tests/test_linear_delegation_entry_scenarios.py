@@ -1146,6 +1146,28 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
                          [("response", "The agent's task was archived before it finished, so no more work runs on it.")])
         self.assertEqual(self.authority.comments.get(ISSUE, []), comments)
 
+    async def test_delegating_again_after_its_finished_task_was_deleted_starts_one_new_task(self):
+        # HF-924: a finished binding is closed and no longer rechecked, and the recheck was what retired a
+        # binding whose task was deleted (``hermes kanban gc``). The next delegation frees the issue itself.
+        await self.ingest(self.delegation())
+        old = self.assert_one_owner()
+        with self.board.conn() as conn:
+            kb.claim_task(conn, old, claimer="native-test-worker")
+            self.assertTrue(kb.complete_task(conn, old, result="Verified investigation found the precise bounded outcome"))
+        self.reconcile()
+        with self.board.conn() as conn:
+            kb.create_task(conn, title="Unrelated work", assignee="default")  # a board with tasks: a real deletion
+            self.assertTrue(kb.delete_task(conn, old))
+        self.closed_in_linear("Todo")  # its Done moved the issue to a closed state: a person reopens it first
+        delivery = await self.ingest(self.delegation("session-2", at=time.time() + 2), "redelegated")
+        self.assertEqual(self.inbox_status(delivery), "imported")
+        self.assertEqual(self.turns, [])
+        with self.board.conn() as conn:
+            keyed = [row[0] for row in conn.execute("SELECT id FROM tasks WHERE idempotency_key=?", (f"linear:{ISSUE}",))]
+        self.assertEqual(len(keyed), 1, keyed)
+        self.assertEqual(self.bridge.store.get(ISSUE)["task_id"], keyed[0])
+        self.assertEqual(self.history(keyed[0]), ["created", "assigned"])
+
     async def test_reopening_a_canceled_issue_and_delegating_it_again_starts_one_new_task(self):
         await self.ingest(self.delegation())
         old = self.assert_one_owner()
