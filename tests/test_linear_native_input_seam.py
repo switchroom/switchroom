@@ -781,6 +781,22 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(retained[0]["last_ping_event_id"], cursor if delivered else 0)
                 self.assertEqual(self.rows(), [])  # Reporting did not admit engineering work.
 
+    async def test_notifier_notice_without_reply_to_publishes_via_delivery_metadata_anchor(self):
+        # Core's kanban notifier passes no reply_to; the anchor rides in delivery metadata.
+        self.event("notice-anchor", "A verified fixture request")
+        before = len(self.provider.mutations)
+        result = await self.adapter.send(self.ISSUE, "Card finished", metadata={
+            "thread_id": self.SESSION, "reply_to": "notice-anchor"})
+        self.assertTrue(result.success)
+        self.assertEqual(len(self.provider.mutations) - before, 1)
+        again = await self.adapter.send(self.ISSUE, "Card finished", metadata={
+            "thread_id": self.SESSION, "reply_to": "notice-anchor"})
+        self.assertTrue(again.success)
+        self.assertEqual(len(self.provider.mutations) - before, 1)  # replay is deduplicated
+        # No anchor: still an optional thought that is not published as the session reply.
+        bare = await self.adapter.send(self.ISSUE, "Unanchored", metadata={"thread_id": self.SESSION})
+        self.assertFalse(bare.success)
+
     async def test_adapter_reply_outage_keeps_same_outbox_identity_until_actual_sent(self):
         self.event("reply-origin", "A verified fixture request")
         original = self.bridge.api.transport

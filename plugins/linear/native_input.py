@@ -1593,6 +1593,11 @@ def create_adapter(config, running):
 
         async def send(self, chat_id, content, reply_to=None, metadata=None):
             metadata = metadata or {}
+            # Core's kanban notifier no longer passes reply_to; the subscription's delivery
+            # metadata still carries the Activity the card was delegated from. Without it the
+            # notice would fall to the optional-thought path below and never be published.
+            if reply_to is None and isinstance(metadata.get("reply_to"), str):
+                reply_to = metadata["reply_to"] or None
             with self._relay_lock:
                 stop_reply = reply_to is not None and reply_to in self._stop_activities
             if stop_reply:
