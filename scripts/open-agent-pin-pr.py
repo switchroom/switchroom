@@ -26,7 +26,7 @@ Behaviour, in order:
    PR has stayed ``CLEAN`` (every required check green, current with main) for
    ``CLEAN_POLLS_BEFORE_MERGE`` polls and GitHub's auto-merge still has not
    fired, merge it directly with ``--match-head-commit`` (once per head).
-   Branch protection still gates that merge. GitHub's auto-merge can miss the
+   The merge queue (or branch protection) still gates it. GitHub's auto-merge can miss the
    final check completion (switchroom#560 sat CLEAN and armed for an hour on
    8 Dec 2026); the direct merge removes the dependency on that event. If the
    checks are still running when the wait ends, succeed with a notice as long
@@ -336,7 +336,7 @@ class GitHub:
         )
 
     def merge_now(self, number: int, head_sha: str) -> None:
-        """Squash-merge exactly ``head_sha``; branch protection and required checks still gate it."""
+        """Merge exactly ``head_sha`` (gh enqueues it when main has a merge queue); required checks still gate it."""
         self.gh(["pr", "merge", "--squash", "--match-head-commit", head_sha, "-R", self.repo, str(number)], None)
 
     def enable_auto_merge(self, url: str) -> str:
