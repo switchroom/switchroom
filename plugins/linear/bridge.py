@@ -2538,11 +2538,10 @@ class Bridge:
         if self.store.native_intent(f"create:{issue_id}") is None:
             try:
                 existing = self._discover(fresh)
-                # Reads take no whole-file pass (HF-917 P4), so the board that existing work will be
-                # bound on is inspected here, before any store write: a damaged board holds the
-                # assignment with nothing saved.
-                if len(existing) == 1:
-                    existing[0][0].require_writable()
+                # Reads take no whole-file pass (HF-917 P4), so the board this assignment will write
+                # (existing work's board, or the default board a new task is created on) is inspected
+                # here, before any store write: a damaged board holds the assignment with nothing saved.
+                (existing[0][0] if len(existing) == 1 else self.kanban).require_writable()
             except LinearError:
                 # A board locked for a moment (a 0.1 s read timeout) is not an answer: retried, not refused.
                 return diag.because("board_unavailable", False, "held")
