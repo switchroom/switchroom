@@ -447,6 +447,74 @@ class StrictMainReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.HandoffError, "CLOSED"):
             mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
 
+    def _clean_gh(self, *, merge_applies: bool, head_content: bytes, clean_from: int = 1) -> tuple[Any, list[list[str]], list[int]]:
+        """gh fake for switchroom#560: the PR is CLEAN and armed, but GitHub's auto-merge never fires."""
+        merges: list[list[str]] = []
+        views = [0]
+        merged = [False]
+
+        def gh(args: list[str], input_text: str | None = None) -> str:
+            if args[:2] == ["pr", "view"]:
+                views[0] += 1
+                return json.dumps({
+                    "url": PR_URL, "number": 77, "state": "MERGED" if merged[0] else "OPEN", "headRefOid": BRANCH_SHA,
+                    "mergeStateStatus": "CLEAN" if views[0] >= clean_from else "BLOCKED",
+                    "autoMergeRequest": {"enabledAt": "now"},
+                })
+            if args[:2] == ["pr", "merge"]:
+                merges.append(list(args))
+                if not merge_applies:
+                    raise mod.GhError(args, 1, "", "GraphQL: Pull request is not mergeable")
+                merged[0] = True
+                return ""
+            if args[:2] == ["api", f"repos/{REPO}/contents/{mod.FLEET_MANIFEST_PATH}?ref={BRANCH_SHA}"]:
+                return json.dumps(contents_payload(head_content))
+            raise AssertionError(args)
+
+        return gh, merges, views
+
+    def test_clean_armed_pr_that_auto_merge_misses_is_merged_directly(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, views = self._clean_gh(merge_applies=True, head_content=expected)
+        sleeps: list[float] = []
+        github = mod.GitHub(REPO, gh, sleep=sleeps.append)
+        self.assertEqual(mod.reconcile_and_wait(github, PR_URL, expected_content=expected), "merged")
+        self.assertEqual(merges, [["pr", "merge", "--squash", "--match-head-commit", BRANCH_SHA, "-R", REPO, "77"]])
+        # Auto-merge gets CLEAN_POLLS_BEFORE_MERGE polls to fire on its own first.
+        self.assertEqual(views[0], mod.CLEAN_POLLS_BEFORE_MERGE + 1)
+        self.assertEqual(len(sleeps), mod.CLEAN_POLLS_BEFORE_MERGE)
+
+    def test_clean_streak_restarts_when_the_pr_leaves_clean(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, views = self._clean_gh(merge_applies=True, head_content=expected, clean_from=3)
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        self.assertEqual(mod.reconcile_and_wait(github, PR_URL, expected_content=expected), "merged")
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(views[0], 2 + mod.CLEAN_POLLS_BEFORE_MERGE + 1)
+
+    def test_failed_direct_merge_is_not_replayed_and_fails_the_run(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, _ = self._clean_gh(merge_applies=False, head_content=expected)
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        with self.assertRaisesRegex(mod.HandoffError, "CLEAN with auto-merge armed but GitHub did not merge it"):
+            mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
+        self.assertEqual(len(merges), 1)
+
+    def test_clean_head_without_the_expected_pin_is_never_merged(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, _ = self._clean_gh(merge_applies=True, head_content=b"wrong manifest\n")
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        with self.assertRaisesRegex(mod.HandoffError, "expected pin content"):
+            mod.reconcile_and_wait(github, PR_URL, expected_content=expected)
+        self.assertEqual(merges, [])
+
+    def test_pr_that_turns_clean_at_the_deadline_is_merged_once_by_settle(self) -> None:
+        expected = mod.canonical_json(manifest()).encode("utf-8")
+        gh, merges, _ = self._clean_gh(merge_applies=True, head_content=expected, clean_from=mod.WAIT_ATTEMPTS + 1)
+        github = mod.GitHub(REPO, gh, sleep=lambda _: None)
+        self.assertEqual(mod.reconcile_and_wait(github, PR_URL, expected_content=expected), "merged")
+        self.assertEqual(len(merges), 1)
+
     def test_wait_budget_is_twelve_minutes(self) -> None:
         self.assertEqual(mod.WAIT_ATTEMPTS * mod.WAIT_SECONDS, 12 * 60)
 

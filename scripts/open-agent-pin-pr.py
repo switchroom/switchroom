@@ -22,9 +22,16 @@ Behaviour, in order:
    the new revision (a changed tree is a real re-port and is left for CI to
    flag). Then reuse or create the PR, then ``gh pr merge --auto --squash`` so hermes-fleet's
    required checks remain the merge gate.
-5. Wait up to 12 minutes for the merge, refreshing a ``BEHIND`` PR. If the
+5. Wait up to 12 minutes for the merge, refreshing a ``BEHIND`` PR. Once the
+   PR has stayed ``CLEAN`` (every required check green, current with main) for
+   ``CLEAN_POLLS_BEFORE_MERGE`` polls and GitHub's auto-merge still has not
+   fired, merge it directly with ``--match-head-commit`` (once per head).
+   Branch protection still gates that merge. GitHub's auto-merge can miss the
+   final check completion (switchroom#560 sat CLEAN and armed for an hour on
+   8 Dec 2026); the direct merge removes the dependency on that event. If the
    checks are still running when the wait ends, succeed with a notice as long
-   as the PR is open, auto-merge is armed and the pin content matches.
+   as the PR is open, auto-merge is armed and the pin content matches. A PR
+   that is CLEAN at the deadline but still unmerged fails the run instead.
 
 ``--dry-run`` performs every read and prints every write without performing
 it (auto-merge included).
@@ -58,6 +65,9 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 READ_RETRY_ATTEMPTS = 3
 WAIT_ATTEMPTS = 72
 WAIT_SECONDS = 10
+# Consecutive CLEAN polls on one head before the hand-off stops waiting for GitHub's auto-merge
+# event and merges the PR itself (30 s: auto-merge normally fires within seconds of CLEAN).
+CLEAN_POLLS_BEFORE_MERGE = 3
 
 GhRunner = Callable[[list[str], "str | None"], str]
 
@@ -305,6 +315,10 @@ class GitHub:
             body={"expected_head_sha": expected_head_sha},
         )
 
+    def merge_now(self, number: int, head_sha: str) -> None:
+        """Squash-merge exactly ``head_sha``; branch protection and required checks still gate it."""
+        self.gh(["pr", "merge", "--squash", "--match-head-commit", head_sha, "-R", self.repo, str(number)], None)
+
     def enable_auto_merge(self, url: str) -> str:
         """Arm squash auto-merge; a no-op when the PR is already merged or already armed."""
         number = pr_number_from_url(url)
@@ -507,6 +521,9 @@ def reconcile_and_wait(github: GitHub, url: str, *, expected_content: bytes) -> 
     """Keep an auto-merging PR current with strict main and wait for its protected merge."""
     number = pr_number_from_url(url)
     updated_from: str | None = None
+    clean_head: str | None = None
+    clean_polls = 0
+    merged_heads: set[str] = set()
     for _ in range(WAIT_ATTEMPTS):
         status = github.pr_status(number)
         state = status.get("state")
@@ -529,6 +546,15 @@ def reconcile_and_wait(github: GitHub, url: str, *, expected_content: bytes) -> 
             # The refresh has landed.  A subsequent main advance may require another update.
             updated_from = None
 
+        if merge_state == "CLEAN" and status.get("autoMergeRequest"):
+            clean_polls = clean_polls + 1 if clean_head == head else 1
+            clean_head = head
+            if clean_polls >= CLEAN_POLLS_BEFORE_MERGE and head not in merged_heads:
+                merged_heads.add(head)
+                merge_clean_pr(github, number, head, expected_content=expected_content)
+        else:
+            clean_head, clean_polls = None, 0
+
         if merge_state == "BEHIND":
             if updated_from is None:
                 try:
@@ -540,16 +566,32 @@ def reconcile_and_wait(github: GitHub, url: str, *, expected_content: bytes) -> 
         # update-branch is asynchronous.  In particular, a BEHIND PR may retain its
         # old head briefly after the request; wait for observation before deciding it failed.
         github.sleep(WAIT_SECONDS)
-    return settle_after_wait(github, number, expected_content=expected_content)
+    return settle_after_wait(github, number, expected_content=expected_content, merged_heads=merged_heads)
 
 
-def settle_after_wait(github: GitHub, number: int, *, expected_content: bytes) -> str:
+def merge_clean_pr(github: GitHub, number: int, head: str, *, expected_content: bytes) -> None:
+    """Merge a CLEAN, armed PR whose auto-merge has not fired, bound to the head we verified."""
+    actual, _ = github.file(FLEET_MANIFEST_PATH, head)
+    if actual != expected_content:
+        raise HandoffError(f"PR {number} head {short(head)} no longer carries the expected pin content")
+    log(f"PR {number} is CLEAN with auto-merge armed but not merged; merging {short(head)} directly")
+    try:
+        github.merge_now(number, head)
+    except GhError as exc:
+        # It may have merged (auto-merge raced us) or the head moved; the next read decides.
+        log(f"direct merge of PR {number} did not apply: {str(exc).strip()[:200]}")
+
+
+def settle_after_wait(github: GitHub, number: int, *, expected_content: bytes,
+                      merged_heads: set[str] | None = None) -> str:
     """Decide the outcome once the wait budget is spent.
 
     Fleet's required checks can take longer than the wait. A PR that is still
     open with auto-merge armed and the exact pin content will merge on its own,
     so the hand-off has done its job: succeed with a notice. Anything else
-    (closed, auto-merge disarmed, wrong content) stays a failure.
+    (closed, auto-merge disarmed, wrong content) stays a failure, and so does a
+    PR that is already CLEAN but still unmerged after a direct merge attempt:
+    nothing would merge it, so the run goes red instead of claiming success.
     """
     budget = f"PR {number} did not merge within {WAIT_ATTEMPTS * WAIT_SECONDS} seconds"
     status = github.pr_status(number)
@@ -564,6 +606,13 @@ def settle_after_wait(github: GitHub, number: int, *, expected_content: bytes) -
         raise HandoffError(f"{budget}; it ended in state {state!r}")
     if not status.get("autoMergeRequest"):
         raise HandoffError(f"{budget} and auto-merge is not armed on it")
+    if status.get("mergeStateStatus") == "CLEAN":
+        if head not in (merged_heads or set()):
+            merge_clean_pr(github, number, head, expected_content=expected_content)
+            again = github.pr_status(number)
+            if again.get("state") == "MERGED":
+                return "merged"
+        raise HandoffError(f"{budget}; it is CLEAN with auto-merge armed but GitHub did not merge it")
     print(
         f"::notice::{budget}, but auto-merge is armed and the pin content matches; "
         f"hermes-fleet's required checks will merge it ({status.get('url') or number})",
