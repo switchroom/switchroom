@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Promote the scanned pull-request Fleet image when main publishes the same tree.
 
-``main`` requires PRs to be up to date, so the tree a merged PR's
-``preflight_bake`` built and scanned is the tree main publishes. Since HF-851 the
+When a PR was current with ``main`` as it entered the squash merge queue, the
+tree its ``preflight_bake`` built and scanned is the tree main publishes (otherwise
+``locate`` finds no tree-identical stage and main rebuilds). Since HF-851 the
 image is stamped with content identity, not with the main commit: the PR bake
 stamps its head commit (``FLEET_GIT_SHA``, OCI revision label) and the git tree
 (``FLEET_SOURCE_TREE``, ``hermes-fleet.source-tree``), and the squash-merged main commit
