@@ -136,38 +136,101 @@ class NativeBridgeScenarios(unittest.TestCase):
                 self.bridge.handle_webhook(event)
             self.assertEqual(send.call_count, 1)
         restarted = self.make_bridge()
-        with patch.object(self.board, "create", side_effect=AssertionError("must inspect instead")):
-            restarted.handle_webhook(event)
+        restarted.handle_webhook(event)  # the retry's create finds the committed task by its key (HF-917 P3)
         self.assertEqual(len(self.tasks()), 1)
         self.assertEqual(restarted.store.native_intent(f"create:{ISSUE}")["state"], "applied")
 
-    def test_crash_before_create_stays_ambiguous_without_replay(self):
-        event = self.event()
-        with patch.object(self.board, "create", side_effect=ConnectionError("before native call")):
-            with self.assertRaises(ConnectionError):
-                self.bridge.handle_webhook(event)
-        with patch.object(self.board, "create", side_effect=AssertionError("ambiguous intent cannot send")):
-            self.make_bridge().handle_webhook(event)
-        self.assertEqual(self.tasks(), [])
-        self.assertEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "reconcile")
+    def test_a_failed_create_is_retried_by_its_key_and_starts_one_task(self):
+        # HF-917 P3 (F04): a create that failed before (or after) it reached the board is retried with
+        # the issue's idempotency key; Core returns what an earlier attempt committed. A transient
+        # error at creation never strands the issue for an operator.
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.setUp()
+                original = self.board.create
+                def failed(**fields):
+                    if committed:
+                        original(**fields)
+                    raise ConnectionError("lost native response" if committed else "before native call")
+                event = self.event()
+                with patch.object(self.board, "create", side_effect=failed):
+                    with self.assertRaises(ConnectionError):
+                        self.bridge.handle_webhook(event)
+                restarted = self.make_bridge()
+                restarted.handle_webhook(event)
+                self.assertEqual(len(self.tasks()), 1)
+                row = restarted.store.get(ISSUE)
+                self.assertEqual(row["task_id"], self.tasks()[0]["id"])
+                self.assertEqual(restarted.store.native_intent(f"create:{ISSUE}")["state"], "applied")
+                self.assertEqual(self.board.get(row["task_id"]).status, "ready")
+
+    def test_a_stop_or_reassignment_answers_its_own_request_and_a_later_delegation_starts(self):
+        # HF-917 P3 (F04): a Stop newer than the delegation, or a reassignment while it starts, refuses
+        # that request only. No verdict is saved for the issue: the next delegation starts the work.
+        for race in ("stop", "reassigned"):
+            with self.subTest(race=race):
+                self.setUp()
+                if race == "stop":
+                    self.bridge.handle_webhook(self.event("prompted", signal="stop", stamp=time.time() + 2))
+                    self.bridge.handle_webhook(self.event(stamp=time.time()))
+                else:
+                    discover = self.board.discover
+                    def reassigned_meanwhile(issue):
+                        self.authority.issues[ISSUE]["delegate"] = {"id": "other-app"}
+                        return discover(issue)
+                    with patch.object(self.board, "discover", side_effect=reassigned_meanwhile):
+                        self.bridge.handle_webhook(self.event())
+                    self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
+                self.assertEqual(self.tasks(), [])
+                self.assertNotEqual((self.store.native_intent(f"create:{ISSUE}") or {}).get("state"), "applied")
+                later = self.event(stamp=time.time() + 5)
+                later["agentSession"]["id"] = later["agentActivity"]["id"] = f"later-{race}"
+                self.authority.sessions[f"later-{race}"] = {**copy.deepcopy(self.authority.sessions[SESSION]),
+                                                            "id": f"later-{race}"}
+                self.make_bridge().handle_webhook(later)
+                self.assertEqual(len(self.tasks()), 1)
+                self.assertEqual(self.store.get(ISSUE)["task_id"], self.tasks()[0]["id"])
+
+    def test_two_processes_creating_one_issue_make_one_task(self):
+        # HF-917 P3 (F04): Core checks the idempotency key before its own write transaction, and the
+        # issue lock is per process. The create runs inside one write transaction, so two processes
+        # racing at the key check still make one task.
+        original, arrived = kb.create_task, threading.Barrier(2)
+        def raced(conn, **fields):
+            try:
+                arrived.wait(1)  # both callers past the key check before either inserts, when they can be
+            except threading.BrokenBarrierError:
+                pass
+            return original(conn, **fields)
+        def create(_):
+            board = Kanban(profile="default", profile_home=self.home)
+            return board.create(title="OPS-1: race", created_by="linear", body="body", idempotency_key="linear:race",
+                                completion_contract="local-only").id
+        with patch.object(kb, "create_task", side_effect=raced), ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(create, range(2)))
+        self.assertEqual(len(set(ids)), 1, ids)
+        with self.board.conn() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM tasks WHERE idempotency_key='linear:race'").fetchone()[0], 1)
 
     def test_simultaneous_assignment_requests_coalesce_before_native_create(self):
         entered, release = threading.Event(), threading.Event()
         original = self.board.create
         def slow(**fields):
-            entered.set()
-            self.assertTrue(release.wait(10))
+            if not entered.is_set():  # the first request stalls before its create; the second goes ahead
+                entered.set()
+                self.assertTrue(release.wait(10))
             return original(**fields)
         event = self.event()
-        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(self.board, "create", side_effect=slow) as send:
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(self.board, "create", side_effect=slow):
             first = pool.submit(self.bridge.handle_webhook, copy.deepcopy(event))
             self.assertTrue(entered.wait(10))
             second = pool.submit(self.make_bridge().handle_webhook, copy.deepcopy(event))
             second.result(timeout=10)
             release.set()
             first.result(timeout=10)
-        self.assertEqual(send.call_count, 1)
+        # Both requests create with the issue's key (HF-917 P3): Core gives both the same task.
         self.assertEqual(len(self.tasks()), 1)
+        self.assertEqual(self.store.get(ISSUE)["task_id"], self.tasks()[0]["id"])
 
     def test_authoritative_wrong_actor_profile_and_reassignment_refuse_effects(self):
         event = self.event("prompted")
@@ -438,7 +501,8 @@ class NativeBridgeScenarios(unittest.TestCase):
             self.bridge.handle_webhook(created)
         self.assertEqual(self.tasks(), [])
         self.assertEqual(self.store.native_intent(f"unbound-stop:{ISSUE}")["state"], "reconcile")
-        self.assertEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "reconcile")
+        # Answered for this request only (HF-917 P3): nothing is applied, and no verdict is kept.
+        self.assertNotEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "applied")
 
     def test_stop_during_ambiguous_native_creation_does_not_claim_worker_stopped(self):
         entered, release = threading.Event(), threading.Event()
@@ -1881,6 +1945,78 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertEqual(reporter.store.get(ISSUE)["last_event_id"], before)
         self.assertFalse(any(row["payload"].get("state") == "done" for row in reporter.store.pending()))
         self.assertEqual(self.board.get(task_id).status, "done")
+
+    @staticmethod
+    def fail_next_mutation(remote):
+        """The next mutation fails before Linear applies it (a 503): attempted, with no effect."""
+        original = remote.handle
+        def handle(query, variables):
+            if "mutation" in query:
+                remote.handle = original
+                return 503, {}, {"errors": [{"message": "service unavailable"}]}
+            return original(query, variables)
+        remote.handle = handle
+
+    def test_uncertain_status_write_settles_on_retry_by_reading_linear(self):
+        # HF-917 P3 (F09): a status write whose response was lost (it landed) or that failed before
+        # Linear applied it is retried by reading Linear: already at the target it is sent, else it
+        # is written again. The issue is never frozen for an operator, and later reporting flows.
+        for lost in (True, False):
+            with self.subTest(response_lost=lost):
+                clock, remote, reporter, task_id = self.reporting_fixture(f"status-retry-{lost}")
+                todo = next(state["id"] for state in remote.issues[ISSUE]["team"]["states"]["nodes"] if state["name"] == "Todo")
+                sends, update = [], reporter.api.update_issue
+                def spy(issue_id, fields):
+                    sends.append(fields.get("stateId"))
+                    return update(issue_id, fields)
+                reporter.api.update_issue = spy
+                self.complete_reported_task(clock, task_id)
+                clock.now += 10
+                if lost:
+                    remote.lose_next_response = True
+                else:
+                    self.fail_next_mutation(remote)
+                self.assertEqual(reporter.flush(), 0)
+                self.assertEqual(remote.state(ISSUE), "Todo" if lost else "Backlog")
+                pending = next(row for row in reporter.store.pending() if row["kind"] == "status")
+                self.assertIs(pending["payload"].get("write_started"), True)
+                clock.now = max(clock(), pending["next_at"]) + 1
+                reporter.flush()
+                settled = reporter.store.outbox_row(pending["id"])
+                self.assertEqual(settled["state"], "sent", settled)
+                self.assertEqual(settled["payload"].get("applied"), 1)
+                self.assertFalse(settled["payload"].get("reconcile_required"))
+                self.assertEqual(sends.count(todo), 1 if lost else 2, sends)  # a landed write is never sent twice
+                self.assertFalse(reporter.store.issue_reconciliation_blocked(ISSUE))
+                reporter.pump_kanban()
+                reporter.flush()
+                self.assertEqual(remote.state(ISSUE), "Done")
+                self.assertEqual(self.board.get(task_id).status, "done")
+
+    def test_a_refused_capture_backs_off_and_lets_the_service_go_idle(self):
+        # HF-917 P3 (F08): a capture the store refuses (a held issue, a changed owner) is retried on
+        # a saved backoff, not re-read every tick, and reads alone do not keep the service busy.
+        clock, remote, reporter, task_id = self.reporting_fixture("refused-capture")
+        reporter.flush()
+        self.native_progress(clock, task_id)
+        reporter.pump_kanban()
+        reporter.flush()
+        with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
+            self.checkpoint(conn, task_id, "worker", "Progress whose capture the store refuses")
+        cursor = reporter.store.get(ISSUE)["last_event_id"]
+        with patch.object(reporter.store, "capture_event", return_value=False) as capture:
+            requests, busy = len(remote.requests), []
+            for _ in range(10):
+                clock.now += 2
+                busy.append(reporter.tick())
+            refusals = capture.call_count
+        self.assertEqual(reporter.store.get(ISSUE)["last_event_id"], cursor)  # nothing was consumed
+        self.assertLessEqual(refusals, 2, refusals)
+        self.assertLessEqual(len(remote.requests) - requests, 2, remote.requests[requests:])
+        self.assertFalse(any(busy[2:]), busy)
+        clock.now += 3600
+        reporter.tick()  # once the store accepts it again, the event is captured
+        self.assertGreater(reporter.store.get(ISSUE)["last_event_id"], cursor)
 
     def test_failed_completion_capture_does_not_consume_later_events_or_other_bindings(self):
         import uuid

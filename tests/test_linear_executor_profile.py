@@ -42,11 +42,11 @@ class ExecutorProfileTests(unittest.TestCase):
 
     def test_create_records_resolved_executor(self):
         from contextlib import nullcontext
-        from unittest.mock import Mock
+        from unittest.mock import MagicMock, Mock
         adapter = object.__new__(Kanban)
         adapter.executor_profile = 'default'
         adapter.board = 'sample-board'
-        adapter.kb = Mock()
+        adapter.kb = MagicMock()  # create runs inside kb.write_txn (HF-917 P3)
         adapter.get = Mock()
         adapter.conn = lambda: nullcontext('connection')
         adapter.create(title='sample', assignee='sample')

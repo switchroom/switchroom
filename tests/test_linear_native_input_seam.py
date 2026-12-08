@@ -853,7 +853,9 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.board.discover(self.provider.issues[self.ISSUE]), [])
         self.assertEqual(self.rows(), [])
 
-    async def test_actorless_unknown_creation_retry_cannot_ack_or_repeat_create(self):
+    async def test_actorless_refused_creation_retries_by_key_to_exactly_one_task(self):
+        # HF-917 P3: create is idempotent by the issue's key, so a refusal that clears is retried
+        # (never parked as a one-shot reconcile) and creates exactly one task.
         self.provider.sessions[self.SESSION]["creator"] = None
         with self.board.conn() as conn:
             conn.execute("CREATE TRIGGER fixture_refuse_create BEFORE INSERT ON tasks "
@@ -863,27 +865,32 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         raw = await self.deliver_raw("actorless-unknown", event)
         await self.until(lambda: all(f.done() for f in self.adapter._submitted.values()))
         self.assertEqual(self.inbox_row("actorless-unknown")[2], "pending")
+        self.assertIsNone(self.bridge.store.get(self.ISSUE))
+        self.assertEqual(self.board.discover(self.provider.issues[self.ISSUE]), [])
         with self.board.conn() as conn:
             conn.execute("DROP TRIGGER fixture_refuse_create")
-        original = self.bridge.store.native_intent("create:" + self.ISSUE)["payload"]
         for _ in range(5):
             await asyncio.to_thread(self.bridge.drain_ingress, self.inbox.database, retry_now=True)
             await asyncio.sleep(.02)
+        await self.until(lambda: self.inbox_row("actorless-unknown")[2] == "imported")
         intent = self.bridge.store.native_intent("create:" + self.ISSUE)
-        self.assertEqual(intent["state"], "reconcile")
-        self.assertEqual(intent["payload"], original)
-        self.assertEqual(self.inbox_row("actorless-unknown")[1:3], (raw, "pending"))
-        self.assertIsNone(self.bridge.store.get(self.ISSUE))
-        self.assertEqual(self.board.discover(self.provider.issues[self.ISSUE]), [])
+        self.assertEqual(intent["state"], "applied")
+        found = self.board.discover(self.provider.issues[self.ISSUE])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(self.bridge.store.get(self.ISSUE)["task_id"], found[0][1].id)
+        self.assertEqual(self.inbox_row("actorless-unknown")[1], raw)
         self.assertEqual(self.rows(), [])
 
-    async def test_actorless_committed_create_response_loss_reconciles_before_ack(self):
+    async def test_actorless_committed_create_response_loss_returns_the_committed_task_by_key(self):
+        # HF-917 P3: the retry after a lost create response calls create with the same idempotency
+        # key and gets the committed task back: one discoverable task, no find_created fallback.
         self.provider.sessions[self.SESSION]["creator"] = None
         event = self.event("actorless-lost-response", "", action="created")
         event["agentSession"].pop("creatorId")
         create = self.board.create
-        created = []
+        created, keys = [], []
         def lost_response(**kwargs):
+            keys.append(kwargs.get("idempotency_key"))
             created.append(create(**kwargs))
             raise ConnectionError("finite create response loss")
         with patch.object(self.board, "create", side_effect=lost_response) as request:
@@ -894,11 +901,20 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.bridge.store.get(self.ISSUE))
         held = self.board.get(created[0].id)  # unbound: held unassigned (never dispatched) until the retry binds it
         self.assertEqual((held.status, held.assignee), ("ready", None))
-        with patch.object(self.board, "create", side_effect=AssertionError("must reconcile original create")):
-            for _ in range(5):
+        retried = []
+        def by_key(**kwargs):
+            retried.append((kwargs.get("idempotency_key"), create(**kwargs)))
+            return retried[-1][1]
+        with patch.object(self.board, "create", side_effect=by_key):
+            async def drained():
                 await asyncio.to_thread(self.bridge.drain_ingress, self.inbox.database, retry_now=True)
-                await asyncio.sleep(.02)
-            await self.until(lambda: self.inbox_row("actorless-lost-response")[2] == "imported")
+                return self.inbox_row("actorless-lost-response")[2] == "imported"
+            async with asyncio.timeout(30):
+                while not await drained():
+                    await asyncio.sleep(.05)
+            self.assertEqual(self.inbox_row("actorless-lost-response")[2], "imported")
+        self.assertTrue(keys[0])
+        self.assertEqual([(key, task.id) for key, task in retried], [(keys[0], created[0].id)] * len(retried))
         self.assertEqual(self.bridge.store.get(self.ISSUE)["task_id"], created[0].id)
         self.assertEqual(self.bridge.store.native_intent("create:" + self.ISSUE)["state"], "applied")
         self.assertEqual(len(self.board.discover(self.provider.issues[self.ISSUE])), 1)

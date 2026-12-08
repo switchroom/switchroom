@@ -40,6 +40,7 @@ HISTORY_PAGES = 5  # IssueHistory pages (50, then 100 entries each) read before 
 # Unconfirmed Stops retry on a doubling schedule (5 s, 10 s, 20 s ... then every 10 min), not every
 # 15 s for a day: about 150 tries before the 24 h park instead of about 5,800, still ahead of other work.
 STOP_RETRY_GAP = 600
+CAPTURE_RETRY_CAP = 300.0  # seconds: the longest wait before a refused native capture is tried again
 ISSUE_RECHECK_GAP = 30.0  # seconds: Issue webhooks for one tracked issue coalesce into at most one read per gap
 PUMP_AUTHORIZED_TTL = 300.0  # seconds: an idle native row re-proves specialist scope at most this often while pumping
 RECHECKED_STATUSES = ("running", "ready")  # the keepalive's states: finished or parked (blocked) work is not polled
@@ -1283,16 +1284,16 @@ class Kanban:
         if fields.pop("hold", None) == "unassigned":
             fields.pop("initial_status", None)
             fields.pop("assignee", None)
-            with self.conn() as conn:
-                task_id = self.kb.create_task(conn, board=self.board, **fields)
-            return self.get(task_id)
-        if self.executor_profile is not None:
-            fields["assignee"] = self.executor_profile
-        if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
-            # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
-            # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
-            fields["transient_hold"] = True
-        with self.conn() as conn:
+        else:
+            if self.executor_profile is not None:
+                fields["assignee"] = self.executor_profile
+            if fields.get("initial_status") == "blocked" and self.accepts_transient_hold():
+                # The bridge parks a card only until it is bound (1-2 s); a creation hold marks that
+                # blocked event board-owned (source: creation_hold) so no "needs your input" alert fires.
+                fields["transient_hold"] = True
+        # Core checks the idempotency key before its own write transaction; one outer transaction
+        # makes key check and insert atomic, so two processes starting one issue get one task (HF-917 P3).
+        with self.conn() as conn, self.kb.write_txn(conn):
             task_id = self.kb.create_task(conn, board=self.board, **fields)
         return self.get(task_id)
     def hold_kind(self) -> str:
@@ -1520,6 +1521,27 @@ class Kanban:
             if issue is not None:
                 require_task_issue_scope(self.require_task(task_id), issue)
             return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id)
+
+    def block_scheduled_park(self, task_id: str, reason: str, expected_event_id: int) -> bool:
+        """Hand a scheduled park to a person: a needs_input block while the park's newest event is
+        still ``expected_event_id``, so a Stop, answer or resume read since wins.
+
+        Upstream's keywords only (the one fork-guarded call site is ``resume_pr_park``), so the event
+        check is a read just before the block, as in ``resume_wait``. Residual race: something landing
+        in that short window is overtaken by this block, which only parks the task for a person. A
+        core whose block refuses scheduled work (pure upstream) gets there through its plain unblock."""
+        def unchanged(conn) -> bool:
+            newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+            status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return newest == expected_event_id and status is not None and status["status"] == "scheduled"
+        with self.conn() as conn:
+            if not unchanged(conn):
+                return False
+            if self.kb.block_task(conn, task_id, reason=reason, kind="needs_input"):
+                return True
+            if not unchanged(conn) or not self.kb.unblock_task(conn, task_id):
+                return False
+            return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
 
     def pristine_hold(self, task_id: str) -> int | None:
         """The hold of a task we created and nothing touched since, else None: its ``created`` event
@@ -2685,35 +2707,24 @@ class Bridge:
             if any(original.get(field) != payload[field] for field in ("kind", "issue_id", "profile", "board", "external_key")):
                 raise LinearError("Native creation request scope changed; reconcile it", retryable=False)
             payload = original  # Retry reconciles the original request, not newly edited tracker prose.
-        saved, first = self.store.native_intent_prepare(intent_key, payload)
-        if first:
-            try:
-                unbound_stop = self.store.native_intent(f"unbound-stop:{issue_id}")
-                if unbound_stop and float(unbound_stop.get("source_ms") or 0) >= stamp:
-                    self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "A newer Stop preceded native creation"})
-                    self._decline(issue_id, session_id, "Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready.", activity_id=session_id)
-                    return diag.because("stopped_before_start", True, "refused")
-                current = self._effect_issue(issue_id)
-                if (current.get("delegate") or {}).get("id") != me or (current.get("state") or {}).get("type") in CLOSED:
-                    self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Assignment changed before native request"})
-                    self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
-                    return diag.because("closed_or_elsewhere", True, "refused")
-                # Every admission check is done: the task is created with the issue's key, parked
-                # until it is bound.
-                task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
-                    body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
-                    **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
-                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
-            except BaseException:
-                # The request might have committed. Preserve intent; never call create again.
-                raise
-        else:
-            tasks = self.kanban.find_created(key)
-            if len(tasks) != 1:
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Native create outcome is ambiguous"})
-                self._decline(issue_id, session_id, "It isn't clear whether the task was created, so the agent won't try again on its own. An operator needs to check the agent's board.", activity_id=session_id)
-                return False
-            task = tasks[0]
+        self.store.native_intent_prepare(intent_key, payload)
+        # Every attempt answers its own request: a Stop newer than it, or a reassignment since, refuses
+        # this request only, and nothing is saved as a verdict for the issue (HF-917 P3, F04).
+        unbound_stop = self.store.native_intent(f"unbound-stop:{issue_id}")
+        if unbound_stop and float(unbound_stop.get("source_ms") or 0) >= stamp:
+            self._decline(issue_id, session_id, "Not started: a Stop came in while the task was being set up. Ask the agent to resume when ready.", activity_id=session_id)
+            return diag.because("stopped_before_start", True, "refused")
+        current = self._effect_issue(issue_id)
+        if (current.get("delegate") or {}).get("id") != me or (current.get("state") or {}).get("type") in CLOSED:
+            self._decline(issue_id, session_id, "Not starting: this issue is closed or assigned elsewhere.", activity_id=session_id)
+            return diag.because("closed_or_elsewhere", True, "refused")
+        # Every admission check is done: the task is created with the issue's key, parked until it is
+        # bound. Core returns the task an earlier attempt committed for that key, so a retry after any
+        # failure (a lost reply, a busy board, a crash) is safe and never strands the issue.
+        task = self.kanban.create(title=payload["title"], created_by=payload["created_by"],
+            body=payload["body"], idempotency_key=key, completion_contract=payload["completion_contract"],
+            **self._workspace_fields(payload), **({"initial_status": "blocked"} if payload.get("parked") else {}),
+            **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
         if not self._bind_created(intent_key, payload, task, fresh, owner_ref=session_id, project_id=project, at=stamp):
             return diag.because("bind_refused", False, "held")
         stopped = self._pending_assignment_stop(self.store.get(issue_id))  # A Stop recorded meanwhile wins (and says so).
@@ -3233,42 +3244,34 @@ class Bridge:
                 # Nothing is created, so a later take_over (a new request) may start it.
                 raise LinearError("Not started: a person changed this issue's status, assignee or delegate in Linear "
                                   "while the task was being set up", retryable=False)
-        intent_key = f"create:{issue_id}"
+        intent_key, requested_ms = f"create:{issue_id}", float(payload["source_ms"])
         prior = self.store.native_intent(intent_key)
         if prior:
             original = prior["payload"]
             if any(original.get(field) != payload[field] for field in ("kind", "issue_id", "profile", "board", "external_key")):
                 raise LinearError("Native creation request scope changed; reconcile it", retryable=False)
             payload = original  # A retry reconciles the original request.
-        saved, first = self.store.native_intent_prepare(intent_key, payload)
-        stopped = "Not started: someone stopped it in Linear while the task was being set up"
-        if saved.get("superseded_by") == "stop":
-            raise LinearError(stopped, retryable=False)  # Decided: a repeat never creates it after that Stop.
-        if first:
-            stop = self.store.native_intent(f"unbound-stop:{issue_id}")
-            if stop and float(stop.get("source_ms") or 0) >= float(payload["source_ms"]):
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "superseded_by": "stop",
-                                                             "reason": "A newer Stop preceded native creation"})
-                raise LinearError(stopped, retryable=False)
-            # Created parked: released once bound (never, for work already finished in chat).
-            try:
-                task = self.kanban.create(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
-                    idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
-                    **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
-                    **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
-            except Exception:
-                # A lost reply: the key finds what it committed. Nothing found stays uncertain (the
-                # intent is kept and a retry never creates again).
-                found = self.kanban.find_created(key)
-                if len(found) != 1:
-                    raise
-                task = found[0]
-        else:
-            tasks = self.kanban.find_created(key)
-            if len(tasks) != 1:
-                self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Native create outcome is ambiguous"})
-                raise LinearError("It isn't clear whether the task was created, so it won't be created again; check the agent's board", retryable=False)
-            task = tasks[0]
+        self.store.native_intent_prepare(intent_key, payload)
+        # This request's own answer: a Stop newer than it refuses it; a later request is judged on its
+        # own, so a Stop during one setup never blocks the issue for good (HF-917 P3, F04).
+        stop = self.store.native_intent(f"unbound-stop:{issue_id}")
+        if stop and float(stop.get("source_ms") or 0) >= requested_ms:
+            raise LinearError("Not started: someone stopped it in Linear while the task was being set up", retryable=False)
+        # Created parked: released once bound (never, for work already finished in chat). Core returns
+        # the task an earlier attempt committed for the issue's key, so a retry is always safe.
+        fields = dict(title=payload["title"], created_by=payload["created_by"], body=payload["body"],
+            idempotency_key=key, completion_contract=payload["completion_contract"], **self._workspace_fields(payload),
+            **({"initial_status": "blocked"} if payload.get("parked") or payload["record_done"] else {}),
+            **({"hold": "unassigned"} if payload.get("hold") == "unassigned" else {}))
+        try:
+            task = self.kanban.create(**fields)
+        except Exception:
+            # A lost reply: the key finds what it committed. Nothing committed fails this request
+            # only; the next request creates it (no operator check).
+            found = self.kanban.find_created(key)
+            if len(found) != 1:
+                raise
+            task = found[0]
         if not self._bind_created(intent_key, payload, task, issue, project_id=project, at=payload["source_ms"]):
             raise LinearError("Existing or uncertain binding needs reconciliation", retryable=False)
         self.release_parked(issue_id, proven_ms=proven_ms)
@@ -3905,6 +3908,9 @@ class Bridge:
                     continue
                 if self._pump_quiescent(row, boards):
                     continue
+                refused_until = self.__dict__.setdefault("_capture_refused", {})  # issue -> retry time
+                if refused_until.get(row["issue_id"], -math.inf) > self.clock():
+                    continue  # The store refused this binding's capture: retried on its backoff (HF-917 P3)
                 # Loading or iterating one task's native history can fail just
                 # like decoding its task row. Keep that entire read/capture path
                 # inside this binding's boundary so later work and flush proceed.
@@ -3925,10 +3931,16 @@ class Bridge:
                         self._task_event(row, event, task.status, captured)
                         row = self.store.get(row["issue_id"])
                         if not row or row["last_event_id"] < event.id:
-                            break  # Retry this event before consuming any later one.
+                            # Retry this event before consuming any later one, on a saved backoff
+                            # (15 s doubling to 5 min), not on every tick (HF-917 P3, F08).
+                            refused_until[issue_id] = self.store.backoff_fail(
+                                f"capture:{issue_id}", self.clock(), cap=CAPTURE_RETRY_CAP)
+                            break
                         diag.native_event(event.kind, iss=issue_id, task=task_id, evt=event.id)
                     else:
                         caught_up = True
+                        if refused_until.pop(issue_id, None) is not None:
+                            self.store.backoff_clear(f"capture:{issue_id}")
                 except RateLimited:
                     raise
                 except Exception as exc:  # External native data cannot abort other bindings or flush.
@@ -4130,11 +4142,18 @@ class Bridge:
         if status == "blocked" and standing_pr_park(adapter.history(task.id, 0)) is not None:
             return "in_review"  # Core's open-PR guard parked it: it waits on that PR, not on a person.
         if status in ("blocked", "triage", "scheduled"):
-            wait = standing_wait(adapter.history(task.id, 0))[1]
-            if wait and wait["ci"]:
-                return "in_review"  # Parked on CI (HF-800): it resumes by itself with the verdict.
-            if wait and status == "scheduled":
-                return "in_progress"  # Waiting on a delivery or other issues mid-work (HF-889), not on a person.
+            events = adapter.history(task.id, 0)
+            park, wait = standing_wait(events)
+            if wait and (wait["ci"] or status == "scheduled"):
+                # Parked on CI, a delivery or other issues mid-work (HF-800, HF-889): it resumes by
+                # itself, so it stays In Progress, not In Review then Todo on every cycle (HF-917 P3).
+                # A review run's own wait stays In Review.
+                return "in_review" if review_run(events, park) else "in_progress"
+        if status == "ready":
+            events = adapter.history(task.id, 0)
+            park = self._resumed_wait(events)
+            if park is not None:  # Just resumed from such a wait: the dispatcher picks it up next.
+                return "in_review" if review_run(events, park) else "in_progress"
         if status in ("blocked", "triage"):
             # A task created parked with nothing since (record_done until it is completed) is not stopped.
             queued = (getattr(last, "kind", None) == "blocked" and payload.get("reason") == "initial_status"
@@ -4149,6 +4168,17 @@ class Bridge:
             # The work finished but its outcome is not verified at the destination (_finished alone
             # sets Done): the outcome is not complete yet. Completed work never shows Todo.
             return "in_review"
+        return None
+    def _resumed_wait(self, events: list):
+        """The park that the newest park-lifecycle event, an unblock, ended: a CI or scheduled wait, within
+        FIRST_CLAIM_HOLD (past that the dispatcher is not picking it up, and Linear shows Todo); else None."""
+        lifecycle = [event for event in events if event.kind in WAIT_LIFECYCLE]
+        if len(lifecycle) < 2 or lifecycle[-1].kind != "unblocked":
+            return None
+        park, wait = standing_wait(lifecycle[:-1])
+        if (wait and (wait["ci"] or park.kind == "scheduled")
+                and self.clock() - float(lifecycle[-1].created_at) < self.FIRST_CLAIM_HOLD):
+            return park
         return None
     @staticmethod
     def _current_claim(adapter, task):
@@ -4647,12 +4677,21 @@ class Bridge:
         gap = waits.CI_WAIT_GAP if wait["ci"] else waits.EXTERNAL_WAIT_GAP
         self.store.backoff_clear(key)
         self.store.backoff_fail(key, now, base=gap, cap=gap)
-        if wait["ci"] and sum(1 for event in events if event.kind in ("blocked", "block_loop_detected", "scheduled")
-                              and (waits.parse_event(event.kind, native_event_payload(event)) or {}).get("ci")) > waits.CI_MAX_PARKS:
-            limit, first = self.store.native_intent_prepare(f"ci-park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})
-            if first:  # Said once per park; the park stays for a person (hermes linear status lists it).
-                self.store.native_intent_settle(f"ci-park-limit:{scope}", {"state": "applied"})
-                diag.transition("external_wait.resume", "skipped", "ci_park_limit", key=marker, **fields)
+        # One cap per task across every wait kind; a park resumed on timeout counts too (HF-917 P3).
+        if sum(1 for event in events if event.kind in ("blocked", "block_loop_detected", "scheduled")
+               and waits.parse_event(event.kind, native_event_payload(event))) > waits.WAIT_MAX_PARKS:
+            if last.kind == "scheduled":
+                # Core has no timer for a scheduled park, so nothing would ever move it, and Linear would
+                # keep showing it as working. Hand it to a person, visibly: a needs_input block.
+                if authorize() and adapter.block_scheduled_park(  # out of scope or revoked: it stays as it is
+                        task.id, f"This work has waited and resumed itself {waits.WAIT_MAX_PARKS} times, the limit, "
+                        "so it stopped waiting. It needs a person to decide what to do next.", events[-1].id):
+                    diag.transition("external_wait.resume", "applied", "park_limit_blocked", key=marker, **fields)
+                return None
+            limit, first = self.store.native_intent_prepare(f"park-limit:{scope}", {"task_id": task.id, "park_event_id": last.id})
+            if first:  # Said once per park; a blocked park is already Core's alert to a person.
+                self.store.native_intent_settle(f"park-limit:{scope}", {"state": "applied"})
+                diag.transition("external_wait.resume", "skipped", "park_limit", key=marker, **fields)
             return None
         if not authorize():
             return None  # Revoked or out of scope: the wait stays as it is for a person.
@@ -5287,7 +5326,9 @@ class Bridge:
                                 if (current["payload"].get("native_history") is True and
                                         current["payload"].get("write_started") is False):
                                     row["_unattempted_history_deferred"] = True
-                                if not advisory(row):  # advisory rows get one try and retire instead
+                                if not advisory(row) or row.get("_unattempted_history_deferred"):
+                                    # Advisory rows get one try and retire instead, except deferred
+                                    # history notes, which wait their turn on the same backoff (HF-917 P3).
                                     # A guard that keeps holding a due row must not re-read Linear every tick.
                                     self.store.defer_guarded(row["id"], self.clock())
                             continue
@@ -5921,10 +5962,15 @@ class Bridge:
             return self._send_delegate(row)
         if kind == "description" and (payload.get("write_started") or
                 (row["attempts"] and "write_started" not in payload)):
+            # A retry reads Linear instead of freezing the issue (HF-917 P3, F09): our text there
+            # means it landed; the text we expected to replace means it did not, so it is applied
+            # again below under the usual guards; anything else is a person's edit, which wins.
             current = self._effect_issue(payload["issue_id"])
-            if not markdown_matches(current.get("description"), payload["body"]):
-                raise LinearError("Prior description write is uncertain; remote description differs, reconcile manually", retryable=False)
-            return True  # read-only settlement, even if the human changed ownership since send
+            if markdown_matches(current.get("description"), payload["body"]):
+                return True  # read-only settlement, even if the human changed ownership since send
+            if current.get("description") != payload.get("expected_description"):
+                self.store.rewrite(row["id"], {**payload, "superseded": True}, row["next_at"])
+                return diag.because("human_edit")
         release_status = self.store.outbox_row(payload.get("requires_status_id", ""))
         if release_status and release_status["payload"].get("release") and self.store.superseded(release_status): return diag.because("release_superseded")
         if kind == "status" and payload.get("issue_write_receipt"):
@@ -5937,14 +5983,14 @@ class Bridge:
             return diag.because("obsolete_progress")
         if kind == "status":
             if payload.get("write_started") or (row["attempts"] and "write_started" not in payload):
-                self.store.hold_terminal(row["id"])
-                if not payload.get("reported"):
-                    try:
-                        self._alert_uncertain_terminal(row)
-                        self.store.report(row["id"])
-                    except Exception:
-                        log.exception("linear: uncertain terminal alert delivery failed")
-                self._hold_terminal(row, "Prior terminal send has an uncertain outcome; reconcile before another mutation")
+                # A retry reads Linear instead of freezing the issue (HF-917 P3, F09): already at
+                # the target state, it is settled as sent; otherwise the usual checks below decide
+                # (a person's routing change since wins, else the state is written again).
+                issue = self._effect_issue(payload["issue_id"])
+                target = self.state_id(issue, payload["state"]) if payload.get("state") else None
+                if (target and (issue.get("state") or {}).get("id") == target
+                        and not payload.get("claim") and not payload.get("release")):
+                    return diag.skip("same_state")
             if "write_started" not in payload:
                 payload["write_started"] = False
                 self.store.rewrite(row["id"], payload, row["next_at"])

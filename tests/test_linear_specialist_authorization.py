@@ -181,6 +181,10 @@ class FakeKanban:
 
     def create(self, **fields):
         self.creates.append(fields)
+        key = fields.get("idempotency_key")
+        existing = [task for task in self.tasks.values() if key and getattr(task, "idempotency_key", None) == key]
+        if existing:  # Core returns the task already created for the key
+            return existing[0]
         task = SimpleNamespace(id="task-1", status="blocked" if fields.get("initial_status") == "blocked" else "ready", completion_contract=fields.get("completion_contract"),
                                result="", title=fields.get("title", "Synthetic task"),
                                current_run_id=None, assignee=self.executor_profile,
@@ -894,7 +898,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
 
 
-    def test_lost_native_create_response_reconciles_same_task_without_replay(self):
+    def test_lost_native_create_response_reconciles_same_task_by_its_key(self):
         create = self.kanban.create
         def lost(**fields):
             create(**fields)
@@ -904,11 +908,12 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             self.bridge.handle_webhook(self.session_event())
         self.assertIsNone(self.store.get(ISSUE))
         self.assertEqual(self.store.native_intent(f"create:{ISSUE}")["state"], "attempting")
-        self.kanban.create = lambda **fields: self.fail("must inspect, not create again")
+        self.kanban.create = create  # HF-917 P3: the retry creates by the issue's key and gets task-1 back
         restarted = Bridge(Store(self.store.path), self.api, self.kanban, profile="synthetic")
         restarted.handle_webhook(self.session_event())
         self.assertEqual(restarted.store.get(ISSUE)["task_id"], "task-1")
-        self.assertEqual(len(self.kanban.creates), 1)
+        self.assertEqual(list(self.kanban.tasks), ["task-1"])  # one task
+        self.assertEqual(len(self.kanban.creates), 2)  # two keyed requests
 
 
     def test_fenced_native_followup_never_unblocks_stopped_task(self):

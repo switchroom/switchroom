@@ -67,6 +67,14 @@ class WaitsParse(unittest.TestCase):
             self.assertFalse(waits.gate_met(Path(root), "p/missing.py", "x"))
             self.assertFalse(waits.gate_met(Path(root) / "p", "../secret.txt", "x = 1"))
 
+    def test_a_wait_window_is_never_shorter_than_ten_minutes(self):
+        # HF-917 P3 (F06): a "within 1m" wait would otherwise time out and resume every recheck.
+        for reason in ("Waits on: LIFE-646 within 1m", "CI gate: https://github.com/example/repo/pull/7 within 2m",
+                       "Delivery gate: linear/bridge.py contains X within 5m"):
+            wait = waits.parse_reason(reason)
+            windows = [gate["window"] for gate in wait["ci"]] if wait["ci"] else [wait["window"]]
+            self.assertTrue(windows and all(window >= 600 for window in windows), (reason, windows))
+
 
 @unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
 class ExternalWaitScenarios(unittest.TestCase):
@@ -178,6 +186,22 @@ class ExternalWaitScenarios(unittest.TestCase):
         self.remote.set_state("issue-646", "Done")
         self.pump_after_gap()
         self.assertEqual(self.status(), "ready")
+
+    def test_one_task_resumes_itself_at_most_twenty_times_whatever_the_wait(self):
+        # HF-917 P3 (F06): one cap per task across every wait kind, and a timed-out resume counts.
+        # An issue that never closes, waited on "within 1m": the 21st park stays for a person.
+        resumes = 0
+        for _ in range(21):
+            if self.status() != "ready":
+                break
+            self.block("Waits on: LIFE-646 within 1m")
+            self.advance(600)  # past the window floor: the wait times out and resumes
+            self.pump_after_gap()
+            resumes += self.status() == "ready"
+        self.assertEqual(resumes, 20)
+        self.assertIn(self.status(), ("blocked", "triage"))
+        self.pump_after_gap()
+        self.assertIn(self.status(), ("blocked", "triage"))
 
     def test_delivery_gated_block_clears_once_the_mounted_file_carries_the_change(self):
         root = self.home / "plugins"
