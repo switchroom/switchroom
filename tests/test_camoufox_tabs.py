@@ -31,7 +31,7 @@ USER, KEY, TASK = "hermes-agent", "task_chat1", "chat1"
 PW = "hunter2-pw"
 CAMOFOX_TOOLSETS = {name: "camofox" for name in (
     "browser_navigate", "browser_snapshot", "browser_console", "browser_vision", "browser_get_images",
-    "browser_click", "browser_type", "browser_press", "browser_tabs", "browser_click_at")}
+    "browser_click", "browser_type", "browser_press", "browser_tabs", "browser_click_at", "browser_drag")}
 
 
 class FakeCamofox:
@@ -44,6 +44,7 @@ class FakeCamofox:
         self.evaluated: list[tuple[str, str]] = []
         self.activated: list[str] = []
         self.clicked: list = []
+        self.dragged: list = []
         self.closed: list[str] = []
         fake = self
 
@@ -75,6 +76,9 @@ class FakeCamofox:
                 if route == "activate":
                     fake.activated.append(tab)
                     return self._send(200, {"ok": True, "tabId": tab})
+                if route == "drag":
+                    fake.dragged.append((tab, body))
+                    return self._send(200, {"ok": True})
                 if route == "click":
                     fake.clicked.append((tab, body))
                     return self._send(200, {"ok": True})
@@ -442,6 +446,7 @@ class TabTests(unittest.TestCase):
     def test_click_at_sends_a_coordinate_click_to_the_current_tab(self):
         out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337.5}, task_id=TASK))
         self.assertTrue(out["success"])
+        self.assertEqual(out["input"], "injected")  # no Bot Desktop display in the test: server fallback
         self.assertEqual(self.camofox.clicked, [("t1", {"userId": USER, "coordinates": {"x": 293.0, "y": 337.5}})])
         bad = json.loads(self.plugin.browser_click_at_tool({"x": "no", "y": 1}, task_id=TASK))
         self.assertFalse(bad["success"])
@@ -451,6 +456,95 @@ class TabTests(unittest.TestCase):
         self.lease.take_over()
         blocked = self.plugin.pre_tool_call("browser_click_at", {"x": 1, "y": 1}, session_id="s1")
         self.assertEqual(blocked["action"], "block")
+
+    def test_drag_sends_a_humanised_drag_to_the_current_tab(self):
+        out = json.loads(self.plugin.browser_drag_tool(
+            {"from_x": 100, "from_y": 200.5, "to_x": 340, "to_y": 210}, task_id=TASK))
+        self.assertTrue(out["success"])
+        (tab, body), = self.camofox.dragged
+        self.assertEqual(tab, "t1")
+        self.assertEqual((body["userId"], body["button"]), (USER, "left"))
+        self.assertEqual(body["start"], {"x": 100.0, "y": 200.5})
+        self.assertEqual(body["end"], {"x": 340.0, "y": 210.0})
+        self.assertTrue(1 <= body["steps"] <= 24)
+        self.assertTrue(500 <= body["durationMs"] <= 5000)
+        self.assertIsInstance(body["durationMs"], int)
+
+    def _device(self, returncode=0, stdout='{"ok": true}'):
+        """Pretend the Bot Desktop is up: origin (6, 156) at 1x, and the X11 helper process returns as given."""
+        patches = [mock.patch.object(self.tabs, "_display", lambda: ":20"),
+                   mock.patch.object(self.tabs, "_xauthority", lambda: "/state/Xauthority"),
+                   mock.patch.object(self.tabs, "evaluate", lambda *a, **k: "[6, 156, 1]")]
+        run = mock.Mock(return_value=types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=""))
+        patches.append(mock.patch.object(self.tabs.subprocess, "run", run))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return run
+
+    def test_click_at_uses_real_device_input_in_screen_coordinates(self):
+        run = self._device()
+        out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "device"))
+        self.assertEqual(self.camofox.clicked, [])      # no injected click
+        self.assertEqual(self.camofox.activated, ["t1"])  # the tab is brought to the front first
+        argv, kw = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(argv[1], "-I")
+        self.assertTrue(argv[2].endswith("trusted_input.py"))
+        self.assertEqual(json.loads(argv[3]), {"display": ":20", "action": "click", "points": [[299.0, 493.0]]})
+        self.assertEqual((kw["env"]["DISPLAY"], kw["env"]["XAUTHORITY"]), (":20", "/state/Xauthority"))
+        self.assertNotIn("CAMOFOX_API_KEY", kw["env"])  # the child gets no browser key
+
+    def test_drag_uses_real_device_input_in_screen_coordinates(self):
+        run = self._device()
+        out = json.loads(self.plugin.browser_drag_tool(
+            {"from_x": 526, "from_y": 174, "to_x": 455, "to_y": 250}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "device"))
+        self.assertEqual(self.camofox.dragged, [])
+        self.assertEqual(json.loads(run.call_args.args[0][3]),
+                         {"display": ":20", "action": "drag", "points": [[532.0, 330.0], [461.0, 406.0]]})
+
+    def test_click_at_falls_back_to_the_server_click_when_device_input_fails(self):
+        self._device(returncode=1, stdout='{"ok": false, "error": "RuntimeError: cannot open X display :20"}')
+        out = json.loads(self.plugin.browser_click_at_tool({"x": 10, "y": 20}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "injected"))
+        self.assertEqual(len(self.camofox.clicked), 1)
+
+    def test_drag_falls_back_to_the_server_drag_when_device_input_fails(self):
+        self._device(returncode=1, stdout="")
+        out = json.loads(self.plugin.browser_drag_tool(
+            {"from_x": 1, "from_y": 2, "to_x": 30, "to_y": 40}, task_id=TASK))
+        self.assertEqual((out["success"], out["input"]), (True, "injected"))
+        self.assertEqual(len(self.camofox.dragged), 1)
+
+    def test_drag_rejects_bad_input_without_calling_the_browser(self):
+        for args in ({"from_x": "no", "from_y": 1, "to_x": 2, "to_y": 3},
+                     {"from_x": 1, "from_y": 1, "to_x": 1, "to_y": 1},
+                     {"from_x": -5, "from_y": 1, "to_x": 2, "to_y": 3},
+                     {"from_x": 1, "from_y": 1, "to_x": 2}):
+            self.assertFalse(json.loads(self.plugin.browser_drag_tool(args, task_id=TASK))["success"], args)
+        self.assertEqual(self.camofox.dragged, [])
+
+    def test_drag_is_fenced_while_a_human_holds_the_screen(self):
+        self.lease.take_over()
+        blocked = self.plugin.pre_tool_call("browser_drag", {"from_x": 1, "from_y": 1, "to_x": 5, "to_y": 5},
+                                            session_id="s1")
+        self.assertEqual(blocked["action"], "block")
+
+    def test_drag_is_registered_in_the_camofox_toolset_and_steering_names_it(self):
+        class ToolCtx(helpers.Ctx):
+            def __init__(self):
+                super().__init__()
+                self.tools = {}
+
+            def register_tool(self, **kw):
+                self.tools[kw["name"]] = kw
+        ctx = ToolCtx()
+        self.plugin.register(ctx)
+        self.assertEqual(ctx.tools["browser_drag"]["toolset"], "camofox")
+        self.assertEqual(ctx.tools["browser_drag"]["schema"]["parameters"]["required"],
+                         ["from_x", "from_y", "to_x", "to_y"])
+        self.assertIn("browser_drag", self.plugin.STEERING)
 
     # ---- screen handoff naming ----
 
