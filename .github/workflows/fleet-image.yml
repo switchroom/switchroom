@@ -37,7 +37,7 @@ env:
   # digest only, and it is moved after promotion, the CI gate and every scan.
   BUILDCACHE_REF: ghcr.io/switchroom/switchroom:buildcache
   ONEPASSWORD_CLI_IMAGE: docker.io/1password/op@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524
-  CLAUDE_CODE_VERSION: "2.1.332"
+  CLAUDE_CODE_VERSION: "2.1.337"
   CLAUDE_AGENT_ACP_VERSION: "0.115.1"
   CODEX_VERSION: "0.175.0"
   GROK_VERSION: "1.0.106"
