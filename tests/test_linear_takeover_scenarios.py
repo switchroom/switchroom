@@ -41,7 +41,7 @@ except Exception as exc:
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import chat, diag, takeover
 from hermes_fleet_linear_plugin.api import LinearError
-from hermes_fleet_linear_plugin.bridge import Bridge, Kanban
+from hermes_fleet_linear_plugin.bridge import Bridge, Kanban, REPORTING_CONTRACT
 from hermes_fleet_linear_plugin.store import Store
 from hermes_fleet_linear_plugin.transport import NativeContext
 from test_linear_chat_entrust_scenarios import ChatAuthority, now_iso
@@ -312,6 +312,7 @@ class TakeoverScenarios(TwoAgents):
         (task,) = self.tasks()
         self.assertIn(task["status"], RUNNABLE)
         self.assertIn("Atlas worked on this issue before and paused", task["body"])
+        self.assertIn(REPORTING_CONTRACT, task["body"])  # HF-928: a taken-over task reports like any other
         self.assert_exclusive()
         self.bridge.flush()
         self.assertEqual(self.delegate(), VIEWER)

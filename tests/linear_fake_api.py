@@ -59,6 +59,12 @@ def load_plugin():
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
+    # HF-928: the reporting-contract comment is one more native event on a task made without the contract in its
+    # body. Scenarios that pin exact event ids and snapshots run without it; the contract scenarios
+    # (test_linear_reporting_contract_scenarios) switch the real delivery back on with ``contract_delivery()``.
+    from hermes_fleet_linear_plugin.bridge import Bridge
+    Bridge.deliver_contract_real = Bridge._deliver_contract
+    Bridge._deliver_contract = lambda self, row, adapter: None
     return module
 
 
@@ -383,3 +389,11 @@ class FakeLinear:
             if signal:
                 event["agentActivity"]["signal"] = signal
         return event
+
+
+def contract_delivery():
+    """Patch that restores the real per-binding reporting-contract delivery (see ``load_plugin``)."""
+    from unittest.mock import patch
+    load_plugin()
+    from hermes_fleet_linear_plugin.bridge import Bridge
+    return patch.object(Bridge, "_deliver_contract", Bridge.deliver_contract_real)
