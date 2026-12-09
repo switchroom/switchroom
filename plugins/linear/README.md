@@ -77,7 +77,9 @@ opens for it: one thought says this is the work already running, then Started, h
 and the keepalive post there as activities, while checkpoints stay issue comments. Completion posts one full,
 regular top-level issue comment preserving the worker's supplied result, evidence
 and remaining work, then a short Agent Session response points to that comment. The session response
-waits for exact comment readback, including this app's author and no parent;
+waits until that comment is applied, which its create response confirms (id, body and issue; it is
+created top-level by this app); a retry whose first create may have landed reads it back exactly,
+including this app's author and no parent;
 reporter retries retain the same completion identity and comment UUID. Existing
 specialist assessment comments retain their full recommendation and deduplication.
 Queued fallback reports proven not yet attempted move to new session activities atomically
@@ -639,7 +641,25 @@ blocked or triage shows the team's Blocked state, and finished work whose outcom
 verified (a finished progress-scope stage, not the issue's agreed outcome) shows In Review (never Todo).
 
 Board reads take no whole-file `integrity_check` or whole-table pass (HF-917); the write path still
-validates an existing board before native connect may initialize, migrate or repair it.
+validates an existing board before native connect may initialize, migrate or repair it. Every path that
+saves state (a binding, a creation request, closing a binding) inspects its board first, so a damaged
+board holds the work with nothing saved.
+
+Finished work whose reporting is settled is closed (HF-924): its binding stays, but the service loop,
+the stop recovery and the periodic recheck no longer look at it, so an idle tick costs the same however
+many finished bindings a profile has. A done or archived binding closes on the first pump that finds its
+closeout sent and nothing pending for its issue; bindings from before this change start open and close
+the same way. One range read per board of the events newer than the last one seen opens a closed binding
+again when its task gets a newer event, and a new or changed reporting row for its issue opens it in the
+same transaction. A closed binding's live steps (sent or failed ephemeral actions and thoughts) are
+deleted after a week; its statuses, comments and responses stay. A delegation or chat request on an
+issue whose bound task was deleted from its board (`hermes kanban gc`) starts new work.
+
+A send reads its issue once: the scope, send and guard checks of one outbox write share that read, until
+this client makes a mutation. The guard at the HTTP boundary reads the issue again, fresh, so a person's
+takeover or cancel that lands mid-send still stops it, and specialist scope keeps every read fresh. A
+comment is confirmed from its create response (id, body and issue); only a comment that already existed
+under its id, or a response without the comment, is read back.
 
 A worker that waits on the world parks with native `kanban_schedule` (HF-889): `scheduled` is
 waiting on time or an external event, not on a person, so it writes no `blocked` event, no
@@ -785,14 +805,17 @@ next `suppressed=N`. `service.start` records the plugin `ver`, its source `sha` 
 the git `commit`. The hourly `service.health` line repeats the `sha` (after a plugin reload the
 earlier build keeps serving until the gateway restarts). With `platforms.linear` on, both lines
 also say `adapter=present` or `adapter=absent`; without the adapter no Agent Session delivery is
-accepted. `n_failed_unreported` counts failed writes nobody was told about yet; retired thoughts
+accepted. `n_bindings` counts every binding and `n_open` those the loop still works on (closed ones are
+finished work). `n_failed_unreported` counts failed writes nobody was told about yet; retired thoughts
 and actions are not among them. A delegation's deterministic start logs `session.start` (held
 starts say `board_unavailable`, `native_changed` or `bind_refused`), a note on live work
 `session.note`, a re-delegation that lifted a Stop `session.resume`, and each subscription the
 one-waker rule changed `notify.sub` (`second_waker`, `linear_subscription`). Work a close in
 Linear ended logs `work.closed` with `reason=closed_in_linear` and the Linear `state` type:
 `applied` when its task was archived, `released` when a later start on the reopened issue
-dropped that link. A close that could not be applied yet is `binding.held` with
+dropped that link. Closing a finished binding logs `work.closed` `applied` `finished` at DEBUG,
+opening one again `released` `native_event`, a deleted task's released link `released` `task_gone`,
+and a finished binding held open by a damaged board `binding.held` with `kind=close`. A close that could not be applied yet is `binding.held` with
 `kind=closure`; the next full recheck tries again.
 
 ## Migration and delivery limits

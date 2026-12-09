@@ -117,6 +117,8 @@ REASONS = frozenset({
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
     "context_or_service_unavailable", "delivery_uncertain", "project_required", "ambiguous_project",
     "unknown_team", "unknown_label", "team_required", "not_found", "ambiguous_issue", "issue_alias", "alias_closed",
+    # finished bindings close and open again on a newer board event; a deleted task's binding is released (HF-924)
+    "finished", "task_gone", "native_event", "pruned",
     "external_wait_resumed", "issue_open", "issue_unreadable", "delivery_pending", "ci_pending", "park_limit", "park_limit_blocked", "wait_changed", "readback_matches",
     # native scheduled waits and unassigned creation holds (HF-889)
     "issue_dropped", "wait_retry", "wait_timed_out", "default_assignee_hold",
@@ -636,7 +638,7 @@ def tick_done(started: float, gauges: Callable[[], dict[str, Any]] | None = None
         # on, whether its adapter is connected: without it no Agent Session delivery is accepted.
         evt("service.health", "-", sha=version().get("sha"), adapter=values.get("adapter"),
             **{key: values.get(key) for key in (
-                "n_bindings", "n_pending", "oldest_pending_s", "n_held", "n_failed_unreported")})
+                "n_bindings", "n_open", "n_pending", "oldest_pending_s", "n_held", "n_failed_unreported")})
 
 
 def service_start(store: Any, tick_s: float, recheck_s: float, **fields: Any) -> None:
@@ -647,7 +649,7 @@ def service_start(store: Any, tick_s: float, recheck_s: float, **fields: Any) ->
     except Exception:  # noqa: BLE001 - diagnostics never break reporting
         counts = {}
     evt("service.start", "started", **version(), tick_s=tick_s, recheck_s=recheck_s, **fields,
-        **{key: counts.get(key) for key in ("n_bindings", "n_pending", "n_held", "n_failed_unreported")})
+        **{key: counts.get(key) for key in ("n_bindings", "n_open", "n_pending", "n_held", "n_failed_unreported")})
 
 
 # -- tool replies -----------------------------------------------------------

@@ -256,7 +256,10 @@ class FakeLinear:
                 if ((mutation == "commentCreate" and self.comment_updates_issue) or
                         (mutation == "agentActivityCreate" and self.activity_updates_issue)):
                     self.issues[fields["issueId"]]["updatedAt"] = self.clock.iso()
-                return 200, {"data": {mutation: {"success": True}}}
+                created = {"success": True}
+                if mutation == "commentCreate":  # Linear answers with the comment it created
+                    created["comment"] = {"id": fields["id"], "body": fields["body"], "issue": {"id": fields["issueId"]}}
+                return 200, {"data": {mutation: created}}
         if query.startswith(("query LinearDirectory ", "query LinearDirectoryProjects")):
             return 200, {"data": self._directory(query, variables)}
         if "query IssueTitleSearch" in query:

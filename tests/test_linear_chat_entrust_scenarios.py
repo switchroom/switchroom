@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -1201,6 +1202,61 @@ class ChatEntrustScenarios(unittest.TestCase):
             self.bridge.tick()
         self.assertIsNone(self.authority.issues[ISSUE]["delegate"])  # never re-added
         self.assertEqual(self.tasks(), [task_id])
+    @contextmanager
+    def damaged_board(self):
+        """The write path's inspection of the board fails (reads still work)."""
+        from hermes_fleet_linear_plugin import bridge as bridge_module
+        with bridge_module._native_validation_lock:
+            bridge_module._native_validated.clear()
+        with patch.object(Kanban, "native_integrity_ok", staticmethod(lambda conn: False)):
+            yield
+        with bridge_module._native_validation_lock:
+            bridge_module._native_validated.clear()
+
+    def assert_nothing_saved(self, issue_id, tasks):
+        self.assertIsNone(self.bridge.store.get(issue_id))
+        self.assertIsNone(self.bridge.store.native_binding(issue_id))
+        self.assertIsNone(self.bridge.store.native_intent(f"create:{issue_id}"))
+        self.assertEqual(self.tasks(), tasks)
+
+    def test_work_on_after_its_finished_task_was_deleted_starts_fresh_work(self):
+        # HF-924: a finished binding is closed and no longer rechecked, and the recheck was what retired a
+        # binding whose task was deleted (``hermes kanban gc``). The next request frees the issue itself.
+        reply = self.create(record_done=True, summary="Proxy rolled out and checked live.", evidence=["https://ci.example/run/42"])
+        old = reply["native"]["task_id"]
+        for _ in range(3):
+            self.bridge.tick()
+        self.assertEqual(self.authority.state(NEW_ISSUE), "Done")
+        with self.board.conn() as conn:
+            kb.create_task(conn, title="Unrelated work", assignee="default")  # a board with tasks: a real deletion
+            self.assertTrue(kb.delete_task(conn, old))
+        self.authority.issues[NEW_ISSUE]["state"] = {"id": "state-todo", "name": "Todo", "type": "unstarted"}  # reopened
+        reply = self.ask({"action": "work_on", "issue": NEW_ISSUE})
+        self.assertTrue(reply["ok"], reply)
+        self.assertNotEqual(reply["native"]["task_id"], old)
+        self.assertEqual(self.bridge.store.get(NEW_ISSUE)["task_id"], reply["native"]["task_id"])
+
+    def test_a_damaged_board_holds_work_on_for_existing_work_with_nothing_saved(self):
+        # Reads take no whole-file pass (HF-917): every path that saves state inspects its board first.
+        issue = self.authority.issues[ISSUE]
+        existing = self.board.create(title="OPS-1: earlier chat task", created_by="chat",
+                                     body=f"Linear issue OPS-1: {issue['url']}\nContinue the rollout.")
+        with self.damaged_board():
+            reply = self.ask({"action": "work_on", "issue": ISSUE})
+        self.assertFalse(reply["ok"], reply)
+        self.assert_nothing_saved(ISSUE, [existing.id])
+        self.assertEqual(self.subs(existing.id), [])
+        self.assertTrue(self.ask({"action": "work_on", "issue": ISSUE})["ok"])  # repaired: it links
+
+    def test_a_damaged_board_holds_work_on_for_new_work_before_the_create_intent(self):
+        with self.damaged_board():
+            reply = self.ask({"action": "work_on", "issue": ISSUE})
+        self.assertFalse(reply["ok"], reply)
+        self.assert_nothing_saved(ISSUE, [])
+        reply = self.ask({"action": "work_on", "issue": ISSUE})  # repaired: it starts
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(len(self.tasks()), 1)
+
     def test_another_session_on_assignment_work_gets_a_neutral_notice(self):
         self.assertIn("already working on this", _same_work_notice("running", False))
         for status in ("running", "blocked", "done"):
