@@ -15,7 +15,7 @@ from linear_fake_api import contract_delivery
 from hermes_fleet_linear_plugin.bridge import (
     CONTRACT_COMMENT, INCOMPLETE_NOTE, REPORTING_CONTRACT, REPORTING_MARKER, TASK_BODY, report_complete, note_author)
 
-kb = native.kb
+kb = getattr(native, "kb", None)
 ISSUE = native.ISSUE
 FULL = ("**Delivered**\n\nShipped the change.\n\n**Evidence**\n\nhttps://example.test/check/green\n\n"
         "**Remaining**\n\nNothing")
@@ -158,6 +158,12 @@ class ReportingContractScenarios(unittest.TestCase):
         body = self.close_with(FULL)
         self.assertNotIn(INCOMPLETE_NOTE, body)
         self.assertTrue(report_complete(FULL))
+
+    def test_a_long_full_report_is_not_flagged(self):
+        long_report = "**Delivered**\n\n" + ("Detail line.\n" * 600) + "\n**Evidence**\n\nPR merged, CI green.\n\n**Remaining**\n\nNothing"
+        self.assertGreater(len(long_report), 4000)
+        body = self.close_with(long_report)
+        self.assertNotIn(INCOMPLETE_NOTE, body)
 
     def test_report_complete_needs_all_three_sections(self):
         self.assertFalse(report_complete(""))

@@ -4431,7 +4431,7 @@ class Bridge:
         contract = task.completion_contract or "local-only"
         raw_summary = adapter.completion_summary(task)
         summary = _project_summary(raw_summary, 4000, keep_paths=True)
-        if (summary and not report_complete(summary)
+        if (summary and not report_complete(raw_summary or summary)
                 and not (self.store.native_intent(f"create:{row['issue_id']}") or {}).get("payload", {}).get("record_done")
                 and (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") != "agent_session"):
             summary = f"{summary}\n\n{INCOMPLETE_NOTE}"  # flagged on the issue, never a bare one-liner result
