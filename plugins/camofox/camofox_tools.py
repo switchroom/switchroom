@@ -26,6 +26,14 @@ from . import camofox_client as client
 from .camofox_vault import secret_transport_ok
 from . import camofox_policy as policy
 
+# --- hermes-fleet patch: managed-config (recorded in UPSTREAM.json) ---
+# Core's read_raw_config() returns only the profile config.yaml and skips the managed scope, so a
+# browser.camofox.user_id (or any other browser key) set by the fleet's managed config was ignored
+# and page tools fell back to per-task hermes_<digest> cookie jars (HF-936). Behavioural reads
+# use the merged loader; every call site below only reads the result.
+from hermes_cli.config import load_config_readonly as read_raw_config  # noqa: F811
+# --- end hermes-fleet patch: managed-config ---
+
 logger = logging.getLogger(__name__)
 
 VISION_TASK = "camofox_vision"
