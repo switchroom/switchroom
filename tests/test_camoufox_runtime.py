@@ -526,17 +526,30 @@ class SmokeHelperTests(unittest.TestCase):
 class VendoredPluginTests(unittest.TestCase):
     PLUGIN = ROOT / "plugins" / "camofox"
 
-    def test_official_camofox_plugin_is_vendored_unmodified(self):
+    def test_official_camofox_plugin_is_vendored_with_only_recorded_patches(self):
         upstream = json.loads((self.PLUGIN / "UPSTREAM.json").read_text(encoding="utf-8"))
         self.assertEqual(upstream["repository"], "https://github.com/NousResearch/hermes-official-plugins.git")
         self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
         self.assertEqual(upstream["version"], "1.2.1")
-        self.assertEqual(upstream["patches"], [])
+        self.assertEqual([p["id"] for p in upstream["patches"]], ["managed-config"])  # HF-936
         on_disk = sorted(p.name for p in self.PLUGIN.iterdir() if p.is_file())
         self.assertEqual(on_disk, sorted([*upstream["files_sha256"], "UPSTREAM.json"]))
+        self.assertEqual(set(upstream["upstream_files_sha256"]), set(upstream["files_sha256"]))
+        patched = {name for patch in upstream["patches"] for name in patch["files"]}
+        marker = re.escape("hermes-fleet patch: managed-config")
+        block = re.compile(rf"^[^\n]*{marker}.*?end {marker}[^\n]*\n\n*", re.S | re.M)
         for name, digest in upstream["files_sha256"].items():
             with self.subTest(file=name):
-                self.assertEqual(hashlib.sha256((self.PLUGIN / name).read_bytes()).hexdigest(), digest)
+                data = (self.PLUGIN / name).read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                original = upstream["upstream_files_sha256"][name]
+                if name not in patched:
+                    self.assertEqual(digest, original)
+                    continue
+                self.assertNotEqual(digest, original)
+                restored, count = block.subn("", data.decode("utf-8"), count=1)
+                self.assertEqual(count, 1)
+                self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(), original)
         self.assertIn("version: 1.2.1", (self.PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))
 
 
