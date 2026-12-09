@@ -176,7 +176,7 @@ RUN --mount=type=secret,id=github_token,required=false set -eu; \
     done; \
     gtk-update-icon-cache -f -q /usr/share/icons/hicolor
 # camofox-browser, the REST server the official camofox plugin drives: the integrity-pinned npm
-# tarball (no repository fork) plus one registered downstream patch (release/camoufox.lock.json),
+# tarball (no repository fork) plus the registered downstream patches (release/camoufox.lock.json),
 # installed from a committed lock with no install scripts. Telemetry and the default-addon download
 # are disabled by the service, which also points it at /opt/camoufox. The official camoufox package
 # generates fingerprints from fpgen's model, which it would download on first launch; it is baked
@@ -192,12 +192,14 @@ RUN set -eu; \
     tar -xzf "$tarball" -C /opt/camofox-browser --strip-components=1 --no-same-owner; \
     cd /opt/camofox-browser; \
     git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch; \
+    git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch; \
     cp /tmp/camofox-browser-release/package-lock.json package-lock.json; \
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
     test "$(node -p 'require("./package.json").version')" = "$(field version)"; \
     test "$(node -p 'require("./node_modules/camoufox/package.json").version')" = "0.5.9"; \
     test ! -e node_modules/camoufox-js; \
     node --check server.js; \
+    node --check lib/stable-fingerprint.js; \
     model() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["camofox_browser"]["fingerprint_model"][sys.argv[2]])' "$lock" "$1"; }; \
     test "$(node -p 'require("./node_modules/fpgen-js/package.json").version')" = "$(model package_version)"; \
     CAMOUFOX_FPGEN_DATA="$(model install_dir)" node --input-type=module -e 'const m = await import("fpgen-js"); const [sha, size, url] = process.argv.slice(1); if (m.MODEL_PIN.sha256 !== sha || m.MODEL_PIN.size !== Number(size) || m.MODEL_PIN.url !== url) throw new Error("fpgen-js model pin differs from the lock"); await m.ensureModel({ dir: process.env.CAMOUFOX_FPGEN_DATA });' "$(model sha256)" "$(model size)" "$(model url)"; \
