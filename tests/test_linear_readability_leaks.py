@@ -20,7 +20,7 @@ from linear_fake_api import load_plugin, Clock, SELF
 load_plugin()
 from hermes_fleet_linear_plugin import bridge as bridge_module, chat, native_input
 from hermes_fleet_linear_plugin.api import LinearAPI
-from hermes_fleet_linear_plugin.bridge import (INTERNAL_ONLY_REPLY, _block_message, _project_line,
+from hermes_fleet_linear_plugin.bridge import (INCOMPLETE_NOTE, INTERNAL_ONLY_REPLY, _block_message, _project_line,
                                                _project_summary, _readable, _update_line)
 from hermes_fleet_linear_plugin.transport import NativeContext
 from test_linear_content_actions import ContentRemote
@@ -163,12 +163,14 @@ class FinishedThroughTheBridgeTests(unittest.TestCase):
         self.bridge.flush()
         update = self.sent()["projectUpdateCreate"]
         # HF-823: the closing note and its project line keep the paths the worker named.
-        self.assertEqual(update["body"], "Agent update\n\n" + _update_line("OPS-1", "Done.\n\n" + HF_612_RAW))
+        # HF-928: this report has no Delivered / Evidence / Remaining sections, so the issue says so.
+        flagged = HF_612_RAW + "\n\n" + INCOMPLETE_NOTE
+        self.assertEqual(update["body"], "Agent update\n\n" + _update_line("OPS-1", "Done.\n\n" + flagged))
         self.assertIn("\n  2. 1330.1 MiB", update["body"])
         self.assertIs(update["isDiffHidden"], True)
         self.assertNotIn("health", update)
         closing = self.sent()["commentCreate"]
-        self.assertEqual(closing["body"], "Done.\n\n" + HF_612_RAW)
+        self.assertEqual(closing["body"], "Done.\n\n" + flagged)
         self.assertNotIn("parentId", closing)
         receipt = self.authority.comment_records[closing["id"]]
         self.assertIsNone(receipt["parent"])

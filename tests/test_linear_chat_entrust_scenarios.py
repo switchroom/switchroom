@@ -35,7 +35,7 @@ except Exception as exc:
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import chat, native_input
 from hermes_fleet_linear_plugin.api import LinearError
-from hermes_fleet_linear_plugin.bridge import Bridge, Kanban, _same_work_notice
+from hermes_fleet_linear_plugin.bridge import Bridge, Kanban, REPORTING_CONTRACT, _same_work_notice
 from hermes_fleet_linear_plugin.outcome import POINTER_BODY
 from hermes_fleet_linear_plugin.store import Store
 from hermes_fleet_linear_plugin.transport import NativeContext
@@ -228,6 +228,7 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertEqual(reply["routing"], "queued")
         self.assertEqual(self.tasks(), [native["task_id"]])
         task_id = native["task_id"]
+        self.assertIn(REPORTING_CONTRACT, self.board.get(task_id).body)  # HF-928: start_work carries the contract
 
         # The asking chat is a native notify subscriber (wake: one reply per update). The issue is
         # not: the bridge relays to it, and core's notifier cannot reply there without a session.
@@ -569,6 +570,7 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertTrue(native["admitted"])
         self.assertEqual(self.bridge.store.native_binding(ISSUE)["task_id"], native["task_id"])
         self.assertEqual(self.tasks(), [native["task_id"]])
+        self.assertIn(REPORTING_CONTRACT, self.board.get(native["task_id"]).body)  # HF-928: work_on carries the contract
         self.flush()
         self.assertEqual(self.authority.issues[ISSUE]["delegate"], {"id": VIEWER})
         self.assertEqual(self.authority.issues[ISSUE]["assignee"], {"id": USER})  # the human assignee is untouched
