@@ -202,7 +202,6 @@ _NATIVE_TOOL_DENY = (
     "RunModFsChange",
     "RunModFsIfVersion",
     "RunModStoreVersioned",
-    "SlashCommand",
     # First present in the 2.1.334 executable. Denied defensively, not approved.
     "FetchWebPage",
     "MakeSubagentWorktree",
@@ -219,6 +218,8 @@ _NATIVE_TOOL_DENY = (
     # First present in the 2.1.337 executable. Denied defensively, not approved.
     "RunWorkflowScript",
     "ListEvents",
+    # Legacy tool name in the 2.1.337 executable (quoted literal absent in 2.1.332-2.1.336).
+    "SlashCommand",
     "TodoRead",
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
