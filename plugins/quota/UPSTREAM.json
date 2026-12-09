@@ -75,7 +75,8 @@
     }
   ],
   "path": ".",
-  "repository": "https://github.com/mekenthompson/hermes-quota-plugin.git",
+  "provenance_note": "commit and tree are carried on a downstream fork of this repository; the tree hash pins the exact bytes",
+  "repository": "https://github.com/rarf/hermes-quota-plugin.git",
   "tree": "ece9e2aa1b52de0532c74604294c439534e112ba",
   "upstream_files_sha256": {
     "quota_providers/__init__.py": "04bc892df571ab450a37702a2e87eb72463e384dcbd139b96d690ce6a717c13e",

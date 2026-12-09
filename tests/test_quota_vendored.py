@@ -19,7 +19,8 @@ OMITTED = (".github/", ".gitignore", "CHANGELOG.md", "README.md", "biome.json", 
 class VendoredQuotaTests(unittest.TestCase):
     def test_plugin_is_vendored_unmodified(self) -> None:
         upstream = json.loads((PLUGIN / "UPSTREAM.json").read_text(encoding="utf-8"))
-        self.assertEqual(upstream["repository"], "https://github.com/mekenthompson/hermes-quota-plugin.git")
+        self.assertEqual(upstream["repository"], "https://github.com/rarf/hermes-quota-plugin.git")
+        self.assertIn("downstream fork", upstream["provenance_note"])
         self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
         self.assertRegex(upstream["tree"], r"^[0-9a-f]{40}$")
         self.assertEqual(upstream["version"], "3.0.0")
