@@ -1,0 +1,160 @@
+diff --git a/lib/stable-fingerprint.js b/lib/stable-fingerprint.js
+new file mode 100644
+index 0000000..e3e6453
+--- /dev/null
++++ b/lib/stable-fingerprint.js
+@@ -0,0 +1,116 @@
++import fs from 'node:fs';
++import path from 'node:path';
++
++// A browser identity that survives a restart.
++//
++// camoufox draws a new random fingerprint (user agent, screen, WebGL, fonts, ...) on every launch.
++// Restored cookies then arrive from a browser that looks like a different machine, and Google
++// answers with a plain sign-in page. One camofox-browser server drives one Camoufox process, and
++// every user's context shares it, so the identity is a property of the server's state directory:
++// it is drawn once, saved next to the storage state and fed back into every later launch.
++//
++// A missing or unusable file is regenerated and logged, never fatal: a launch must not depend on
++// this file being readable.
++
++function usable(fingerprint) {
++  return !!fingerprint
++    && typeof fingerprint === 'object'
++    && !Array.isArray(fingerprint)
++    && typeof fingerprint.navigator?.userAgent === 'string'
++    && /Firefox\//.test(fingerprint.navigator.userAgent)
++    && !!fingerprint.screen
++    && typeof fingerprint.screen === 'object';
++}
++
++function readFingerprint(file) {
++  let raw;
++  try {
++    raw = fs.readFileSync(file, 'utf8');
++  } catch (err) {
++    if (err?.code === 'ENOENT') return { status: 'missing' };
++    return { status: 'unreadable', error: err?.message || String(err) };
++  }
++  try {
++    const parsed = JSON.parse(raw);
++    return usable(parsed) ? { status: 'ok', fingerprint: parsed } : { status: 'invalid' };
++  } catch (err) {
++    return { status: 'invalid', error: err?.message || String(err) };
++  }
++}
++
++// Atomic, owner-only write: a crash leaves the old file or none, never half of one.
++function writeFingerprint(file, fingerprint) {
++  const dir = path.dirname(file);
++  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
++  const tmp = path.join(dir, `.${path.basename(file)}.tmp-${process.pid}-${Date.now()}`);
++  let fd;
++  try {
++    fd = fs.openSync(tmp, 'wx', 0o600);
++    fs.writeFileSync(fd, JSON.stringify(fingerprint));
++    fs.fsyncSync(fd);
++    fs.closeSync(fd);
++    fd = undefined;
++    fs.renameSync(tmp, file);
++  } catch (err) {
++    if (fd !== undefined) {
++      try { fs.closeSync(fd); } catch { /* already closed */ }
++    }
++    try { fs.unlinkSync(tmp); } catch { /* nothing to remove */ }
++    throw err;
++  }
++}
++
++/**
++ * The fingerprint to launch with, or undefined to let camoufox draw a fresh one.
++ *
++ * @param {object} options
++ * @param {string|undefined} options.file where the identity lives; empty disables the feature
++ * @param {() => Promise<object>} options.generate draws a new fpgen fingerprint
++ * @param {(level: string, message: string, meta?: object) => void} [options.log]
++ */
++export async function loadOrCreateFingerprint({ file, generate, log = () => {} }) {
++  if (!file) return undefined;
++
++  const existing = readFingerprint(file);
++  if (existing.status === 'ok') return existing.fingerprint;
++  if (existing.status !== 'missing') {
++    log('warn', 'saved browser fingerprint is unusable; drawing a new one', {
++      file,
++      reason: existing.status,
++      error: existing.error,
++    });
++  }
++
++  const fingerprint = await generate();
++  if (!usable(fingerprint)) throw new Error('generated fingerprint is not a Firefox fingerprint');
++  try {
++    writeFingerprint(file, fingerprint);
++    log('info', 'saved a new browser fingerprint', { file });
++  } catch (err) {
++    // Keep this launch going on the drawn identity; the next launch tries to save again.
++    log('warn', 'could not save the browser fingerprint; this launch is not stable across restarts', {
++      file,
++      error: err?.message || String(err),
++    });
++  }
++  return fingerprint;
++}
++
++/**
++ * Draws a fingerprint the way camoufox's launchOptions does when it is given none: fpgen's model,
++ * the target OS, and the real display bounding the screen.
++ */
++export async function generateLaunchFingerprint({ os, headless }) {
++  const { ensureModel } = await import('fpgen-js');
++  const { generateFingerprint } = await import('camoufox/dist/fingerprints.js');
++  const { getScreenCons } = await import('camoufox/dist/utils.js');
++  const { hasDisplay } = await import('camoufox/dist/display.js');
++  await ensureModel();
++  let screen;
++  try {
++    screen = hasDisplay(process.env) ? (getScreenCons(headless) ?? undefined) : undefined;
++  } catch {
++    screen = undefined;
++  }
++  return generateFingerprint({ screen, os });
++}
+diff --git a/server.js b/server.js
+index d43e759..2739c93 100644
+--- a/server.js
++++ b/server.js
+@@ -9,6 +9,7 @@ import { getSearchFallbacks } from './lib/search-fallbacks.js';
+ import { hasGoogleOrganicResults } from './lib/google-serp.js';
+ import { loadConfig } from './lib/config.js';
+ import { contextIdentityOptions, launchLocale } from './lib/browser-identity.js';
++import { loadOrCreateFingerprint, generateLaunchFingerprint } from './lib/stable-fingerprint.js';
+ import { normalizePlaywrightProxy, createProxyPool, buildProxyUrl } from './lib/proxy.js';
+ import { createFlyHelpers } from './lib/fly.js';
+ import { createPluginEvents, loadPlugins, typeEventPayload } from './lib/plugins.js';
+@@ -1379,10 +1380,24 @@ async function launchBrowserInstance() {
+           excludeAddons: ['UBO'],
+         });
+       }
++      const launchHeadless = useVirtualDisplay ? false : !useDesktopWindow;
++      // The same fingerprint on every launch (CAMOFOX_FINGERPRINT_FILE), so restored logins arrive
++      // from the browser that made them. Failing to read or draw it falls back to camoufox's own.
++      let pinnedFingerprint;
++      try {
++        pinnedFingerprint = await loadOrCreateFingerprint({
++          file: process.env.CAMOFOX_FINGERPRINT_FILE,
++          generate: () => generateLaunchFingerprint({ os: hostOS, headless: launchHeadless }),
++          log,
++        });
++      } catch (err) {
++        log('warn', 'stable browser fingerprint unavailable; launching with a new one', { error: err.message });
++      }
+       const options = await buildLaunchOptionsWithGeoipFallback({
+         executable_path: externalCamoufox?.executablePath,
+-        headless: useVirtualDisplay ? false : !useDesktopWindow,
++        headless: launchHeadless,
+         os: hostOS,
++        ...(pinnedFingerprint ? { fingerprint: pinnedFingerprint, i_know_what_im_doing: true } : {}),
+         humanize: true,
+         enable_cache: true,
+         proxy: launchProxy,

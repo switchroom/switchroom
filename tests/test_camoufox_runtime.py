@@ -18,6 +18,7 @@ DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github" / "workflows" / "fleet-image.yml").read_text(encoding="utf-8")
 SERVICE = (ROOT / "docker" / "camofox-browser" / "service-run").read_text(encoding="utf-8")
 PATCH = (ROOT / "release" / "camofox-browser" / "official-camoufox.patch").read_text(encoding="utf-8")
+STABLE_PATCH = (ROOT / "release" / "camofox-browser" / "stable-fingerprint.patch").read_text(encoding="utf-8")
 # service-run checks a derived locale and time zone with `node -e` (Intl) before it exports them.
 REAL_NODE = shutil.which("node")
 
@@ -40,8 +41,10 @@ class LockTests(unittest.TestCase):
         self.assertEqual((s["package"], s["version"]), ("@askjo/camofox-browser", "1.19.0"))
         self.assertTrue(s["tarball"].startswith("https://registry.npmjs.org/@askjo/camofox-browser/-/"))
         self.assertRegex(s["integrity"], r"^sha512-[A-Za-z0-9+/]{86}==$")
-        (patch,) = s["patches"]
+        patch, stable = s["patches"]
         self.assertEqual(patch["id"], "official-camoufox")
+        self.assertEqual(stable["id"], "stable-fingerprint")
+        self.assertTrue((ROOT / stable["file"]).is_file())
         self.assertTrue((ROOT / patch["file"]).is_file())
         # The same change, offered upstream (docs/camoufox.md): drop the patch once a release has it.
         self.assertEqual(patch["upstream"], "https://github.com/jo-inc/camofox-browser/pull/15715")
@@ -90,6 +93,137 @@ class PatchTests(unittest.TestCase):
         self.assertNotRegex(PATCH, r"^(---|\+\+\+) \S+\t", "patch headers must not carry timestamps")
 
 
+class StableFingerprintTests(unittest.TestCase):
+    """The browser keeps one fingerprint across restarts (HF-934).
+
+    camofox-browser draws a new random Camoufox fingerprint on every launch, so a restored Google
+    session meets a different-looking browser and is refused. The patch saves the drawn identity.
+    The library is lifted out of the patch itself, so these run the shipped bytes with fakes.
+    """
+
+    DRIVER = """
+import { loadOrCreateFingerprint } from './stable-fingerprint.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+const [, , rawFile, mode] = process.argv;
+const file = rawFile === '-' ? '' : rawFile;
+let drawn = 0;
+const logs = [];
+const generate = async () => {
+  drawn += 1;
+  const rnd = Math.random().toString(36).slice(2);
+  return { navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0' },
+           screen: { width: 1920, height: 1080 }, nonce: rnd };
+};
+const log = (level, message, meta) => logs.push({ level, message, ...meta });
+const out = [];
+for (let i = 0; i < (mode === 'twice' ? 2 : 1); i++) {
+  out.push(await loadOrCreateFingerprint({ file, generate: mode === 'bad' ? async () => ({}) : generate, log }));
+}
+let mod = null;
+try { mod = fs.statSync(file).mode & 0o777; } catch {}
+console.log(JSON.stringify({ out, drawn, logs, mod, left: file ? fs.readdirSync(path.dirname(file)) : [] }));
+"""
+
+    def setUp(self):
+        import tempfile
+        if not REAL_NODE:
+            self.skipTest("the fingerprint library needs node")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        lib = self.dir / "lib"
+        lib.mkdir()
+        # The added file's body, straight from the patch (every body line starts with "+").
+        match = re.search(r"^\+\+\+ b/lib/stable-fingerprint\.js\n@@[^\n]*\n(.*?)(?=^diff |\Z)", STABLE_PATCH, re.M | re.S)
+        self.assertIsNotNone(match)
+        body = "\n".join(line[1:] for line in match.group(1).splitlines() if line.startswith("+")) + "\n"
+        (lib / "stable-fingerprint.mjs").write_text(body, encoding="utf-8")
+        (lib / "driver.mjs").write_text(self.DRIVER, encoding="utf-8")
+        self.state = self.dir / "state"
+        self.state.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_driver(self, file, mode: str = "once") -> dict:
+        import subprocess
+        done = subprocess.run([REAL_NODE, str(self.dir / "lib" / "driver.mjs"), str(file), mode],
+                              cwd=self.dir / "lib", capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def test_patch_touches_only_the_launch_path(self):
+        files = re.findall(r"^diff --git a/(\S+) b/", STABLE_PATCH, re.M)
+        self.assertEqual(sorted(files), ["lib/stable-fingerprint.js", "server.js"])
+        added = "\n".join(line for line in STABLE_PATCH.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        self.assertIn("fingerprint: pinnedFingerprint, i_know_what_im_doing: true", added)
+        self.assertIn("process.env.CAMOFOX_FINGERPRINT_FILE", added)
+        self.assertNotRegex(STABLE_PATCH, r"^(---|\+\+\+) \S+\t", "patch headers must not carry timestamps")
+
+    def test_same_file_gives_the_identical_fingerprint_on_every_launch(self):
+        file = self.state / "browser-fingerprint.json"
+        first = self.run_driver(file, "twice")
+        self.assertEqual(first["drawn"], 1)
+        self.assertEqual(first["out"][0], first["out"][1])
+        self.assertEqual(first["mod"], 0o600)
+        # A later process (the s6 restart) reads the saved file and draws nothing.
+        later = self.run_driver(file)
+        self.assertEqual(later["drawn"], 0)
+        self.assertEqual(later["out"][0], first["out"][0])
+        self.assertEqual([n for n in later["left"] if n.startswith(".")], [])
+
+    def test_different_state_files_get_different_fingerprints(self):
+        a = self.run_driver(self.state / "a.json")["out"][0]
+        b = self.run_driver(self.state / "b.json")["out"][0]
+        self.assertNotEqual(a, b)
+
+    def test_a_corrupt_or_foreign_file_is_replaced_and_logged_not_fatal(self):
+        file = self.state / "browser-fingerprint.json"
+        for content in ("{ not json", "[]", "{}",
+                        json.dumps({"navigator": {"userAgent": "Mozilla/5.0 Chrome/120"}, "screen": {}})):
+            with self.subTest(content=content[:20]):
+                file.write_text(content, encoding="utf-8")
+                result = self.run_driver(file)
+                self.assertEqual(result["drawn"], 1)
+                self.assertTrue(any(l["level"] == "warn" and "unusable" in l["message"] for l in result["logs"]))
+                self.assertEqual(json.loads(file.read_text(encoding="utf-8")), result["out"][0])
+                self.assertEqual(self.run_driver(file)["out"][0], result["out"][0])
+
+    def test_an_unwritable_state_directory_still_launches(self):
+        import os
+        if os.geteuid() == 0:
+            self.skipTest("root can write anywhere")
+        locked = self.dir / "locked"
+        locked.mkdir()
+        locked.chmod(0o500)
+        try:
+            result = self.run_driver(locked / "browser-fingerprint.json")
+        finally:
+            locked.chmod(0o700)
+        self.assertEqual(result["drawn"], 1)
+        self.assertTrue(any("could not save" in l["message"] for l in result["logs"]))
+
+    def test_an_empty_path_turns_the_feature_off(self):
+        result = self.run_driver("-", "once")
+        self.assertEqual(result["out"], [None])
+        self.assertEqual(result["drawn"], 0)
+
+    def test_a_generator_that_returns_junk_is_an_error_the_server_catches(self):
+        import subprocess
+        done = subprocess.run([REAL_NODE, str(self.dir / "lib" / "driver.mjs"), str(self.state / "x.json"), "bad"],
+                              cwd=self.dir / "lib", capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((self.state / "x.json").exists())
+        self.assertIn("not a Firefox fingerprint", done.stderr)
+
+    def test_server_falls_back_to_camoufox_when_the_identity_is_unavailable(self):
+        self.assertIn("stable browser fingerprint unavailable; launching with a new one", STABLE_PATCH)
+        self.assertIn("...(pinnedFingerprint ? {", STABLE_PATCH)
+
+    def test_service_run_saves_the_fingerprint_beside_the_logins(self):
+        self.assertIn("export CAMOFOX_FINGERPRINT_FILE=${CAMOFOX_FINGERPRINT_FILE-$state/browser-fingerprint.json}", SERVICE)
+
+
 class ImageTests(unittest.TestCase):
     def test_dockerfile_installs_desktop_browsers_and_camoufox(self):
         for token in (
@@ -105,6 +239,7 @@ class ImageTests(unittest.TestCase):
             "gh attestation verify", "--signer-workflow", "unzip -q \"$archive\" -d /opt/camoufox",
             "/opt/camoufox/.hermes-fleet-provenance.json", "/usr/share/icons/hicolor/${size}x${size}/apps/camoufox.png",
             "git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch",
+            "git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch",
             "npm ci --omit=dev --ignore-scripts", "test ! -e node_modules/camoufox-js",
             "COPY docker/s6-rc.d/camofox-browser/ /etc/s6-overlay/s6-rc.d/camofox-browser/",
             "COPY docker/s6-rc.d/user/contents.d/camofox-browser",
@@ -228,6 +363,13 @@ class ServiceRunKeyTests(unittest.TestCase):
         extra.setdefault("CAMOFOX_TIMEZONE_FILE", str(Path(self.tmp.name) / "no-timezone-file"))
         env = self.run_service(self.home, **extra)
         return env.get("CAMOFOX_LOCALE"), env.get("CAMOFOX_TIMEZONE")
+
+    def test_fingerprint_file_defaults_beside_the_logins_and_can_be_moved_or_disabled(self):
+        env = self.run_service(self.home)
+        self.assertEqual(env["CAMOFOX_FINGERPRINT_FILE"], str(self.home / "camofox-browser" / "browser-fingerprint.json"))
+        self.assertEqual(self.run_service(self.home, CAMOFOX_FINGERPRINT_FILE="/pinned/fp.json")["CAMOFOX_FINGERPRINT_FILE"],
+                         "/pinned/fp.json")
+        self.assertEqual(self.run_service(self.home, CAMOFOX_FINGERPRINT_FILE="")["CAMOFOX_FINGERPRINT_FILE"], "")
 
     def test_locale_and_time_zone_follow_the_container(self):
         # camofox-browser (lib/config.js directBrowserIdentity) takes both or neither; with both,

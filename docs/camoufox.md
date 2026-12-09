@@ -12,7 +12,7 @@ Chromium `browser_exec` stays installed as the backup and for CDP-only work (`cd
 | --- | --- | --- |
 | Bot Desktop (Xvnc, Xfce panel and window manager), Chromium, fonts, `en_AU.UTF-8` | apt layer in `Dockerfile` | Debian archive |
 | Camoufox 158.0.1-beta.41 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
-| camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, one downstream patch |
+| camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, two downstream patches |
 | Service `camofox-browser` | s6 longrun, `docker/camofox-browser/service-run` | loopback `127.0.0.1:9377` |
 
 The downstream patch (`release/camofox-browser/official-camoufox.patch`) moves camofox-browser from
@@ -20,7 +20,7 @@ The downstream patch (`release/camofox-browser/official-camoufox.patch`) moves c
 the browser it is stamped with. The same change lives on the `official-camoufox` branch of the fork
 [mekenthompson/camofox-browser](https://github.com/mekenthompson/camofox-browser) and is offered
 upstream as [jo-inc/camofox-browser#15715](https://github.com/jo-inc/camofox-browser/pull/15715).
-The image installs the published npm release plus this patch, not the fork. Once a camofox-browser
+The image installs the published npm release plus this patch (and `stable-fingerprint.patch`, below), not the fork. Once a camofox-browser
 release includes the change, the patch and the Dockerfile steps that apply it go away.
 
 Debian packages (the desktop, Chromium, fonts, runtime libraries) are not version-pinned: they come
@@ -44,6 +44,17 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
   (SIGTERM), a session close, the hand-back checkpoint, and the plugin's periodic checkpoint
   below. A `kill -9`, an out-of-memory kill or a Bot Desktop stop (the browser dies with its
   display) loses changes since the last checkpoint.
+- The browser keeps one identity across restarts. camofox-browser draws a new random Camoufox
+  fingerprint (user agent, screen, WebGL, fonts) on every launch, and Google refuses a restored
+  session that arrives from a browser that looks like a different machine, so the plain sign-in page
+  returns after every Bot Desktop idle-stop. The `stable-fingerprint` patch draws the fingerprint on
+  the first launch, saves it to `<HERMES_HOME>/camofox-browser/browser-fingerprint.json` (0600,
+  atomic write, beside `profiles/`) and feeds the same one into every later launch. One server drives
+  one browser that every camofox user shares, so the identity belongs to the state directory, not to
+  a user id. A missing or unusable file is replaced and logged, never fatal. An existing install
+  draws its fingerprint on its first launch after the upgrade, so a Google login made earlier needs
+  one more sign-in. `CAMOFOX_FINGERPRINT_FILE` moves the file (or points several profiles at one
+  identity); set it empty to get a new random fingerprint on every launch again. Idle-stop stays on.
 - Graceful stop needs time on both sides. Inside the container s6 waits up to 50 s
   (`S6_SERVICES_GRACETIME`) and the server gives itself 40 s. Outside it, Docker's default stop
   timeout is 10 s before SIGKILL, so give the agent service `stop_grace_period: 60s` or more (the

@@ -107,6 +107,11 @@ export CAMOFOX_UPLOADS_DIR="$state/uploads" CAMOFOX_TRACES_DIR="$state/traces"
 export CAMOFOX_CRASH_REPORT_ENABLED=false SENTRY_DSN= PROMETHEUS_ENABLED=false
 export CAMOFOX_DISABLE_DEFAULT_ADDONS=${CAMOFOX_DISABLE_DEFAULT_ADDONS:-1}
 export CAMOFOX_OS=${CAMOFOX_OS:-linux}
+# One browser identity across restarts: the fingerprint is drawn on the first launch and saved here
+# (0600, beside the logins in profiles/), then reused, so a restored Google session still meets the
+# browser that made it. Set CAMOFOX_FINGERPRINT_FILE to another path to pin one, or to an empty
+# value for a new random fingerprint on every launch.
+export CAMOFOX_FINGERPRINT_FILE=${CAMOFOX_FINGERPRINT_FILE-$state/browser-fingerprint.json}
 # One browser identity from the container's own locale and time zone: without the pair the browser
 # reports navigator.language en-US while Intl follows the container. camofox-browser takes both or
 # neither, and refuses half a pair or a value Intl rejects at start (s6 would restart-loop it), so
