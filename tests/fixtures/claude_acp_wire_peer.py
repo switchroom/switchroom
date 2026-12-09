@@ -77,6 +77,9 @@ for line in sys.stdin:
         else:
             applied = "claude-a" if mode == "wrong_model" else requested
             result = {"configOptions": [dict(MODEL_OPTION, currentValue=applied)]}
+    elif method == "session/set_mode":
+        assert message["params"]["modeId"] == "default"
+        result = {}
     elif method == "session/prompt":
         prompt_id = message["id"]
         if mode in {"permission_bash", "permission_connector"}:

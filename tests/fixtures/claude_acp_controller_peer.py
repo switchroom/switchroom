@@ -41,6 +41,9 @@ for line in sys.stdin:
             permission()
             continue
         result = {"configOptions": [{"id": "model", "currentValue": "fixture"}]}
+    elif method == "session/set_mode":
+        assert message["params"]["modeId"] == "default"
+        result = {}
     elif method == "session/prompt":
         prompt_id = message["id"]
         for event in scenario.get("events", []):

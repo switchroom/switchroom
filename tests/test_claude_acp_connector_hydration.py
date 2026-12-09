@@ -47,7 +47,7 @@ class ConnectorHydrationTests(unittest.TestCase):
                    "PlaceHookTranscript", "ReadSessionRepo", "RunModFs",
                    "GetGoal", "SetGoal", "PauseGoal", "RunModFsRange", "WorkspaceDiffForRemote",
                    "SearchWeb", "OpenConnectorRequest", "CloseConnectorRequest", "ReadConnectorAnswer", "OfferAccountContent", "PutAccountContent", "RunModOp", "RunModSessionOp", "RunModRowSave", "StartModStream", "FollowModStream", "ReadModAncestors", "ListDiskMods", "ListMachinePluginMcpServers", "RelayMachinePluginMcpMessage", "ResolvePluginMcpServer", "LinkPluginModule", "CheckPlainCall",
-                   "CheckModThemeFile", "RunModFsStore", "MeetsDiskGuard", "ListAgentMcpServers", "ReadModVcs", "RelayInlineMcpMessage", "StoreQuietOutputs", "McpTaskCheckTool", "McpTaskShowQuestionTool", "SendScreenedFiles"}
+                   "CheckModThemeFile", "RunModFsStore", "MeetsDiskGuard", "ListAgentMcpServers", "ReadModVcs", "RelayInlineMcpMessage", "StoreQuietOutputs", "McpTaskCheckTool", "McpTaskShowQuestionTool", "SendScreenedFiles", "ReadCloudSession", "ReadGitStatusCheck", "GitStatusCheck", "RunModFsChange", "RunModFsIfVersion", "RunModStoreVersioned", "FetchWebPage", "MakeSubagentWorktree", "RemoveSubagentWorktree", "ClaudeChatsTextRead", "HeldPeerMessage", "SearchForOriginal", "ReadWorkflows", "SavePrivateArtifacts", "HostWorktreeFill", "LookForUploads", "RunWorkflowScript", "ListEvents", "SlashCommand", "TodoRead"}
         with tempfile.TemporaryDirectory() as tmp:
             options = client.claude_code_session_options(set(), tmp)
         self.assertEqual(
@@ -93,7 +93,7 @@ class ConnectorHydrationTests(unittest.TestCase):
             package = Path(tmp, "package.json")
             executable = Path(tmp, "claude")
             sdk_tools = Path(tmp, "sdk-tools.d.ts")
-            executable.write_text("#!/bin/sh\nprintf '2.1.332 (Claude Code)\\n'\n", encoding="utf-8")
+            executable.write_text("#!/bin/sh\nprintf '2.1.337 (Claude Code)\\n'\n", encoding="utf-8")
             sdk_tools.write_text("export type ToolInputSchemas = BashInput;\n", encoding="utf-8")
             os.chmod(executable, 0o700)
             executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -106,20 +106,20 @@ class ConnectorHydrationTests(unittest.TestCase):
                     executable_sha256=executable_sha256,
                     sdk_tools_sha256=sdk_tools_sha256,
                 )
-            package.write_text(json.dumps({"version": "2.1.332"}), encoding="utf-8")
-            self.assertEqual(verify(), "2.1.332")
+            package.write_text(json.dumps({"version": "2.1.337"}), encoding="utf-8")
+            self.assertEqual(verify(), "2.1.337")
 
             package.write_text(json.dumps({"version": "2.1.279"}), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "review the native tool deny set"):
                 verify()
 
-            package.write_text(json.dumps({"version": "2.1.332"}), encoding="utf-8")
+            package.write_text(json.dumps({"version": "2.1.337"}), encoding="utf-8")
             executable.write_text("#!/bin/sh\nprintf '2.1.279 (Claude Code)\\n'\n", encoding="utf-8")
             executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
             with self.assertRaisesRegex(RuntimeError, "launched Claude Code executable"):
                 verify()
 
-            executable.write_text("#!/bin/sh\nprintf '2.1.332 (Claude Code)\\n'\n# drift\n", encoding="utf-8")
+            executable.write_text("#!/bin/sh\nprintf '2.1.337 (Claude Code)\\n'\n# drift\n", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "artifact hash mismatch"):
                 verify()
 
@@ -151,6 +151,18 @@ class ConnectorHydrationTests(unittest.TestCase):
         self.assertEqual(allow, [CALENDAR_ALLOW])
         self.assertEqual(deny, ["mcp__claude_ai_Slack__write_*", WILDCARD])
         self.assertNotIn(WILDCARD, rules)
+
+    def test_subprocess_env_forces_compaction_opt_out_and_ignores_caller(self) -> None:
+        client = load_client()
+        for inherited in ({}, {"DISABLE_AUTO_COMPACT": "0", "DISABLE_COMPACT": "0"}):
+            env = client.build_subprocess_env({"HOME": "/tmp/h", "PATH": "/usr/bin", **inherited})
+            self.assertEqual(env["DISABLE_AUTO_COMPACT"], "1")
+            self.assertEqual(env["DISABLE_COMPACT"], "1")
+            self.assertEqual(env["CLAUDE_CODE_EXECUTABLE"], client._CLAUDE_CODE_EXECUTABLE)
+
+    def test_session_permission_mode_is_manual_never_auto_or_bypass(self) -> None:
+        client = load_client()
+        self.assertEqual(client._SESSION_PERMISSION_MODE, "default")
 
     def test_connector_allow_tools_missing_settings_are_empty(self) -> None:
         client = load_client()
@@ -197,7 +209,7 @@ class ConnectorHydrationTests(unittest.TestCase):
             "PlaceHookTranscript", "ReadSessionRepo", "RunModFs",
             "GetGoal", "SetGoal", "PauseGoal", "RunModFsRange", "WorkspaceDiffForRemote",
             "SearchWeb", "OpenConnectorRequest", "CloseConnectorRequest", "ReadConnectorAnswer", "OfferAccountContent", "PutAccountContent", "RunModOp", "RunModSessionOp", "RunModRowSave", "StartModStream", "FollowModStream", "ReadModAncestors", "ListDiskMods", "ListMachinePluginMcpServers", "RelayMachinePluginMcpMessage", "ResolvePluginMcpServer", "LinkPluginModule", "CheckPlainCall",
-            "CheckModThemeFile", "RunModFsStore", "MeetsDiskGuard", "ListAgentMcpServers", "ReadModVcs", "RelayInlineMcpMessage", "StoreQuietOutputs", "McpTaskCheckTool", "McpTaskShowQuestionTool", "SendScreenedFiles",
+            "CheckModThemeFile", "RunModFsStore", "MeetsDiskGuard", "ListAgentMcpServers", "ReadModVcs", "RelayInlineMcpMessage", "StoreQuietOutputs", "McpTaskCheckTool", "McpTaskShowQuestionTool", "SendScreenedFiles", "ReadCloudSession", "ReadGitStatusCheck", "GitStatusCheck", "RunModFsChange", "RunModFsIfVersion", "RunModStoreVersioned", "FetchWebPage", "MakeSubagentWorktree", "RemoveSubagentWorktree", "ClaudeChatsTextRead", "HeldPeerMessage", "SearchForOriginal", "ReadWorkflows", "SavePrivateArtifacts", "HostWorktreeFill", "LookForUploads", "RunWorkflowScript", "ListEvents", "SlashCommand", "TodoRead",
         }
         self.assertEqual(set(denied[:-1]), expected_native)
         self.assertEqual(denied[-1], "mcp__claude_ai_Slack__write_*")

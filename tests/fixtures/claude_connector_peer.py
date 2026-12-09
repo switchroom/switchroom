@@ -49,6 +49,9 @@ for line in sys.stdin:
         result = {'sessionId': sid, 'configOptions': [{'id': 'model', 'category': 'model', 'currentValue': 'sonnet', 'options': [{'value': 'sonnet'}]}]}
     elif method == 'session/set_config_option':
         result = {'configOptions': [{'id': 'model', 'currentValue': 'sonnet'}]}
+    elif method == 'session/set_mode':
+        assert m['params']['modeId'] == 'default'
+        result = {}
     elif method == 'session/prompt':
         prompt_id = m['id']
         if sys.argv[1] == 'no_execution':

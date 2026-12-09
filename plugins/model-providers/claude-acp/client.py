@@ -51,11 +51,12 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.332 (stable channel). Opus 5.5 remains the existing opus / opus[1m] slot.
+# Reviewed 2.1.337 (latest channel; stable is 2.1.332). Opus 5.5 remains the existing opus / opus[1m] slot.
 # The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
-_REVIEWED_CLAUDE_CODE_VERSION = "2.1.332"
-_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
-_REVIEWED_SDK_TOOLS_SHA256 = "587eb3292411588a455b191f54281ca0ea24728e1a0e59ab7d2c6b83ea456bb0"
+_REVIEWED_CLAUDE_CODE_VERSION = "2.1.337"
+_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
+_SESSION_PERMISSION_MODE = "default"  # never "auto" or "bypassPermissions"
+_REVIEWED_SDK_TOOLS_SHA256 = "bfde7d8978bd46c1ddfa3d05a8a99233ae3a572cc9b583d8d2a812cbb5453a32"
 _DISCOVERY_TOOLS = ("ToolSearch",)
 # Claude.ai cloud connectors only hydrate when the full Claude Code preset is
 # selected. Deny every native tool in the reviewed, pinned Claude Code release;
@@ -193,6 +194,33 @@ _NATIVE_TOOL_DENY = (
     # Session-host handler name first present in the 2.1.332 executable (SDK unchanged from
     # 2.1.331). Denied defensively, not approved.
     "SendScreenedFiles",
+    # Session-host handler names first present in the 2.1.333 executable (not in the SDK
+    # tool-input union; SDK diff adds only field docs). Denied defensively, not approved.
+    "ReadCloudSession",
+    "ReadGitStatusCheck",
+    "GitStatusCheck",
+    "RunModFsChange",
+    "RunModFsIfVersion",
+    "RunModStoreVersioned",
+    # First present in the 2.1.334 executable. Denied defensively, not approved.
+    "FetchWebPage",
+    "MakeSubagentWorktree",
+    "RemoveSubagentWorktree",
+    # First present in the 2.1.335 executable. Denied defensively, not approved.
+    "ClaudeChatsTextRead",
+    "HeldPeerMessage",
+    "SearchForOriginal",
+    # First present in the 2.1.336 executable. Denied defensively, not approved.
+    "ReadWorkflows",
+    "SavePrivateArtifacts",
+    "HostWorktreeFill",
+    "LookForUploads",
+    # First present in the 2.1.337 executable. Denied defensively, not approved.
+    "RunWorkflowScript",
+    "ListEvents",
+    # Legacy tool name in the 2.1.337 executable (quoted literal absent in 2.1.332-2.1.336).
+    "SlashCommand",
+    "TodoRead",
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
 _CONNECTOR_WILDCARD = "mcp__claude_ai_*"
@@ -457,6 +485,11 @@ def build_subprocess_env(source: Mapping[str, str] | None = None) -> dict[str, s
     # reviewed standalone CLI must be selected explicitly and cannot be
     # replaced by caller-controlled environment input.
     environment["CLAUDE_CODE_EXECUTABLE"] = _CLAUDE_CODE_EXECUTABLE
+    # Hermes owns context compaction. Claude Code 2.1.334+ auto-compacts at
+    # about 400K on [1m] models in headless/SDK runs, which would silently
+    # rewrite context Hermes still accounts for. Forced here, never inherited.
+    environment["DISABLE_AUTO_COMPACT"] = "1"
+    environment["DISABLE_COMPACT"] = "1"
     return environment
 
 
@@ -1654,6 +1687,14 @@ class ClaudeACPClient:
                         )
                 else:
                     request("session/set_model", {"sessionId": session_id, "modelId": model})
+
+            # ACP starts sessions in `auto` (flag-tier settings.defaultMode is not
+            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.337 ends
+            # headless runs with is_error when auto mode cannot check an action,
+            # a hard failure on no-fallback profiles. Switch to Manual (`default`)
+            # after any model switch (which can reset the mode); unlisted tools
+            # then reach permission_response, which rejects. Fail closed on error.
+            request("session/set_mode", {"sessionId": session_id, "modeId": _SESSION_PERMISSION_MODE})
 
             prompt_active = True
             prompt_result = request("session/prompt", {
