@@ -34,6 +34,18 @@ API is required. The plugin is off in the bare image; the starter overlay
 | `update_description` with `issue`, UUIDv4 `id`, `description`, `expected_description` | Queue a description replacement after checking the exact previous text. |
 | `add_comment` with `issue`, UUIDv4 `id`, `body` | Queue a Linear comment. |
 
+### Reporting contract (HF-928)
+
+Every worker of a linked task gets the same reporting contract (a `## Plan and progress (agent)` section,
+stage-change milestone comments, a closing **Delivered** / **Evidence** / **Remaining** summary), however the
+work started. A task the plugin creates (assignment, `work_on`, `create_issue` with `start_work`, `take_over`)
+carries it in its body. Any other linked task (`kanban_create` then `track`, a child card tracked to its own issue,
+an existing chat task found by an assignment) gets it once per binding as a native comment, posted on the next
+reporting pass while the task is runnable; a stopped task is left alone until it runs. The comment stays on the
+task, so a restarted worker reads it again. A closing summary without all three sections is published with a
+visible "Closing note incomplete" flag instead of passing as the full result.
+
+
 Every reply adds `markdown_link` beside each issue and project it names, for example
 `[HF-744 Linear plugin CPU fix](https://linear.app/...)` or `[Project name](https://linear.app/.../project/...)`.
 Agents name issues and projects with that linked text in every channel. It is the plain
