@@ -55,6 +55,7 @@ _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-cod
 # The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
 _REVIEWED_CLAUDE_CODE_VERSION = "2.1.337"
 _REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
+_SESSION_PERMISSION_MODE = "default"  # never "auto" or "bypassPermissions"
 _REVIEWED_SDK_TOOLS_SHA256 = "bfde7d8978bd46c1ddfa3d05a8a99233ae3a572cc9b583d8d2a812cbb5453a32"
 _DISCOVERY_TOOLS = ("ToolSearch",)
 # Claude.ai cloud connectors only hydrate when the full Claude Code preset is
@@ -483,6 +484,11 @@ def build_subprocess_env(source: Mapping[str, str] | None = None) -> dict[str, s
     # reviewed standalone CLI must be selected explicitly and cannot be
     # replaced by caller-controlled environment input.
     environment["CLAUDE_CODE_EXECUTABLE"] = _CLAUDE_CODE_EXECUTABLE
+    # Hermes owns context compaction. Claude Code 2.1.334+ auto-compacts at
+    # about 400K on [1m] models in headless/SDK runs, which would silently
+    # rewrite context Hermes still accounts for. Forced here, never inherited.
+    environment["DISABLE_AUTO_COMPACT"] = "1"
+    environment["DISABLE_COMPACT"] = "1"
     return environment
 
 
@@ -1680,6 +1686,14 @@ class ClaudeACPClient:
                         )
                 else:
                     request("session/set_model", {"sessionId": session_id, "modelId": model})
+
+            # ACP starts sessions in `auto` (flag-tier settings.defaultMode is not
+            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.337 ends
+            # headless runs with is_error when auto mode cannot check an action,
+            # a hard failure on no-fallback profiles. Switch to Manual (`default`)
+            # after any model switch (which can reset the mode); unlisted tools
+            # then reach permission_response, which rejects. Fail closed on error.
+            request("session/set_mode", {"sessionId": session_id, "modeId": _SESSION_PERMISSION_MODE})
 
             prompt_active = True
             prompt_result = request("session/prompt", {

@@ -74,11 +74,17 @@ continues to select the separately pinned Claude Code `2.1.337` executable. On
 that release the ACP `opus[1m]` slot remains the existing Opus slot; the adapter
 does not offer `claude-opus-5-5`. `allowDangerouslySkipPermissions` stays
 false, and ACP 0.105 still removes `bypassPermissions` from the mode catalog
-when that opt-out is set. With no `permissions.defaultMode`, ACP 0.105 starts
-new sessions in Claude Code's `auto` mode when the account's mode catalog
-offers it (upstream default since 0.101.0; accepted for this fleet). Its idle
-compaction only arms in a long-lived adapter process; the provider spawns one
-adapter per turn and closes it, so it never fires here. Both preflight and publication verify the provider's exact
+when that opt-out is set. ACP starts new sessions in Claude Code's `auto` mode when no
+`permissions.defaultMode` is set, and Claude Code 2.1.337 ends headless runs with
+`is_error` when auto mode cannot check an action. The provider therefore pins
+`permissions.defaultMode: dontAsk` in the flag-tier session settings (as DirectSDK
+does; never `bypassPermissions`). Two separate compaction paths exist. ACP's
+experimental idle compaction only arms in a long-lived adapter process; the
+provider spawns one adapter per turn and closes it, so it never fires here.
+Claude Code's own auto-compact (about 400K on `[1m]` models in headless/SDK runs
+since 2.1.334) is different: Hermes owns compaction, so `build_subprocess_env()`
+forces `DISABLE_AUTO_COMPACT=1` and `DISABLE_COMPACT=1` into the adapter's
+environment, never inherited from the caller. Both preflight and publication verify the provider's exact
 executable and SDK declaration hashes, not only package version strings.
 
 ACP `0.115.1` starts Remote Control with a session when Claude Code's resolver

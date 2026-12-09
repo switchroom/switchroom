@@ -152,6 +152,18 @@ class ConnectorHydrationTests(unittest.TestCase):
         self.assertEqual(deny, ["mcp__claude_ai_Slack__write_*", WILDCARD])
         self.assertNotIn(WILDCARD, rules)
 
+    def test_subprocess_env_forces_compaction_opt_out_and_ignores_caller(self) -> None:
+        client = load_client()
+        for inherited in ({}, {"DISABLE_AUTO_COMPACT": "0", "DISABLE_COMPACT": "0"}):
+            env = client.build_subprocess_env({"HOME": "/tmp/h", "PATH": "/usr/bin", **inherited})
+            self.assertEqual(env["DISABLE_AUTO_COMPACT"], "1")
+            self.assertEqual(env["DISABLE_COMPACT"], "1")
+            self.assertEqual(env["CLAUDE_CODE_EXECUTABLE"], client._CLAUDE_CODE_EXECUTABLE)
+
+    def test_session_permission_mode_is_manual_never_auto_or_bypass(self) -> None:
+        client = load_client()
+        self.assertEqual(client._SESSION_PERMISSION_MODE, "default")
+
     def test_connector_allow_tools_missing_settings_are_empty(self) -> None:
         client = load_client()
         with tempfile.TemporaryDirectory() as tmp:
