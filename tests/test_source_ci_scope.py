@@ -62,7 +62,7 @@ class SourceSelectionTests(unittest.TestCase):
             'plugins/linear/api.py': ('tests/test_linear_plugin.py', 'linear'),
             'plugins/model-providers/claude-acp/client.py': ('tests/test_claude_acp_wire.py', 'acp'),
             'plugins/claude-account-connectors/plugin.py': ('tests/test_claude_acp_connector_hydration.py', 'acp'),
-            'plugins/web/perplexity/provider.py': ('tests/test_perplexity_provider.py', None),
+            'plugins/web/perplexity/provider.py': ('tests/test_perplexity_provider.py', 'acp'),
             'sidecars/kokoro/server.py': ('tests/test_sidecar_packages.py', None),
             'scripts/tooling-policy-hook': ('tests/test_tooling_policy_hook.py', None),
         }
@@ -107,7 +107,9 @@ class SourceSelectionTests(unittest.TestCase):
                 self.assertTrue(plan['units_full'])
                 self.assertFalse(plan['runtime_full'])
                 self.assertFalse(plan['full'])
-                self.assertFalse(plan['runtime'])
+                # Any plugin source change runs the one real-Agent Core-import guard (acp lane).
+                self.assertEqual(plan['runtime'], path.startswith('plugins/'))
+                self.assertEqual({l for l in ('linear', 'origin', 'input', 'journey') if plan[l]}, set())
                 self.assertEqual(plan['tests'], inventory)
         # A mapped Linear change alongside still selects exactly its own real-Agent legs.
         plan = self.select('Dockerfile', 'tests/test_linear_active_recovery_scenarios.py')

@@ -33,7 +33,10 @@ def _refs(result):
 def _capture_cancel_event():
     # Capture host identity before ACP moves work onto its own thread. Never
     # accept cancellation authority from tool arguments or another session.
-    from tools.interrupt import acting_for_tid, is_thread_interrupted
+    try:
+        from tools.context import acting_for_tid, is_thread_interrupted
+    except ImportError:  # cores before tools/interrupt.py folded into tools/context.py
+        from tools.interrupt import acting_for_tid, is_thread_interrupted
     tids = (threading.get_ident(), acting_for_tid.get())
 
     class HostCancelEvent(threading.Event):

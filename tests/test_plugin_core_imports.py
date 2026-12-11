@@ -1,0 +1,193 @@
+"""Every Core import a public plugin makes must resolve against the pinned Agent source.
+
+Core moves modules between releases (tools.interrupt folded into tools.context). A plugin
+that still imports the old path fails at call time, and some plugins turn that into a quiet
+``no_execution`` instead of an error. This reads the plugin sources statically and checks each
+``tools``, ``agent``, ``gateway`` and ``hermes_cli`` import (and each imported name) against the
+Core checkout the real-Agent lane supplies in HERMES_AGENT_SRC.
+
+An import inside a ``try`` with an ImportError handler is an optional path: it may be missing,
+but only when the handler imports a module that does resolve, or the module is listed in
+OPTIONAL_MISSING with the reason it degrades cleanly.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
+CORE_PACKAGES = ("tools", "agent", "gateway", "hermes_cli")
+
+SHIM = re.compile(r"moved to ``([\w.]+)``")
+
+# Modules a plugin may import when present and must survive without.
+OPTIONAL_MISSING = {
+    # quota/quota_providers/copilot.py: ImportError falls back to `gh auth token`.
+    "hermes_cli.copilot_auth",
+    # claude-subscription-directsdk/directsdk_setup.py: Core moved tools.environments to
+    # terminal_backends, so on the pinned Core the child-env scrub logs a warning and is off.
+    # The plugin is vendored from its upstream with hashed files; the follow-up is tracked on
+    # the card that found it. Remove this entry when the plugin resolves the new path.
+    "tools.environments.local_env_policy",
+}
+
+
+def module_file(core: Path, dotted: str, _depth: int = 0) -> Path | None:
+    """The file that provides ``dotted``, following Core's generated move shims."""
+    base = core.joinpath(*dotted.split("."))
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if candidate.is_file():
+            moved = SHIM.search(candidate.read_text(encoding="utf-8")[:300])
+            if moved and _depth < 4:
+                return module_file(core, moved.group(1), _depth + 1)
+            return candidate
+    return None
+
+
+def defined_names(path: Path) -> set[str] | None:
+    """Top-level names a module binds, or None when it cannot be known statically."""
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    names: set[str] = set()
+    for node in tree.body:
+        for sub in ast.walk(node) if isinstance(node, (ast.If, ast.Try)) else (node,):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(sub.name)
+            elif isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for target in targets:
+                    names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                for alias in sub.names:
+                    if alias.name == "*":
+                        return None
+                    names.add((alias.asname or alias.name).split(".")[0])
+        if isinstance(node, ast.FunctionDef) and node.name == "__getattr__":
+            return None
+    return names
+
+
+def catches_import_error(handler: ast.ExceptHandler) -> bool:
+    kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return handler.type is None or any(
+        isinstance(k, ast.Name) and k.id in ("ImportError", "ModuleNotFoundError", "Exception")
+        for k in kinds)
+
+
+def core_imports(tree: ast.AST):
+    """Yield (module, names, line, optional, fallbacks) for each Core import."""
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+
+    def fallback_modules(node: ast.AST) -> list[str]:
+        cur = node
+        while cur in parents:
+            parent = parents[cur]
+            if isinstance(parent, ast.Try) and cur in parent.body and any(
+                    catches_import_error(h) for h in parent.handlers):
+                found = []
+                for handler in parent.handlers:
+                    for sub in ast.walk(handler):
+                        if isinstance(sub, ast.ImportFrom) and sub.module:
+                            found.append(sub.module)
+                        elif isinstance(sub, ast.Import):
+                            found.extend(a.name for a in sub.names)
+                return found
+            cur = parent
+        return []
+
+    def optional(node: ast.AST) -> bool:
+        cur = node
+        while cur in parents:
+            parent = parents[cur]
+            if isinstance(parent, ast.Try) and cur in parent.body and any(
+                    catches_import_error(h) for h in parent.handlers):
+                return True
+            cur = parent
+        return False
+
+    def in_import_handler(node: ast.AST) -> bool:
+        # The legacy path inside the handler is the fallback, not a requirement.
+        cur = node
+        while cur in parents:
+            cur = parents[cur]
+            if isinstance(cur, ast.ExceptHandler) and catches_import_error(cur):
+                return True
+        return False
+
+    for node in ast.walk(tree):
+        if in_import_handler(node):
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if node.module.split(".")[0] in CORE_PACKAGES:
+                yield (node.module, [a.name for a in node.names], node.lineno,
+                       optional(node), fallback_modules(node), True)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in CORE_PACKAGES:
+                    yield (alias.name, [], node.lineno, optional(node), fallback_modules(node), False)
+
+
+@unittest.skipUnless(SOURCE, "real Agent source is supplied by the integration lane")
+class PluginCoreImportTests(unittest.TestCase):
+    def check_tree(self, plugins: Path, label: str) -> int:
+        core = Path(SOURCE)
+        checked = 0
+        problems: list[str] = []
+        for path in sorted(plugins.rglob("*.py")):
+            if "tests" in path.relative_to(plugins).parts:
+                continue
+            rel = path.relative_to(plugins.parent)
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(rel))
+            for module, names, line, optional, fallbacks, from_form in core_imports(tree):
+                checked += 1
+                where = f"{label}{rel}:{line}"
+                target = module_file(core, module)
+                if target is None:
+                    if not optional:
+                        problems.append(f"{where}: {module} does not exist in Core")
+                    elif module not in OPTIONAL_MISSING and not any(
+                            module_file(core, f) for f in fallbacks
+                            if f.split(".")[0] in CORE_PACKAGES):
+                        problems.append(f"{where}: optional {module} is missing and no fallback import resolves")
+                    continue
+                if not from_form:
+                    continue
+                known = defined_names(target)
+                for name in names:
+                    if known is None or name in known or module_file(core, f"{module}.{name}"):
+                        continue
+                    if optional:
+                        continue
+                    problems.append(f"{where}: {module} has no {name}")
+        self.assertEqual(problems, [])
+        return checked
+
+    def test_public_plugin_core_imports_resolve(self):
+        self.assertGreater(self.check_tree(ROOT / "plugins", ""), 50)
+
+    def test_guard_catches_a_removed_module_and_a_missing_name(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins = Path(tmp) / "plugins" / "demo"
+            plugins.mkdir(parents=True)
+            (plugins / "gone.py").write_text("from tools.interrupt import acting_for_tid\n")
+            (plugins / "renamed.py").write_text("from tools.context import no_such_name\n")
+            (plugins / "fine.py").write_text(
+                "try:\n    from tools.context import acting_for_tid\n"
+                "except ImportError:\n    from tools.interrupt import acting_for_tid\n")
+            with self.assertRaises(AssertionError) as caught:
+                self.check_tree(Path(tmp) / "plugins", "")
+        text = str(caught.exception)
+        self.assertIn("gone.py:1: tools.interrupt does not exist", text)
+        self.assertIn("renamed.py:1: tools.context has no no_such_name", text)
+        self.assertNotIn("fine.py", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
