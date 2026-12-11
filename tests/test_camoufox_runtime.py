@@ -530,7 +530,7 @@ class VendoredPluginTests(unittest.TestCase):
         upstream = json.loads((self.PLUGIN / "UPSTREAM.json").read_text(encoding="utf-8"))
         self.assertEqual(upstream["repository"], "https://github.com/NousResearch/hermes-official-plugins.git")
         self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
-        self.assertEqual(upstream["version"], "1.2.1")
+        self.assertEqual(upstream["version"], "1.2.2")
         self.assertEqual([p["id"] for p in upstream["patches"]], ["managed-config"])  # HF-936
         on_disk = sorted(p.name for p in self.PLUGIN.iterdir() if p.is_file())
         self.assertEqual(on_disk, sorted([*upstream["files_sha256"], "UPSTREAM.json"]))
@@ -550,7 +550,7 @@ class VendoredPluginTests(unittest.TestCase):
                 restored, count = block.subn("", data.decode("utf-8"), count=1)
                 self.assertEqual(count, 1)
                 self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(), original)
-        self.assertIn("version: 1.2.1", (self.PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))
+        self.assertIn("version: 1.2.2", (self.PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
