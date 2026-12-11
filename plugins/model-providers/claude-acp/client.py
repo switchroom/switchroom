@@ -51,12 +51,12 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.337 (latest channel; stable is 2.1.332). Opus 5.5 remains the existing opus / opus[1m] slot.
+# Reviewed 2.1.341 (latest channel; stable is 2.1.332). Opus 5.5 remains the existing opus / opus[1m] slot.
 # The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
-_REVIEWED_CLAUDE_CODE_VERSION = "2.1.337"
-_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
+_REVIEWED_CLAUDE_CODE_VERSION = "2.1.341"
+_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa"
 _SESSION_PERMISSION_MODE = "default"  # never "auto" or "bypassPermissions"
-_REVIEWED_SDK_TOOLS_SHA256 = "bfde7d8978bd46c1ddfa3d05a8a99233ae3a572cc9b583d8d2a812cbb5453a32"
+_REVIEWED_SDK_TOOLS_SHA256 = "5eb39a8456b4992e35e35a372c3be99c2be89f88fa6ef1b83836a2762e416d38"
 _DISCOVERY_TOOLS = ("ToolSearch",)
 # Claude.ai cloud connectors only hydrate when the full Claude Code preset is
 # selected. Deny every native tool in the reviewed, pinned Claude Code release;
@@ -221,6 +221,13 @@ _NATIVE_TOOL_DENY = (
     # Legacy tool name in the 2.1.337 executable (quoted literal absent in 2.1.332-2.1.336).
     "SlashCommand",
     "TodoRead",
+    # 2.1.339-2.1.341 add no native tool names. Claude Code compiles the executable
+    # ahead of time from 2.1.339, so the bundled JS no longer carries quoted tool
+    # literals and a lexical diff cannot enumerate new handler names. Reviewed instead:
+    # the SDK declarations (2.1.339 drops the ClaudeDesign union member, which stays
+    # denied above; later changes are field docs and `leftOut`, `dates_notice`,
+    # `updated_at`) and the runtime init tool list, identical to 2.1.337 and fully
+    # covered above. Anything not pre-allowed still fails closed under manual mode.
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
 _CONNECTOR_WILDCARD = "mcp__claude_ai_*"
@@ -1689,7 +1696,7 @@ class ClaudeACPClient:
                     request("session/set_model", {"sessionId": session_id, "modelId": model})
 
             # ACP starts sessions in `auto` (flag-tier settings.defaultMode is not
-            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.337 ends
+            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.341 ends
             # headless runs with is_error when auto mode cannot check an action,
             # a hard failure on no-fallback profiles. Switch to Manual (`default`)
             # after any model switch (which can reset the mode); unlisted tools
