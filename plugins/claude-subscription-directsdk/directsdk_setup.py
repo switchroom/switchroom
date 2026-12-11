@@ -209,10 +209,17 @@ def scrub_hermes_internal_env(env, keep=()):
     survive the scrub: the setup probe's ``_first_party`` gate reads the inherited backend
     overrides off the child, so a probe keeps those and the relay replaces the base URL.
     """
+    # hermes-fleet patch: scrub-module-path
     try:
-        from tools.environments.local_env_policy import (
-            _ALWAYS_STRIP_FOLDED, _HERMES_PROVIDER_ENV_FORCE_PREFIX, _home_declared_key_env,
-            _is_hermes_internal_secret, _is_provider_env_blocklisted, _registry_adapter_secret_env)
+        try:
+            from terminal_backends.local_env_policy import (
+                _ALWAYS_STRIP_FOLDED, _HERMES_PROVIDER_ENV_FORCE_PREFIX, _home_declared_key_env,
+                _is_hermes_internal_secret, _is_provider_env_blocklisted, _registry_adapter_secret_env)
+        except ImportError:  # a core before the move to terminal_backends
+            from tools.environments.local_env_policy import (
+                _ALWAYS_STRIP_FOLDED, _HERMES_PROVIDER_ENV_FORCE_PREFIX, _home_declared_key_env,
+                _is_hermes_internal_secret, _is_provider_env_blocklisted, _registry_adapter_secret_env)
+    # end hermes-fleet patch: scrub-module-path
     except ImportError as error:
         # These names are core internals, not the plugin API: a core rename must not turn the scrub off unseen.
         global _scrub_unavailable_logged
