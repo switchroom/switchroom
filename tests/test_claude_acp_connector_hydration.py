@@ -93,7 +93,7 @@ class ConnectorHydrationTests(unittest.TestCase):
             package = Path(tmp, "package.json")
             executable = Path(tmp, "claude")
             sdk_tools = Path(tmp, "sdk-tools.d.ts")
-            executable.write_text("#!/bin/sh\nprintf '2.1.337 (Claude Code)\\n'\n", encoding="utf-8")
+            executable.write_text("#!/bin/sh\nprintf '2.1.341 (Claude Code)\\n'\n", encoding="utf-8")
             sdk_tools.write_text("export type ToolInputSchemas = BashInput;\n", encoding="utf-8")
             os.chmod(executable, 0o700)
             executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -106,20 +106,20 @@ class ConnectorHydrationTests(unittest.TestCase):
                     executable_sha256=executable_sha256,
                     sdk_tools_sha256=sdk_tools_sha256,
                 )
-            package.write_text(json.dumps({"version": "2.1.337"}), encoding="utf-8")
-            self.assertEqual(verify(), "2.1.337")
+            package.write_text(json.dumps({"version": "2.1.341"}), encoding="utf-8")
+            self.assertEqual(verify(), "2.1.341")
 
             package.write_text(json.dumps({"version": "2.1.279"}), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "review the native tool deny set"):
                 verify()
 
-            package.write_text(json.dumps({"version": "2.1.337"}), encoding="utf-8")
+            package.write_text(json.dumps({"version": "2.1.341"}), encoding="utf-8")
             executable.write_text("#!/bin/sh\nprintf '2.1.279 (Claude Code)\\n'\n", encoding="utf-8")
             executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
             with self.assertRaisesRegex(RuntimeError, "launched Claude Code executable"):
                 verify()
 
-            executable.write_text("#!/bin/sh\nprintf '2.1.337 (Claude Code)\\n'\n# drift\n", encoding="utf-8")
+            executable.write_text("#!/bin/sh\nprintf '2.1.341 (Claude Code)\\n'\n# drift\n", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "artifact hash mismatch"):
                 verify()
 
