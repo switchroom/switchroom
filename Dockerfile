@@ -5,9 +5,9 @@ FROM ${AGENT_IMAGE}
 
 USER root
 
-ARG GH_VERSION=2.106.1
-ARG GH_LINUX_AMD64_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
-ARG GH_LINUX_AMD64_ASSET_ID=829690864
+ARG GH_VERSION=2.107.0
+ARG GH_LINUX_AMD64_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+ARG GH_LINUX_AMD64_ASSET_ID=862566893
 ARG CLAUDE_ACP_PLUGIN_SOURCE=https://github.com/mvdbastos/hermes-acp-agents
 ARG CLAUDE_ACP_PLUGIN_REVISION=0526610a3945cc376ac517b63ca358a5b838a2fc
 ENV DISABLE_AUTOUPDATER=1
@@ -243,7 +243,7 @@ RUN test ! -e /opt/hermes/plugins/web/perplexity
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
 ARG CLAUDE_CODE_VERSION=2.1.337
 ARG CLAUDE_AGENT_ACP_VERSION=0.115.1
-ARG CODEX_VERSION=0.175.0
+ARG CODEX_VERSION=0.177.1
 ARG GROK_VERSION=1.0.106
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \

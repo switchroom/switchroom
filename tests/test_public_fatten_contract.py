@@ -14,13 +14,13 @@ PLUGINS_CONTRACT = ROOT / "contracts" / "plugins.json"
 SCOPE = ROOT / "scripts" / "fleet-image-change-scope.py"
 VERIFY = ROOT / "scripts" / "verify-public-tree.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "fleet-image.yml"
-GH_VERSION = "2.106.1"
+GH_VERSION = "2.107.0"
 GH_LINUX_AMD64_SHA256 = (
-    "1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d"
+    "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
 )
 HONCHO_AI_VERSION = "2.11.0"
 EXTRA_CLIS = {
-    "@openai/codex": "0.175.0",
+    "@openai/codex": "0.177.1",
     "@xai-official/grok": "1.0.106",
     "opencode-ai": "1.19.6",
 }
@@ -43,7 +43,7 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertIn("curl -fsSL", text)
         # REST asset API first, release URL second; the pinned sha256 decides whether the
         # API route counts and is checked again unconditionally after either route.
-        self.assertIn("ARG GH_LINUX_AMD64_ASSET_ID=829690864", text)
+        self.assertIn("ARG GH_LINUX_AMD64_ASSET_ID=862566893", text)
         self.assertIn("https://api.github.com/repos/cli/cli/releases/assets/${GH_LINUX_AMD64_ASSET_ID}", text)
         self.assertLess(text.index("api.github.com/repos/cli/cli"), text.index("github.com/cli/cli/releases/download"))
         self.assertEqual(text.count('"${GH_LINUX_AMD64_SHA256}" "/tmp/${archive}" | sha256sum -c -'), 2)
