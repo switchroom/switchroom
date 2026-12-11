@@ -172,6 +172,11 @@ class ConnectorTests(unittest.TestCase):
                 self.assertFalse(result['retry'])
 
     def test_cancel_event_captures_trusted_thread_and_context(self):
+        for layout in ('tools.context', 'tools.interrupt'):
+            with self.subTest(layout=layout):
+                self._check_cancel_event(layout)
+
+    def _check_cancel_event(self, layout):
         import contextvars
         import threading
         import types
@@ -182,7 +187,14 @@ class ConnectorTests(unittest.TestCase):
         api = types.ModuleType('tools.interrupt')
         api.acting_for_tid = owner
         api.is_thread_interrupted = lambda tid: tid in interrupted
-        with patch.dict(sys.modules, {'tools.interrupt': api}):
+        # Cores that folded tools.interrupt into tools.context have no tools.interrupt at all.
+        context = types.ModuleType('tools.context')
+        context.acting_for_tid = owner
+        context.is_thread_interrupted = lambda tid: tid in interrupted
+        # Only the layout under test exists; the other import must fail like a real core.
+        modules = {layout: context if layout == 'tools.context' else api}
+        modules['tools.interrupt' if layout == 'tools.context' else 'tools.context'] = None
+        with patch.dict(sys.modules, modules):
             token = owner.set(123)
             try: event = module._capture_cancel_event()
             finally: owner.reset(token)
