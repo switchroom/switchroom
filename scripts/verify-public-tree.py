@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -17,6 +18,17 @@ FORBIDDEN_PATTERNS = {
     "private key": re.compile("BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY"),
     "private topology": re.compile(r"(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)"),
 }
+
+
+def instruction_symlink(path: Path) -> bool:
+    """CLAUDE.md / AGENT.md beside an AGENTS.md, linking to exactly `AGENTS.md`."""
+    return (
+        path.name in {"CLAUDE.md", "AGENT.md"}
+        and path.is_symlink()
+        and os.readlink(path) == "AGENTS.md"
+        and (path.parent / "AGENTS.md").is_file()
+        and not (path.parent / "AGENTS.md").is_symlink()
+    )
 
 
 def forbidden_part(part: str) -> bool:
@@ -56,6 +68,8 @@ def main() -> int:
         if any(forbidden_part(part) for part in relative.parts):
             errors.append(f"forbidden path: {relative}")
         if path.is_symlink():
+            if instruction_symlink(path):
+                continue
             errors.append(f"symlink requires review: {relative}")
             continue
         if not path.is_file():

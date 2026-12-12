@@ -47,6 +47,12 @@ EXACT = {'scripts/claude-acp-subscription': 'claude',
          'scripts/bot-screen-stale-lock.py': 'image_extras',
          'scripts/sidecar_image_ref.py': 'sidecars'}
 SELECTOR_INPUTS = {'scripts/source-ci.py', 'tests/test_source_ci_scope.py'}
+# Agent instruction files are prose, but the single-instruction-file rule is enforced by a unit
+# test, so a change at any of these names (including a new, deleted or retargeted symlink) selects it.
+INSTRUCTION_GUARD = 'tests/test_instruction_files.py'
+INSTRUCTION_NAMES = frozenset({
+    'AGENTS.md', 'CLAUDE.md', 'AGENT.md', 'SWITCHROOM.md', 'GEMINI.md', 'AGENTS.override.md',
+    '.cursorrules', 'copilot-instructions.md'})
 # Unmapped paths the real-Agent legs read: the pinned Core, its environments, the runners and
 # any shared test helper or fixture. Only these (or an unknown change set) widen runtime.
 RUNTIME_INPUTS = {
@@ -158,6 +164,8 @@ def select(paths, full=False, reason='changed paths', event='push', added=()):
             if Path(path).name in SHARED_TESTS:
                 group = 'linear' if Path(path).name.startswith('test_linear_') else 'claude'
                 tests.update(p for p in available if any(fnmatch.fnmatch(Path(p).name, pat) for pat in COMPONENTS[group]))
+        elif Path(path).name in INSTRUCTION_NAMES:
+            tests.add(INSTRUCTION_GUARD)
         elif path.endswith('.md') and not is_runtime_input(path):
             continue
         else:
