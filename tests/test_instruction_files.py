@@ -16,6 +16,8 @@ SYMLINK_NAMES = ('CLAUDE.md', 'AGENT.md')
 FORBIDDEN_NAMES = ('SWITCHROOM.md', 'GEMINI.md', '.cursorrules', 'copilot-instructions.md',
                    'AGENTS.override.md')
 
+ROOT_LINKS = {'CLAUDE.md': 'AGENTS.md', 'AGENT.md': 'AGENTS.md'}
+
 
 def git(repo, *args):
     result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
@@ -47,6 +49,13 @@ def violations(repo):
         sibling = str(Path(path).with_name('AGENTS.md'))
         if sibling not in entries:
             found.append(f'{path}: orphan, {sibling} is not committed')
+    for path in sorted(entries):
+        if Path(path).name != 'AGENTS.md':
+            continue
+        for name in SYMLINK_NAMES:
+            link = str(Path(path).with_name(name))
+            if link not in entries:
+                found.append(f'{link}: missing, {path} needs a committed symlink to it')
     return found
 
 
@@ -80,7 +89,12 @@ class InstructionFileGuardTests(unittest.TestCase):
 
 
 class InstructionFileGuardSelfTests(unittest.TestCase):
-    def check(self, files, links=(), expect=()):
+    def check(self, files, links=(), expect=(), fill=True):
+        links = dict(links)
+        if fill:  # keep the root pair complete so each case isolates one violation
+            for name in SYMLINK_NAMES:
+                if name not in files and name not in links:
+                    links[name] = 'AGENTS.md'
         tmp, repo = make_repo(files, links)
         with tmp:
             found = violations(repo)
@@ -93,7 +107,15 @@ class InstructionFileGuardSelfTests(unittest.TestCase):
 
     def test_valid_layout_passes(self):
         self.check({'AGENTS.md': 'x', 'sub/AGENTS.md': 'y'},
-                   {'CLAUDE.md': 'AGENTS.md', 'AGENT.md': 'AGENTS.md', 'sub/CLAUDE.md': 'AGENTS.md'})
+                   {'CLAUDE.md': 'AGENTS.md', 'AGENT.md': 'AGENTS.md',
+                    'sub/CLAUDE.md': 'AGENTS.md', 'sub/AGENT.md': 'AGENTS.md'})
+
+    def test_missing_symlink_is_rejected(self):
+        self.check({'AGENTS.md': 'x'}, {'AGENT.md': 'AGENTS.md'}, expect=('CLAUDE.md: missing',), fill=False)
+        self.check({'AGENTS.md': 'x'}, {'CLAUDE.md': 'AGENTS.md'}, expect=('AGENT.md: missing',), fill=False)
+        self.check({'AGENTS.md': 'x', 'sub/AGENTS.md': 'y'},
+                   {'CLAUDE.md': 'AGENTS.md', 'AGENT.md': 'AGENTS.md'},
+                   expect=('sub/CLAUDE.md: missing', 'sub/AGENT.md: missing'), fill=False)
 
     def test_regular_file_is_rejected(self):
         self.check({'AGENTS.md': 'x', 'CLAUDE.md': '@AGENTS.md'}, expect=('CLAUDE.md: mode 100644',))
@@ -106,18 +128,19 @@ class InstructionFileGuardSelfTests(unittest.TestCase):
         self.check({'AGENTS.md': 'x'}, {'AGENT.md': '/abs/AGENTS.md'}, expect=("link target '/abs/AGENTS.md'",))
 
     def test_orphan_without_sibling_agents_is_rejected(self):
-        self.check({'AGENTS.md': 'x', 'sub/keep': ''}, {'sub/CLAUDE.md': 'AGENTS.md'},
+        self.check({'AGENTS.md': 'x', 'sub/keep': ''}, {**ROOT_LINKS, 'sub/CLAUDE.md': 'AGENTS.md'},
                    expect=('sub/CLAUDE.md: orphan',))
 
     def test_other_instruction_files_are_rejected(self):
         for name in FORBIDDEN_NAMES:
             with self.subTest(name=name):
-                self.check({'AGENTS.md': 'x', 'pkg/' + name: 'rules'}, expect=('pkg/' + name + ': forbidden',))
+                self.check({'AGENTS.md': 'x', 'pkg/' + name: 'rules'}, ROOT_LINKS, expect=('pkg/' + name + ': forbidden',))
 
     def test_uncommitted_working_tree_files_are_ignored(self):
-        tmp, repo = make_repo({'AGENTS.md': 'x'})
+        tmp, repo = make_repo({'AGENTS.md': 'x'}, ROOT_LINKS)
         with tmp:
-            (repo / 'CLAUDE.md').write_text('stray')
+            (repo / 'stray').mkdir()
+            (repo / 'stray/CLAUDE.md').write_text('stray')
             self.assertEqual(violations(repo), [])
 
 
