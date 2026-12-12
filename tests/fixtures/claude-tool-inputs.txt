@@ -1,5 +1,5 @@
 // ToolInputSchemas copied verbatim from the reviewed SDK declaration.
-// Full declaration SHA256: 5eb39a8456b4992e35e35a372c3be99c2be89f88fa6ef1b83836a2762e416d38
+// Full declaration SHA256: f5100e9e236ff196f14831c5e86610c940a74350bf16eac400d9510ef04300c0
 export type ToolInputSchemas =
   | AgentInput
   | BashInput
