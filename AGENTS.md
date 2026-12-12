@@ -6,7 +6,7 @@ This is the **public** Hermes Fleet distribution. It owns generic implementation
 
 Product decisions live in [`reference/`](reference/). Read that before changing behaviour that operators will feel.
 
-`CLAUDE.md` only imports this file. Edit `AGENTS.md`, not `CLAUDE.md`.
+`AGENTS.md` is the single instruction file. Beside every `AGENTS.md`, `CLAUDE.md` and `AGENT.md` are relative symlinks (target exactly `AGENTS.md`, git mode 120000); edit `AGENTS.md` only. No other instruction file (`SWITCHROOM.md`, `GEMINI.md`, `.cursorrules`, `copilot-instructions.md`, `AGENTS.override.md`) may exist. `tests/test_instruction_files.py` enforces this over `git ls-files`, and any change to an instruction file name selects it in CI. To add one: `ln -s AGENTS.md CLAUDE.md && ln -s AGENTS.md AGENT.md`.
 
 ## Where this repo sits
 
@@ -95,16 +95,19 @@ Required checks: `source-checks` (aggregate of `selection`, `source-tests` and e
 - **Flakes:** known flaky real-Agent tests live only in `tests/ci-quarantine.json`; the runner retries those once with a `::warning::`. Anything else that fails twice is a bug: fix the test's race with a bounded wait-until on the condition, never product code to suit an old Core.
 - **Workflow shape is tested:** edit `tests/test_source_ci_scope.py`, `tests/test_ci_linear_scenarios.py`, `tests/test_release_handoff_workflow.py` and `tests/test_image_scope_and_scans.py` together with `ci.yml`, `source-ci.py`, the runners or `fleet-image-change-scope.py`.
 - **Main push CI** reuses the green merge queue run of the exact same commit (the queue fast-forwards `main` to the commit it tested), or else the PR's green run when the merged tree is identical and the PR was current with main; a nightly run covers everything. Never wait on or poll a pipeline by hand.
+- **Core-import guard:** `tests/test_plugin_core_imports.py` statically reads every public plugin's `tools`, `agent`, `gateway` and `hermes_cli` imports (and imported names) and checks each resolves against the pinned Agent source, following Core's move shims. An import in a `try`/`except ImportError` may be missing only if its handler imports something that resolves or the module is in `OPTIONAL_MISSING` with a reason. It skips unless `HERMES_AGENT_SRC` points at the Core checkout, so it runs only in the `acp` real-Agent leg (any change to a `plugins/**.py` file selects that leg). Fix a failure by updating the plugin to Core's new path, never by widening `OPTIONAL_MISSING`.
 - **Agent pin PRs** (only `release/agent-image-manifest.json` and `plugins/<name>/UPSTREAM.json`) reuse the real-Agent legs from the Agent repository's green `fleet-integration.yml` push run of the pinned revision when it ran this same switchroom tree (or one whose later changes select no real-Agent leg); units still run, anything else runs the full matrix. Both sides run the legs through `scripts/run-runtime-leg.sh` and the matrix in `RUNTIME_LEGS` (`scripts/source-ci.py`).
 
 If you change the Dockerfile or anything it copies, also expect `.github/workflows/fleet-image.yml` to bake. Keep `scripts/fleet-image-change-scope.py` in sync with every `COPY` source.
 
 ## How a change reaches the fleet
 
-- **Plugins** (`plugins/**`) are mounted source, not image content: merge, green main CI, then Plugin pin handoff opens the private pin PR. No image bake; do not touch the Dockerfile for a plugin fix.
-- **Image inputs** (`scripts/fleet-image-change-scope.py`): PR preflight bake, merge, Fleet Image publish (waits on exact-SHA main CI), Release Handoff, private Stage A PR with auto-merge, then the private pipeline and rollout.
-- **Agent pins:** Bot-opened `release: pin Agent` PRs and always run the full suite. Never hand-edit `release/agent-image-manifest.json`.
-- No step anywhere needs a human approval; nothing here deploys.
+Image and plugin bundle are delivered as a pair: a Fleet image holds the runtime, and plugin source is mounted beside it from a pinned bundle. They move on separate lanes.
+
+- **Plugins** (`plugins/**`) are mounted source, not image content: merge, green main CI, then Plugin pin handoff (`plugin-pin-handoff.yml`) opens the private bundle pin PR. No image bake; do not touch the Dockerfile for a plugin fix. After the pin merges, a host bundle lane (configured in the private fleet repo, not defined here; the 30-minute per-agent restart spacing is its setting, not checkable from this repo) mounts the new bytes and restarts the agents whose plugin code changed. A merged plugin change is live only after that restart: verify mounted bytes then, not at merge.
+- **Image inputs** (`scripts/fleet-image-change-scope.py`): PR preflight bake, merge, Fleet Image publish (waits on exact-SHA main CI), Release Handoff, private Stage A commit, then the private pipeline. A host auto-roller (configured in the private fleet repo; its cadence is a host setting that changes, currently a temporary speed-run mode, so read the live timer rather than trusting this line) then rolls the newest published Fleet image to the agents. It is outside this repo, so a merge reaches live agents without a manual rollout; do not start a second one. A `Candidate-Purpose: measurement` trailer keeps a candidate from auto-rolling.
+- **Agent pins:** Bot-opened `release: pin Agent` PRs change only `release/agent-image-manifest.json` and `plugins/<name>/UPSTREAM.json`; their CI is described above. Never hand-edit `release/agent-image-manifest.json`.
+- Nothing in this repository deploys or needs a human approval; the auto-roller and bundle lane are host lanes outside it. Merging is therefore a delivery decision, so hold a merge that must not reach live agents.
 
 ## Pull requests
 

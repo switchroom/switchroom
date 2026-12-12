@@ -59,6 +59,8 @@ class RetiredPatchTests(unittest.TestCase):
             str(path.relative_to(PLUGIN)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in PLUGIN.rglob("*")
             if path.is_file() and path.name != "upstream.json" and "__pycache__" not in path.parts
+            # Fleet-local instruction symlinks to AGENTS.md; tests/test_instruction_files.py guards them.
+            and not (path.is_symlink() and path.name in ("CLAUDE.md", "AGENT.md"))
         }
         self.assertEqual(vendored, self.upstream["files_sha256"])
         recorded = self.upstream["upstream_files_sha256"]
