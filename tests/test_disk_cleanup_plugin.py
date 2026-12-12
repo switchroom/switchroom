@@ -1,8 +1,8 @@
 """The published disk-cleanup plugin and the starter overlay's report-only default.
 
 plugins/disk-cleanup is copied from the Hermes Agent revision the Fleet image
-is built on (UPSTREAM.json), plus one recorded, removable fleet patch
-(manual-delete-guard). The starter overlay renders
+is built on (UPSTREAM.json), plus two recorded, removable fleet patches
+(report-only and manual-delete-guard), each its own marked block. The starter overlay renders
 ``plugins.config.disk-cleanup.session_end_mode: report_only``; these tests run
 that rendered config through the plugin's own mode reader, its session-end
 hook and its /disk-cleanup quick and deep commands, and prove nothing is
@@ -79,8 +79,11 @@ class UpstreamProvenanceTests(unittest.TestCase):
 
     def test_every_change_from_upstream_is_a_recorded_removable_patch(self) -> None:
         upstream = json.loads((PLUGIN / "UPSTREAM.json").read_text(encoding="utf-8"))
-        patched = {name: patch["id"] for patch in upstream["patches"] for name in patch["files"]}
-        self.assertEqual([p["id"] for p in upstream["patches"]], ["manual-delete-guard"])
+        patched: dict[str, list[str]] = {}
+        for patch in upstream["patches"]:
+            for name in patch["files"]:
+                patched.setdefault(name, []).append(patch["id"])
+        self.assertEqual([p["id"] for p in upstream["patches"]], ["report-only", "manual-delete-guard"])
         for name, original in upstream["upstream_files_sha256"].items():
             with self.subTest(file=name):
                 current = (PLUGIN / name).read_bytes()
@@ -88,7 +91,9 @@ class UpstreamProvenanceTests(unittest.TestCase):
                     self.assertEqual(_sha256(current), original)
                     continue
                 self.assertNotEqual(_sha256(current), original)
-                restored = _strip_fleet_patch(current.decode("utf-8"), patched[name])
+                restored = current.decode("utf-8")
+                for patch_id in patched[name]:
+                    restored = _strip_fleet_patch(restored, patch_id)
                 self.assertEqual(_sha256(restored.encode("utf-8")), original)
 
     def test_licence_and_attribution_are_kept(self) -> None:

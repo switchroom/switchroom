@@ -1,7 +1,7 @@
 """disk-cleanup plugin — auto-cleanup of ephemeral Hermes session files.
 
 ``pre_tool_call`` + ``post_tool_call`` silently track test/temp paths CREATED by write_file/patch/terminal;
-``on_session_end`` follows the configured cleanup/report-only mode when any test file was tracked;
+``on_session_end`` runs :func:`disk_cleanup.quick` when any test file was tracked this turn;
 ``/disk-cleanup`` exposes status / dry-run / quick / deep / track / forget.
 """
 
@@ -27,8 +27,6 @@ logger = logging.getLogger(__name__)
 # decide whether to run cleanup. Locked: post_tool_call fires concurrently on parallel calls.
 _recent_test_tracks: dict[str, set[str]] = {}
 _lock = threading.Lock()
-_SESSION_END_MODES = frozenset({"report_only", "cleanup", "disabled"})
-_MAX_REPORTED_CANDIDATES = 100
 
 
 def _extract_path_arg(args: dict[str, Any]) -> set[str]:
@@ -123,102 +121,15 @@ def _on_post_tool_call(tool_name: str = "", args: Optional[dict[str, Any]] = Non
                 _recent_test_tracks.setdefault(_owner(task_id, session_id), set()).add(str(p))
 
 
-def _session_end_mode() -> str:
-    """Read the legacy plugin config; absent preserves the historical cleanup default.
-
-    A present but malformed value is deliberately disabled rather than silently becoming
-    destructive. Before using the canonical merged config, validate the user and managed files themselves:
-    the general loader deliberately recovers from invalid YAML with defaults, which would
-    otherwise make an ambiguous configured state look like an absent setting. The strict
-    check establishes only whether the files are unambiguous; the final mode still comes
-    from ``load_config_readonly`` so managed overlays retain their normal precedence.
-    """
-    try:
-        from hermes_cli.config import get_config_path, load_config_readonly
-        from hermes_cli.config_backend import read_config_doc_readonly
-        from hermes_cli.managed_scope import get_managed_dir
-
-        config_paths = [get_config_path()]
-        managed_dir = get_managed_dir()
-        if managed_dir is not None:
-            config_paths.append(managed_dir / "config.yaml")
-        for config_path in config_paths:
-            try:
-                user_config = read_config_doc_readonly(config_path)
-            except FileNotFoundError:
-                pass  # No user config is the historical cleanup-default state.
-            except Exception:
-                return "disabled"
-            else:
-                if not isinstance(user_config, dict):
-                    return "disabled"
-                # Validate the relevant raw shape without reading its value for precedence.
-                # ``_deep_merge`` intentionally fills a null plugin block from defaults, but this
-                # destructive lifecycle hook must treat such an explicit ambiguity as disabled.
-                raw_plugins = user_config.get("plugins", {})
-                if not isinstance(raw_plugins, dict):
-                    return "disabled"
-                raw_plugin_config = raw_plugins.get("config", {})
-                if not isinstance(raw_plugin_config, dict):
-                    return "disabled"
-                if "disk-cleanup" in raw_plugin_config and not isinstance(
-                    raw_plugin_config["disk-cleanup"], dict,
-                ):
-                    return "disabled"
-        plugins = (load_config_readonly() or {}).get("plugins", {})
-        if not isinstance(plugins, dict):
-            return "disabled"
-        config = plugins.get("config", {})
-        if config is None:
-            return "disabled"
-        if not isinstance(config, dict):
-            return "disabled"
-        if "disk-cleanup" not in config:
-            return "cleanup"
-        disk_cleanup = config["disk-cleanup"]
-        if not isinstance(disk_cleanup, dict):
-            return "disabled"
-        if "session_end_mode" not in disk_cleanup:
-            return "cleanup"
-        mode = disk_cleanup["session_end_mode"]
-    except Exception:
-        return "disabled"
-    return mode if isinstance(mode, str) and mode in _SESSION_END_MODES else "disabled"
-
-
-def _report_session_end_candidates() -> dict[str, Any]:
-    """Return bounded candidate counts only; dry-run never mutates tracked files or paths."""
-    try:
-        auto, prompt = dg.dry_run()
-        auto_count, prompt_count = len(auto), len(prompt)
-    except Exception as exc:
-        logger.debug("disk-cleanup report-only candidate query failed: %s", type(exc).__name__)
-        return {"mode": "report_only", "status": "unavailable"}
-    report = {
-        "mode": "report_only",
-        "auto_candidates": min(auto_count, _MAX_REPORTED_CANDIDATES),
-        "prompt_candidates": min(prompt_count, _MAX_REPORTED_CANDIDATES),
-        "truncated": auto_count > _MAX_REPORTED_CANDIDATES or prompt_count > _MAX_REPORTED_CANDIDATES,
-    }
-    logger.info("disk-cleanup AUTO_REPORT (session_end): auto=%d prompt=%d truncated=%s",
-                report["auto_candidates"], report["prompt_candidates"], report["truncated"])
-    return report
-
-
 def _on_session_end(
-    session_id: str = "", completed: bool = True, interrupted: bool = False, **_: Any) -> Optional[dict[str, Any]]:
-    """Apply the configured automatic lifecycle mode after draining tracked test paths."""
+    session_id: str = "", completed: bool = True, interrupted: bool = False, **_: Any) -> None:
+    """Run quick cleanup if any test files were tracked during this turn."""
     # Drain the session bucket plus every task-scoped bucket (subagents record into their own).
     with _lock:
         had_tracks = bool(_recent_test_tracks.pop(session_id or "default", None) or _recent_test_tracks)
         _recent_test_tracks.clear()
     if not had_tracks:
         return
-    mode = _session_end_mode()
-    if mode == "disabled":
-        return {"mode": "disabled"}
-    if mode == "report_only":
-        return _report_session_end_candidates()
     try:
         summary = dg.quick()
     except Exception as exc:
@@ -309,6 +220,137 @@ _SUBCOMMANDS: dict[str, Callable[[list[str]], str]] = {
     "forget": _cmd_forget}
 
 
+def _handle_slash(raw_args: str) -> Optional[str]:
+    argv = raw_args.strip().split()
+    if not argv or argv[0] in {"help", "-h", "--help"}:
+        return _HELP_TEXT
+    handler = _SUBCOMMANDS.get(argv[0])
+    if handler is None:
+        return f"Unknown subcommand: {argv[0]}\n\n{_HELP_TEXT}"
+    try:
+        return handler(argv)
+    except FileNotFoundError as exc:
+        # A session still bound to a deleted/renamed profile: the state boundary refused to recreate it.
+        home = named_profile_home(dg.get_hermes_home())
+        if home is None or named_profile_is_live(home):
+            raise
+        return f"Profile '{home.name}' no longer exists; disk-cleanup stopped (files it already removed stay removed). {exc}"
+
+
+# --- hermes-fleet patch: report-only (recorded in UPSTREAM.json) ---
+# Upstream's session-end hook always runs `quick`. This fleet copy reads
+# plugins.config.disk-cleanup.session_end_mode (report_only | cleanup | disabled;
+# absent keeps `cleanup`; anything malformed fails closed to `disabled`) and wraps the
+# upstream hook: `cleanup` calls it unchanged, the other modes drain the same
+# per-turn state and then only report counts or do nothing.
+_SESSION_END_MODES = frozenset({"report_only", "cleanup", "disabled"})
+_MAX_REPORTED_CANDIDATES = 100
+
+
+def _session_end_mode() -> str:
+    """Read the legacy plugin config; absent preserves the historical cleanup default.
+
+    A present but malformed value is deliberately disabled rather than silently becoming
+    destructive. Before using the canonical merged config, validate the user and managed files themselves:
+    the general loader deliberately recovers from invalid YAML with defaults, which would
+    otherwise make an ambiguous configured state look like an absent setting. The strict
+    check establishes only whether the files are unambiguous; the final mode still comes
+    from ``load_config_readonly`` so managed overlays retain their normal precedence.
+    """
+    try:
+        from hermes_cli.config import get_config_path, load_config_readonly
+        from hermes_cli.config_backend import read_config_doc_readonly
+        from hermes_cli.managed_scope import get_managed_dir
+
+        config_paths = [get_config_path()]
+        managed_dir = get_managed_dir()
+        if managed_dir is not None:
+            config_paths.append(managed_dir / "config.yaml")
+        for config_path in config_paths:
+            try:
+                user_config = read_config_doc_readonly(config_path)
+            except FileNotFoundError:
+                pass  # No user config is the historical cleanup-default state.
+            except Exception:
+                return "disabled"
+            else:
+                if not isinstance(user_config, dict):
+                    return "disabled"
+                # Validate the relevant raw shape without reading its value for precedence.
+                # ``_deep_merge`` intentionally fills a null plugin block from defaults, but this
+                # destructive lifecycle hook must treat such an explicit ambiguity as disabled.
+                raw_plugins = user_config.get("plugins", {})
+                if not isinstance(raw_plugins, dict):
+                    return "disabled"
+                raw_plugin_config = raw_plugins.get("config", {})
+                if not isinstance(raw_plugin_config, dict):
+                    return "disabled"
+                if "disk-cleanup" in raw_plugin_config and not isinstance(
+                    raw_plugin_config["disk-cleanup"], dict,
+                ):
+                    return "disabled"
+        plugins = (load_config_readonly() or {}).get("plugins", {})
+        if not isinstance(plugins, dict):
+            return "disabled"
+        config = plugins.get("config", {})
+        if config is None:
+            return "disabled"
+        if not isinstance(config, dict):
+            return "disabled"
+        if "disk-cleanup" not in config:
+            return "cleanup"
+        disk_cleanup = config["disk-cleanup"]
+        if not isinstance(disk_cleanup, dict):
+            return "disabled"
+        if "session_end_mode" not in disk_cleanup:
+            return "cleanup"
+        mode = disk_cleanup["session_end_mode"]
+    except Exception:
+        return "disabled"
+    return mode if isinstance(mode, str) and mode in _SESSION_END_MODES else "disabled"
+
+
+def _report_session_end_candidates() -> dict[str, Any]:
+    """Return bounded candidate counts only; dry-run never mutates tracked files or paths."""
+    try:
+        auto, prompt = dg.dry_run()
+        auto_count, prompt_count = len(auto), len(prompt)
+    except Exception as exc:
+        logger.debug("disk-cleanup report-only candidate query failed: %s", type(exc).__name__)
+        return {"mode": "report_only", "status": "unavailable"}
+    report = {
+        "mode": "report_only",
+        "auto_candidates": min(auto_count, _MAX_REPORTED_CANDIDATES),
+        "prompt_candidates": min(prompt_count, _MAX_REPORTED_CANDIDATES),
+        "truncated": auto_count > _MAX_REPORTED_CANDIDATES or prompt_count > _MAX_REPORTED_CANDIDATES,
+    }
+    logger.info("disk-cleanup AUTO_REPORT (session_end): auto=%d prompt=%d truncated=%s",
+                report["auto_candidates"], report["prompt_candidates"], report["truncated"])
+    return report
+
+
+_upstream_on_session_end = _on_session_end
+
+
+def _on_session_end(
+    session_id: str = "", completed: bool = True, interrupted: bool = False, **kwargs: Any) -> Optional[dict[str, Any]]:
+    """Apply the configured automatic lifecycle mode after draining tracked test paths."""
+    mode = _session_end_mode()
+    if mode == "cleanup":
+        return _upstream_on_session_end(
+            session_id=session_id, completed=completed, interrupted=interrupted, **kwargs)
+    # Drain the session bucket plus every task-scoped bucket, as upstream does.
+    with _lock:
+        had_tracks = bool(_recent_test_tracks.pop(session_id or "default", None) or _recent_test_tracks)
+        _recent_test_tracks.clear()
+    if not had_tracks:
+        return None
+    if mode == "disabled":
+        return {"mode": "disabled"}
+    return _report_session_end_candidates()
+# --- end hermes-fleet patch: report-only ---
+
+
 # --- hermes-fleet patch: manual-delete-guard (recorded in UPSTREAM.json) ---
 # `/disk-cleanup quick` and `deep` are gateway slash commands any allowed chat
 # user can run, and both delete tracked files. Unless the automatic mode is
@@ -340,23 +382,6 @@ for _name in ("quick", "deep"):
     _SUBCOMMANDS[_name] = _guard_manual_delete(_name, _SUBCOMMANDS[_name])
 del _name
 # --- end hermes-fleet patch: manual-delete-guard ---
-
-
-def _handle_slash(raw_args: str) -> Optional[str]:
-    argv = raw_args.strip().split()
-    if not argv or argv[0] in {"help", "-h", "--help"}:
-        return _HELP_TEXT
-    handler = _SUBCOMMANDS.get(argv[0])
-    if handler is None:
-        return f"Unknown subcommand: {argv[0]}\n\n{_HELP_TEXT}"
-    try:
-        return handler(argv)
-    except FileNotFoundError as exc:
-        # A session still bound to a deleted/renamed profile: the state boundary refused to recreate it.
-        home = named_profile_home(dg.get_hermes_home())
-        if home is None or named_profile_is_live(home):
-            raise
-        return f"Profile '{home.name}' no longer exists; disk-cleanup stopped (files it already removed stay removed). {exc}"
 
 
 def register(ctx) -> None:
