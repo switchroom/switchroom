@@ -1,0 +1,7 @@
+name: kanban-worker-priority
+kind: standalone
+version: 0.1.0
+description: "Lower the CPU priority of freshly spawned Kanban workers (and the tests and builds they start) via plugins.config.kanban-worker-priority.worker_nice (0 = unchanged, 1-19 = niceness)."
+author: Hermes Fleet Contributors
+provides_hooks:
+  - on_kanban_worker_spawned
