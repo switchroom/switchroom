@@ -46,6 +46,8 @@ EXACT = {'scripts/claude-acp-subscription': 'claude',
          'scripts/hermes-tooling': 'tooling',
          'scripts/bot-screen-stale-lock.py': 'image_extras',
          'scripts/sidecar_image_ref.py': 'sidecars'}
+INSTRUCTION_NAMES = {'AGENTS.md', 'CLAUDE.md', 'AGENT.md'}
+INSTRUCTION_TEST = 'tests/test_instruction_files.py'
 SELECTOR_INPUTS = {'scripts/source-ci.py', 'tests/test_source_ci_scope.py'}
 # Unmapped paths the real-Agent legs read: the pinned Core, its environments, the runners and
 # any shared test helper or fixture. Only these (or an unknown change set) widen runtime.
@@ -159,6 +161,8 @@ def select(paths, full=False, reason='changed paths', event='push', added=()):
                 group = 'linear' if Path(path).name.startswith('test_linear_') else 'claude'
                 tests.update(p for p in available if any(fnmatch.fnmatch(Path(p).name, pat) for pat in COMPONENTS[group]))
         elif path.endswith('.md') and not is_runtime_input(path):
+            if Path(path).name in INSTRUCTION_NAMES:  # a symlink or instruction edit must run its guard
+                tests.add(INSTRUCTION_TEST)
             continue
         else:
             component = EXACT.get(path)

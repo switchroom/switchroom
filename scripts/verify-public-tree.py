@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-
 import hashlib
+
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -56,6 +57,10 @@ def main() -> int:
         if any(forbidden_part(part) for part in relative.parts):
             errors.append(f"forbidden path: {relative}")
         if path.is_symlink():
+            # The single instruction-file layout: CLAUDE.md and AGENT.md link to AGENTS.md beside them
+            # (tests/test_instruction_files.py enforces mode and target).
+            if path.name in ("CLAUDE.md", "AGENT.md") and os.readlink(path) == "AGENTS.md":
+                continue
             errors.append(f"symlink requires review: {relative}")
             continue
         if not path.is_file():

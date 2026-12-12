@@ -26,6 +26,12 @@ class SourceSelectionTests(unittest.TestCase):
         for lane in ('linear', 'acp', 'origin', 'input', 'journey', 'runtime'):
             self.assertFalse(plan[lane], lane)
 
+    def test_instruction_files_select_their_guard(self):
+        for path in ('AGENTS.md', 'CLAUDE.md', 'AGENT.md', 'plugins/claude-subscription-directsdk/CLAUDE.md'):
+            plan = self.select(path)
+            self.assertEqual(plan['tests'], ['tests/test_instruction_files.py'], path)
+            self.assertFalse(plan['runtime'], path)
+
     def test_test_only_selects_exact_module_and_required_runner(self):
         for name, lane in [('test_perplexity_provider.py', None),
                            ('test_linear_active_recovery_scenarios.py', 'linear'),

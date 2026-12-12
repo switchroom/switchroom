@@ -6,7 +6,7 @@ This is the **public** Hermes Fleet distribution. It owns generic implementation
 
 Product decisions live in [`reference/`](reference/). Read that before changing behaviour that operators will feel.
 
-`CLAUDE.md` only imports this file. Edit `AGENTS.md`, not `CLAUDE.md`.
+`AGENTS.md` is the only instruction file in a directory. `CLAUDE.md` and `AGENT.md` beside it are relative symlinks to it (git mode 120000, target exactly `AGENTS.md`); edit `AGENTS.md` and never replace a symlink with a regular file. Do not add `SWITCHROOM.md`, `GEMINI.md`, `COPILOT.md`, `.cursorrules` or similar. `tests/test_instruction_files.py` enforces this.
 
 ## Where this repo sits
 
@@ -101,10 +101,22 @@ If you change the Dockerfile or anything it copies, also expect `.github/workflo
 
 ## How a change reaches the fleet
 
-- **Plugins** (`plugins/**`) are mounted source, not image content: merge, green main CI, then Plugin pin handoff opens the private pin PR. No image bake; do not touch the Dockerfile for a plugin fix.
-- **Image inputs** (`scripts/fleet-image-change-scope.py`): PR preflight bake, merge, Fleet Image publish (waits on exact-SHA main CI), Release Handoff, private Stage A PR with auto-merge, then the private pipeline and rollout.
-- **Agent pins:** Bot-opened `release: pin Agent` PRs and always run the full suite. Never hand-edit `release/agent-image-manifest.json`.
-- No step anywhere needs a human approval; nothing here deploys.
+A merge to `main` ships through two paired lanes; which one fires depends on the paths it touches.
+
+- **Image lane** (`scripts/fleet-image-change-scope.py` decides what counts as an image input): the PR runs a preflight bake. After the merge-queue squash, `fleet-image.yml` publishes (or promotes the PR's scanned stage) once the exact-SHA `CI` push run is green, then `release-handoff.yml` hands the digest to the private release pipeline, which lands the private Stage A change. The host then rolls the new digest (see "Host delivery").
+- **Bundle lane** (`plugins/**`, mounted source, not image content): `plugin-pin-handoff.yml` runs after the `CI` push run on `main` succeeds and opens the private bundle pin change; it never builds or publishes an image, and a plugin fix must not touch the Dockerfile. The host then delivers the new plugin bytes to the mounted agents (see "Host delivery").
+- A change can hit both lanes, for example a plugin edit plus a Dockerfile edit. The two deliver independently: one does not wait for the other.
+- **Agent pins:** bot-opened `release: pin Agent` PRs always run the full suite. Never hand-edit `release/agent-image-manifest.json`.
+- **Core-import guard:** `tests/test_plugin_core_imports.py` statically reads every non-test `plugins/**/*.py` and checks each `tools`, `agent`, `gateway` and `hermes_cli` import (and each imported name) against the pinned Agent source in `HERMES_AGENT_SRC`; it follows Core's `moved to` shims. A missing module or name fails, unless the import sits in a `try` with an `ImportError` handler whose fallback resolves, or the module is listed in `OPTIONAL_MISSING` with the reason it degrades cleanly. It skips without `HERMES_AGENT_SRC`, so it only runs in the real-Agent `acp` leg; any `plugins/**/*.py` change selects that leg. A plugin that imports a Core path that moved fails here, not at call time.
+
+### Host delivery (not in this repository)
+
+These lanes run on the operator host from the private overlay, so this repo cannot test them. The cadence below is the operator's current policy; confirm it on the host before relying on it.
+
+- **Image roll:** a host timer rolls the newest published Fleet image, batched to at most one roll per hour (latest image wins, intermediate images skipped). A separate operator "roll now" script skips only the hourly gate for an urgent fix; freeze, halt, in-flight rollout and failed-digest checks still apply.
+- **Plugin and config delivery:** at most one restart per agent per 30-minute window; later deliveries coalesce into the next window. A merged plugin change is live only after that restart, so verify mounted bytes after the window, not at merge. A shared-skill-only change restarts nothing.
+- A host freeze file pauses all three lanes.
+- No step needs a human approval, and nothing in this repository deploys.
 
 ## Pull requests
 
