@@ -107,6 +107,25 @@ class WorkerPriorityTests(unittest.TestCase):
             plugin.register(ctx)
         self.assertEqual(ctx.hooks, [])
 
+    @unittest.skipUnless(hasattr(os, "setpriority"), "POSIX only")
+    def test_kanban_managed_worker_renices_itself_on_load(self):
+        main = types.SimpleNamespace(__spec__=types.SimpleNamespace(name="agent.managed_worker"))
+        for env, spec_name, expect in (
+            ({"HERMES_KANBAN_TASK": "t_1"}, "agent.managed_worker", [(os.PRIO_PGRP, os.getpid(), 10)]),
+            ({}, "agent.managed_worker", []),  # a chat-bound managed worker keeps its priority
+            ({"HERMES_KANBAN_TASK": "t_1"}, "hermes_cli.main", []),
+        ):
+            with self.subTest(env=env, spec=spec_name):
+                plugin = load_plugin(cfg(10))
+                main.__spec__.name = spec_name
+                calls = []
+                clean = {k: v for k, v in os.environ.items() if k != "HERMES_KANBAN_TASK"}
+                with plugin._patcher, mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
+                        mock.patch.dict(sys.modules, {"__main__": main}), \
+                        mock.patch.object(os, "setpriority", lambda *a: calls.append(a)):
+                    plugin.register(Ctx())
+                self.assertEqual(calls, expect)
+
     def test_manifest_and_contract(self):
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")
         self.assertIn("name: kanban-worker-priority", manifest)

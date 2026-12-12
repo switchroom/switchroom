@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -66,8 +67,25 @@ def _on_kanban_worker_spawned(worker_pid: int | None = None, **_: Any) -> None:
         logger.debug("kanban-worker-priority failed: %s", type(exc).__name__)
 
 
+def _is_kanban_managed_worker() -> bool:
+    """True inside the owner-admitted ``agent.managed_worker`` interpreter bound to a Kanban card.
+
+    The owner spawns that interpreter itself (own session, not the dispatcher's worker), so the
+    spawned hook never names it. Core binds ``HERMES_KANBAN_TASK`` before tool discovery loads
+    plugins, which is when this runs.
+    """
+    main = sys.modules.get("__main__")
+    name = getattr(getattr(main, "__spec__", None), "name", "")
+    return name == "agent.managed_worker" and bool(os.environ.get("HERMES_KANBAN_TASK"))
+
+
 def register(ctx) -> None:
-    """Register the observer only when the running Core can fire it (unknown hooks never fire)."""
+    """Renice a Kanban managed worker's own group; register the observer when Core can fire it."""
+    try:
+        if _is_kanban_managed_worker():
+            apply_worker_nice(os.getpid())
+    except Exception as exc:  # never break plugin loading
+        logger.debug("%s: managed worker renice failed: %s", PLUGIN_ID, type(exc).__name__)
     try:
         from hermes_cli.plugins import VALID_HOOKS
     except Exception:

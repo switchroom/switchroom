@@ -2,6 +2,8 @@
 
 Lowers the CPU priority of Kanban workers so chat replies win under contention.
 
+An owner-admitted managed worker (`agent.managed_worker`) is spawned by the gateway, not the dispatcher, so the hook never names it; the plugin reniced its own group when it loads inside a Kanban-bound managed worker.
+
 Hermes fires `on_kanban_worker_spawned` with `worker_pid` after it spawns a worker with
 `start_new_session=True`. This plugin renices that worker's process group; the tests and builds
 the worker starts inherit the value.
