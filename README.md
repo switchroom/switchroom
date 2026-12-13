@@ -4,7 +4,7 @@
 
 **Run your own Hermes agent for work that outlasts a chat.** Keep the models, skills and native chat integrations you choose in Hermes. Switchroom gives each agent a separate workspace and gateway, with a starter configuration for longer jobs tracked in Linear.
 
-Start with one agent. Give it its own credentials, optionally through [1Password Connect](examples/overlay-repo/README.md#secrets). On [Bot Desktop](docs/camoufox.md#the-plugins), take over the Firefox-based browser for a sign-in and hand the tab back. Add another specialist when the work needs different access.
+Start with one agent. Give it its own credentials, optionally through [1Password Connect](examples/overlay-repo/README.md#secrets). Once you mount and enable both browser plugins on [Bot Desktop](docs/camoufox.md#the-plugins), take over the Firefox-based browser for a sign-in and hand the tab back. Add another specialist when the work needs different access.
 
 Site: [switchroom.ai](https://switchroom.ai). Built on [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research; not affiliated with Nous Research, and not endorsed by Nous Research, Anthropic, OpenAI or xAI. Early access. [Setup is manual](examples/overlay-repo/README.md#quick-start). See [how we check a customer outcome](reference/README.md) and [what the evidence supports](reference/copy-kit.md#proof-points).
 

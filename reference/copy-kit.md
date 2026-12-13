@@ -18,12 +18,12 @@ You can assemble a setup yourself. Switchroom makes those choices together and k
 
 ## The pillars
 
-| Name | Customer-facing claim | Product outcome |
+| Name | Customer-facing claim | Product outcome or job |
 | --- | --- | --- |
 | Follow the work | Ask in Slack, add a detail in Telegram and follow the same Linear issue. | [works-your-projects](product-spec.md#works-your-projects) |
 | Separate specialists | Give the writer the release notes without giving it the developer’s repository login. | [standing-team](product-spec.md#standing-team) |
 | Choose the lead | Use Grok for chat and a different plan for coding. | [subscription-honest](product-spec.md#subscription-honest) |
-| Step in | Take over a sign-in on Bot Desktop and hand the browser back to your agent. | [on-a-leash](product-spec.md#on-a-leash) |
+| Step in | Take over a sign-in on Bot Desktop and hand the browser back to your agent. | [Entrust ongoing work](jobs/entrust-ongoing-work.md#the-job) |
 
 ## Proof points
 
@@ -36,7 +36,7 @@ You can assemble a setup yourself. Switchroom makes those choices together and k
 - Grok is a main model choice. SuperGrok is the subscription. Set [`primary_plan: grok`](../docs/choose-your-plans.md#switch-the-lead-plan) for that agent. Claude is the starter default. ChatGPT and Nous Portal can also lead. Nous Portal covers models only.
 - Claude DirectSDK is experimental. Claude uses its own plan login without an API-key fallback. Connector acceptance covers reads. [Coding plans and OpenRouter](../recipes/README.md) require explicit configuration. OpenRouter bills per token and cannot be a fallback.
 
-**Step in.** [Camoufox on Bot Desktop](../docs/camoufox.md#the-plugins) gives the agent a visible Firefox-based browser alongside Chromium. It can follow a link into a new tab and pick up the tab a person hands back. During Take over, Switchroom refuses new Camoufox tool calls and browser vault writes. An in-flight call can finish. This does not pause the entire agent. [Site limits](../docs/camoufox.md#known-limits) still apply.
+**Step in.** First mount and enable both browser plugins in the overlay. The starter leaves them unconfigured. [Camoufox on Bot Desktop](../docs/camoufox.md#the-plugins) gives the agent a visible Firefox-based browser alongside Chromium. It can follow a link into a new tab and pick up the tab a person hands back. During Take over, Switchroom refuses new Camoufox tool calls and browser vault writes. An in-flight call can finish. This does not pause the entire agent. [Site limits](../docs/camoufox.md#known-limits) still apply.
 
 On 14 December 2026 at [b40ba3a](https://github.com/switchroom/switchroom/tree/b40ba3ae6094970b8f6dc653c2c819684cb87946), 22 [desktop plugin checks](../tests/test_camoufox_desktop_plugin.py) and 44 [tab checks](../tests/test_camoufox_tabs.py) passed. The [Connect mapping](../tests/test_starter_overlay_defaults.py) and [optional service](../tests/test_starter_overlay_sidecars.py) checks also passed with synthetic configuration. [1Password Connect](../examples/overlay-repo/README.md#secrets) requires a distinct token and permitted vault access per agent. The starter also supports per-agent environment files.
 
