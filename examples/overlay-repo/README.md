@@ -202,6 +202,19 @@ Connect, `secrets-connect: off: using the env file: ...` otherwise. With
 `--check-files` it also requires the `op` binary and a mapping for every
 listed name. It prints names, never values or references.
 
+## Workspace ownership
+
+Each agent has a separate named volume at `/opt/data/workspace`. Before first
+boot a short-lived helper gives the empty, root-owned mount point to the agent
+(default UID and GID 1000). It runs as root with only the ownership capability,
+a read-only root filesystem, no network and only that workspace mounted.
+It leaves populated workspaces and non-root owners alone.
+
+If the setup check reports a workspace problem, check the mount is writable
+and compare its owner with the agent's actual user. Back up existing data
+before repairing a mismatched mount point. Preserve the ownership of files
+inside it. Recreating the agent alone keeps the same volume.
+
 ## Quick start
 
 From a checkout of this repository:
@@ -210,7 +223,9 @@ From a checkout of this repository:
 # 1. Copy the overlay into your own repository.
 cp -r examples/overlay-repo ~/my-fleet-overlay
 
-# 2. Fetch the pinned sources. Use the revision of the image you run.
+# 2. Pull the digest set in HERMES_FLEET_IMAGE before inspecting it.
+docker pull "$HERMES_FLEET_IMAGE"
+# Fetch the pinned sources. Use the revision of the image you run.
 python3 scripts/fetch-overlay-vendor.py \
   --overlay ~/my-fleet-overlay \
   --fleet-revision "$(docker image inspect --format \
@@ -263,6 +278,11 @@ docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --
   --process-env --check-files --report > managed/ops.yaml.new \
   && mv managed/ops.yaml.new managed/ops.yaml
 docker compose -f compose.yaml -f compose.sidecars.yaml up -d --force-recreate ops
+
+# 8. Run the file checks as the agent, including a temporary workspace write.
+docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --entrypoint python3 \
+  -v ./vendor/hermes-fleet:/opt/switchroom/fleet:ro \
+  ops /opt/switchroom/fleet/scripts/switchroom-doctor.py --config /etc/hermes/config.yaml --check-files
 ```
 
 The renderer and the setup check read YAML with PyYAML or, inside the agent

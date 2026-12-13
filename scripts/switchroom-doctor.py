@@ -21,7 +21,8 @@ subscription plan (claude, chatgpt, grok) and one `model-roles.<role>` line
 per task role (main, coding, fast, approvals, compression), on with the route
 or off with the reason.
 
-With --check-files (inside the agent container) it also requires the login
+With --check-files (inside the agent container) it tests a temporary write
+in the workspace and removes the probe. It also requires the login
 files (including Hermes' own ChatGPT and SuperGrok logins in auth.json), the
 mounted plugins and skill pack, and the 1Password mapping, and prints one
 `coding-clis.<cli>` line per coding CLI.
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -91,6 +93,17 @@ def main(argv: list[str] | None = None) -> int:
         paths = sd.ContainerPaths(root=args.root, hermes_home=hermes_home)
         lines, problems = sd.diagnose(config, environ, args.contract, check_files=args.check_files,
                                       granted=granted, paths=paths)
+        if args.check_files:
+            workspace = paths.at(Path(hermes_home) / "workspace")
+            try:
+                with tempfile.NamedTemporaryFile(dir=workspace, prefix=".switchroom-check-") as probe:
+                    probe.write(b"ok")
+                    probe.flush()
+            except OSError:
+                problems.append("workspace: cannot create, write and remove a file as this user. "
+                                "Check the agent workspace mount and ownership before starting work.")
+            else:
+                lines.append("workspace: writable")
         if args.linear_receiver_config:
             lines.extend(linear_receiver_lines(args.linear_receiver_config, args.linear_receiver_env))
     except (sd.DefaultsError, OSError) as exc:

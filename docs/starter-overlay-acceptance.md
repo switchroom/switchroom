@@ -301,3 +301,21 @@ has no egress.
 - Stopping the voice sidecar itself was not run, for the reason above.
 - Defaults whose on-state needs a real credential, chat platforms, and
   1Password Connect, as in the rerun.
+
+## Workspace check, 14 December 2026
+
+A disposable two-agent Compose run used the published image for
+[`b40ba3a`](https://github.com/switchroom/switchroom/actions/runs/49170268506)
+with its pinned plugin sources and the proposed starter changes. Networking
+was disabled and no credentials or external services were used.
+
+Before the change a fresh workspace was owned by root, mode 0755. The agent
+could save skills but could not write there. With the workspace initialisers,
+both agents wrote separate files as UID 1000. After recreating one agent,
+both read their own files and wrote again. On a populated root-owned volume,
+the helper preserved the data and ownership and the setup check reported the
+write failure. An empty test volume initialised for UID 1301 and GID 1302
+accepted writes from that user. That last check exercised the helper alone.
+
+These are filesystem and setup checks. Authenticated chat, model access and
+actual delivery after an upgrade remain separate checks.

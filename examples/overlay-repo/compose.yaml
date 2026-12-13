@@ -53,7 +53,42 @@ x-skills-init: &skills-init
   read_only: true
   restart: "no"
 
+# An empty named workspace otherwise starts as root:root, mode 0755. Only
+# touch the mount point of an empty root-owned volume. Existing workspaces
+# are left alone for the operator to inspect with switchroom-doctor.
+x-workspace-init: &workspace-init
+  image: ${HERMES_FLEET_IMAGE:?set a digest-pinned Fleet image, for example ghcr.io/example/hermes-fleet@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+  user: "0:0"
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [CHOWN]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  entrypoint:
+    - python3
+    - -IS
+    - -c
+    - |
+      import os, sys
+      uid, gid = map(int, sys.argv[1:])
+      if uid <= 0 or gid <= 0:
+          sys.exit("The starter requires positive agent user and group IDs")
+      if os.stat("/target").st_uid == 0 and not os.listdir("/target"):
+          os.chown("/target", uid, gid)
+  command: ["${HERMES_UID:-1000}", "${HERMES_GID:-1000}"]
+
 services:
+  ops-workspace-init:
+    <<: *workspace-init
+    volumes:
+      - ops-workspace:/target
+
+  worker-workspace-init:
+    <<: *workspace-init
+    volumes:
+      - worker-workspace:/target
+
   ops-skills-init:
     <<: *skills-init
     volumes:
@@ -67,6 +102,8 @@ services:
   ops:
     <<: *hermes-agent
     depends_on:
+      ops-workspace-init:
+        condition: service_completed_successfully
       ops-skills-init:
         condition: service_completed_successfully
     # The env-file fallback for secrets (and the Connect token when you use
@@ -95,6 +132,8 @@ services:
   worker:
     <<: *hermes-agent
     depends_on:
+      worker-workspace-init:
+        condition: service_completed_successfully
       worker-skills-init:
         condition: service_completed_successfully
     env_file:

@@ -25,6 +25,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -285,6 +286,34 @@ class SkillPackMountPointTests(unittest.TestCase):
                 self.assertIn(f"./vendor/hermes-fleet/skills:{fixture.SKILL_PACK}:ro", agent_spec["volumes"])
                 for key in ("privileged", "ports", "cap_add", "devices", "env_file"):
                     self.assertNotIn(key, init)
+
+    def test_workspace_init_is_scoped_to_one_volume(self):
+        for agent in ("ops", "worker"):
+            init = self.services[f"{agent}-workspace-init"]
+            self.assertEqual(self.services[agent]["depends_on"][f"{agent}-workspace-init"],
+                             {"condition": "service_completed_successfully"})
+            self.assertEqual(init["volumes"], [f"{agent}-workspace:/target"])
+            self.assertEqual(init["network_mode"], "none")
+            self.assertTrue(init["read_only"])
+            self.assertEqual(init["cap_drop"], ["ALL"])
+            self.assertEqual(init["cap_add"], ["CHOWN"])
+            self.assertEqual(init["security_opt"], ["no-new-privileges:true"])
+            self.assertEqual(init["image"], self.services[agent]["image"])
+            self.assertEqual(init["entrypoint"][:3], ["python3", "-IS", "-c"])
+            self.assertNotIn("env_file", init)
+
+    def test_workspace_init_only_changes_an_empty_root_owned_mount(self):
+        script = self.services["ops-workspace-init"]["entrypoint"][-1]
+        for owner, entries in [(0, []), (0, ["existing"]), (1000, []), (1234, ["existing"])]:
+            with self.subTest(owner=owner, entries=entries), \
+                    mock.patch.object(sys, "argv", ["-c", "1301", "1302"]), \
+                    mock.patch("os.stat", return_value=mock.Mock(st_uid=owner)), \
+                    mock.patch("os.listdir", return_value=entries), mock.patch("os.chown") as chown:
+                exec(script, {})
+                if owner == 0 and not entries:
+                    chown.assert_called_once_with("/target", 1301, 1302)
+                else:
+                    chown.assert_not_called()
 
     def test_the_init_makes_the_skills_dir_the_agent_users(self) -> None:
         # What the init runs, as this (non-root) test user on an empty state dir.

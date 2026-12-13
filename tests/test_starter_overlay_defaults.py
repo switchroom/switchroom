@@ -906,8 +906,18 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
             env_file = Path(tmp) / "ops.env"
             env_file.write_text("".join(f"{k}={v}\n" for k, v in FULL_ENV.items()), encoding="utf-8")
             root = self.container_root(tmp, mapping={})
+            workspace = root / "opt/data/workspace"
+            workspace.mkdir()
             result = run(DOCTOR, "--config", str(config), "--env-file", str(env_file), "--no-process-env",
                          "--check-files", "--root", str(root))
+            self.assertEqual(list(workspace.iterdir()), [])
+            self.assertIn("workspace: writable", result.stdout)
+            workspace.rmdir()
+            broken = run(DOCTOR, "--config", str(config), "--env-file", str(env_file), "--no-process-env",
+                         "--check-files", "--root", str(root))
+            self.assertEqual(broken.returncode, 1)
+            self.assertIn("problem: workspace:", broken.stdout)
+            self.assertFalse(workspace.exists())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("quota: on", result.stdout)
         self.assertIn("coding-clis: off: disabled: no coding CLI login found", result.stdout)
