@@ -15,6 +15,24 @@ x-hermes-agent: &hermes-agent
     # (docs/choose-your-plans.md).
     TOOL_GATEWAY_DOMAIN: invalid
   command: ["gateway", "run"]
+  # Ask the gateway itself over Hermes' local control socket. No API key,
+  # extra listener or saved PID file can substitute for a live answer.
+  healthcheck:
+    test:
+      - CMD
+      - python3
+      - -c
+      - |
+        import os
+        from pathlib import Path
+        from gateway.control_socket import query_gateway_control
+        home = Path(os.environ.get("HERMES_HOME", "/opt/data"))
+        status = query_gateway_control(home, "status", timeout=3)
+        raise SystemExit(0 if status and status.get("gateway_state") == "running" else 1)
+    interval: 15s
+    timeout: 6s
+    start_period: 90s
+    retries: 3
 
 # Read-only mounts for the starter defaults. Sources come from vendor/, which
 # scripts/fetch-overlay-vendor.py fills at the commits vendor.lock.json pins:
