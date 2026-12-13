@@ -1,12 +1,12 @@
 ---
 title: Switchroom name and positioning
 date: 2026-11-15
-amended: 2026-11-15
+amended: 2026-12-14
 ---
 
 # Decision: Switchroom name and positioning
 
-> **Read this as the November decision.** The repository has since moved to [switchroom/switchroom](https://github.com/switchroom/switchroom). For the current site and plan choices see [the December implementation note](#implementation-note-14-december-2026).
+> **Current direction** · [Start with one Hermes agent](#amendment-14-december-2026-start-with-one-hermes-agent). Use the [copy kit](../copy-kit.md) for current wording. The November choices and the first December homepage are preserved below so readers can see what changed.
 
 ## Context
 
@@ -88,7 +88,17 @@ Later again on 2026-11-15 the human owner chose option 2 of the sub-line review 
 
 The [multi-plan decision](https://github.com/switchroom/switchroom/commit/f2350ea8e834456f22a22cba22f29ba33ea83152) replaced the single-provider pitch. [Nous Portal joined the starter](https://github.com/switchroom/switchroom/commit/bc78b6b164e8051d4abeaf27f907bcd1c2a9c93d) on 29 November. Grok can lead through a SuperGrok login. Claude is the initial setting. See the [four plan choices](../../docs/choose-your-plans.md).
 
-The [website redesign](https://github.com/switchroom/switchroom-web/pull/53) now leads with the team and demonstrates project continuity with fictional examples. [Grok appears alongside Claude and ChatGPT](https://github.com/switchroom/switchroom-web/pull/54). The repository leads with project work. That is a departure from the identical headline prescribed in the original decision. This records public wording, without inferring a change to the vision, evidence bar or product strategy. Use the [copy kit](../copy-kit.md) for the exact claims and limits.
+The [first December website redesign](https://github.com/switchroom/switchroom-web/pull/53) led with the team and demonstrates project continuity with fictional examples. [Grok appears alongside Claude and ChatGPT](https://github.com/switchroom/switchroom-web/pull/54). The repository leads with project work. That is a departure from the identical headline prescribed in the original decision. This records public wording, without inferring a change to the vision, evidence bar or product strategy. Use the [copy kit](../copy-kit.md) for the exact claims and limits.
+
+## Amendment, 14 December 2026: start with one Hermes agent
+
+**Context.** The product owner wants the first screen to speak to someone who has chosen Hermes and wants to run their own agent. The [first December homepage](https://github.com/switchroom/switchroom-web/blob/d00d1a2f3ec24ca1e9fff7f9d05ba680210fd490/src/pages/index.astro) led with a team. Pressing a key jumped past the switchboard. Neither the headline nor the interaction explained why someone would add Switchroom to Hermes. This is owner feedback. [GUESS] The same problem affects new visitors.
+
+**Decision.** Lead with one self-hosted agent. Credit Hermes for customisation, model choice and native chat. Explain Switchroom through a [job that outlasts the conversation](../jobs/entrust-ongoing-work.md#the-job). Its starter brings together isolated agents, task ownership in Linear and per-agent access. To take over the browser on Bot Desktop, mount and enable both [browser plugins](../../docs/camoufox.md#the-plugins) in the overlay. Show what happens when the brief changes, a writer needs narrower access or an analyst reaches a sign-in. Let a visitor try each example in place and choose when to open the full thread.
+
+**Trade-off.** We give up the broad team headline and an identical opening on every surface. Keep the team as an outcome. The repository can lead with how the distribution works. A short, occasional chat may be easier to run with plain Hermes. Avoid comparisons with other assistants unless we can demonstrate the same job under equivalent conditions. This changes the pitch, with no change to the protected jobs, release gates or anchor outcomes.
+
+**Revisit** if a first-time reader can repeat the features but cannot explain what Hermes supplies, where the long job lives or how to take back control. Ask them to try two keys, find the original issue and describe which agent has access. Check understanding before claiming an adoption improvement.
 
 ## Consequences
 
