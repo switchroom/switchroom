@@ -72,7 +72,7 @@ Check [every invariant](../invariants.md). Verify separate access for both speci
 | [Admission](../../tests/test_linear_guarded_admission_scenarios.py) | 33 | Assignment reaches a ready task, duplicate handling and stop ordering |
 | [Chat requests](../../tests/test_linear_chat_entrust_scenarios.py) | 56 | A second conversation can find existing work without creating a competing start |
 | [Takeover](../../tests/test_linear_takeover_scenarios.py) | 59 | Pause, refusal and missing confirmation during handoff |
-| [Reporting](../../tests/test_linear_reporting_contract_scenarios.py) | 12 | Instructions survive restart without duplicate delivery to the same task |
+| [Reporting](../../tests/test_linear_reporting_contract_scenarios.py) | 12 | The reporting instructions stay on the task after a bridge restart without a duplicate comment |
 
 To repeat C, use the [pinned source and scenario environment](../../AGENTS.md#what-ci-runs-and-how-to-reproduce-it-locally) at the tested revision. From the Switchroom root, with the environment active and the checkout in `agent-source`, run:
 

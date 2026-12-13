@@ -50,13 +50,14 @@ Watch whether a reviewer can answer without asking the author. The [proposed mea
 
 **Must**
 
+- Try the existing tools before proposing another way to check.
 - Distinguish what was built, what was published and what is running. Name each unknown.
 - Compare the target and every neighbour in scope with their own intended state. Include unchanged identity, access and working tools.
 - Let an independent reader repeat the check without relying on the author’s explanation. With missing evidence, withhold the conclusion.
 
 **Won’t**
 
-- Add a dashboard, ledger or score before testing the existing route.
+- Add a control panel, dashboard, ledger or confidence score.
 - Change release policy to make accounts agree, or expose private identities, credentials or deployment details in a public record.
 
 ## Prove it

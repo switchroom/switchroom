@@ -23,7 +23,9 @@ Someone who has to check every handoff may as well do the coordination themselve
 
 ## Outcomes
 
-These five slugs preserve the [successor decision](rfcs/successor-vision.md) and the [project-work amendment](rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning). The first four describe conditions for trust. The fifth asks whether a person can follow a project when several specialists are involved. All five baselines are unmeasured. No numeric targets or dates have been agreed. The checks below say what counts for an individual case.
+The [ProductOS template](https://github.com/mekenthompson/ProductOS/blob/0ce9d6c39e3e40df091c5e42dd7d90ee67c0b549/templates/product-spec.md#outcomes) normally caps this list at four. Switchroom keeps five. The [successor decision](rfcs/successor-vision.md) named four conditions for trust. The [project-work amendment](rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) added `works-your-projects` to ask whether a person can follow a project across several specialists. A reachable, isolated team can still leave that person chasing updates.
+
+All five baselines are unmeasured. No numeric targets or dates have been agreed. The checks below say what counts for an individual case.
 
 ### works-your-projects
 
@@ -50,15 +52,15 @@ I can change one specialist while the others keep working.
 
 I can pick up where I left off after a restart or move.
 
-- **Signal** · First-class surface hold rate. For each surface, count successful returns to the same specialist and job over attempted returns after a change. Check separately what share of previously working tools still complete their task. Losing either can force a rescue.
+- **Signal** · First-class surface hold rate. After a move, restart or runtime change, divide the surfaces on which the specialist still completes the job by all claimed surfaces. Keep untested surfaces visible. Check separately what share of previously working tools still complete their task. Losing either can force a rescue.
 - **Guardrail** · Run the checks on every claimed surface. A surviving file or a reply elsewhere proves little about the path the principal used.
 
 ### subscription-honest
 
 I can choose the plan an agent uses and know when the work cannot run on it.
 
-- **Signal** · Off-plan model-call rate. Count turns with any ungranted model charge over turns that call a model. A single such call disqualifies that turn from TUTR.
-- **Guardrail** · Never borrow another specialist’s login or switch silently to a metered route. An operator can explicitly grant a paid route for a named role.
+- **Signal** · Off-plan model-call rate. Divide turns billed to any ungranted model path by all turns in the same window. An off-plan call disqualifies an unsupervised turn from the trusted count.
+- **Guardrail** · Never borrow another specialist’s login or switch silently to a metered route. The principal must grant any paid route and explicitly opt the specific account into overage before it can exceed its plan.
 
 ## The customer model
 
