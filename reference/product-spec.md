@@ -9,7 +9,7 @@ last_reviewed: 2026-12-14
 
 ## The product, in one line
 
-Switchroom lets people run their own team of specialist Hermes agents, give each its own access and model plan, and follow longer work in Linear.
+Switchroom is an opinionated way to run your own Hermes agent for work that outlasts a chat, with a separate workspace per agent and a Linear issue you can come back to.
 
 ## North Star
 
@@ -66,7 +66,11 @@ I can choose the plan an agent uses and know when the work cannot run on it.
 
 **Last revised · 14 December 2026.** The [original interview](rfcs/successor-vision.md#context) described a team a person could text. The [later decision](rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) identified the harder part as following several projects without reading every conversation. Confidence **2/4**, directional. The principal and operator evidence comes from the same person. The public-adopter case remains a guess.
 
+**Who we’re trying to reach.** Someone who wants their own agent, has chosen Hermes for the freedom to customise it and now wants to give it a longer job. The question to answer is whether they can leave it with the work and still step in. A team becomes useful when the next specialist needs different access. This is the [positioning choice](rfcs/switchroom-positioning.md#amendment-14-december-2026-start-with-one-hermes-agent), not a finding about how many people want it.
+
 **Who does the work and pays.** The principal already pays for model access. When work outlasts a conversation, they chase several agents for updates. The operator runs the host and loses time checking which change landed, recovering broken neighbours and restoring access. The same person can do both jobs. [GUESS] A technical self-hoster will take on that operating cost to get stronger separation than a shared installation offers.
+
+**Why switch?** [GUESS] Someone comfortable with a single Hermes setup will keep it while short tasks fit in chat. The cost changes when they have to chase updates, separate a second agent’s access or take over a browser mid-task. Switchroom offers a starter configuration for those problems. It still takes a host, individual logins and time to set up. At the next adopter walkthrough, ask which part they already do easily and watch them try the rest before assuming the trade is worthwhile.
 
 **What they do.** The principal describes switching conversations and asking a specialist to take over. The operator checks the host when the release story sounds too good. They want to leave work running but worry about a lost instruction, a broken tool or an unexpected bill. Their familiar workaround is to stay in the thread or maintain a private setup. These are interview reports, with no independent observation of public adoption.
 
@@ -85,7 +89,7 @@ These checks are proposed for the product owner and the operator doing acceptanc
 
 ## How it functions, at a high level
 
-Each specialist runs separately with its own workspace, memory and credentials. The operator chooses a main model through Claude, ChatGPT, SuperGrok or Nous Portal and can choose different plans for other work. Grok can lead while another model handles coding. With Linear configured, the issue carries the human account of the work while Hermes runs it. Direct assignment also requires the [receiver](../docs/linear-setup.md#part-2-assign-from-linear). The [copy kit](copy-kit.md#proof-points) separates available configuration from proven behaviour.
+Hermes supplies the agent, model choice, skills and native chat. Switchroom gives each agent its own workspace, gateway and credentials, with [optional 1Password Connect](../examples/overlay-repo/README.md#secrets). Its starter lets you [choose a plan for each role](../docs/choose-your-plans.md#route-each-task-to-a-plan), so Grok can handle chat while another model codes. With [Linear configured](../docs/linear-setup.md), longer work has an owner and checkpoints on the issue while Hermes runs the task. On [Bot Desktop](../docs/camoufox.md#the-plugins), a person can take over a Firefox-based browser for a step such as sign-in and hand the tab back. The [copy kit](copy-kit.md#proof-points) gives the evidence and limits for each claim.
 
 ## The job index
 
