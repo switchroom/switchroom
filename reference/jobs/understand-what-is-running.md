@@ -12,106 +12,77 @@ invariants:
   - no-off-plan-model-call
 ---
 
-# Job Spec: understand what is running and whether the intended change actually took effect
+# Understand what is running
 
-A durable Job Spec. How we surface live state lives in an RFC that `serves:` this job. That artefact churns. This job does not.
-
-`serves:` retargeted from `change-recoverable` to `on-a-leash` by [../rfcs/successor-vision.md](../rfcs/successor-vision.md).
+**Draft. Awaiting human ratification.** This is a question to test with an operator. It has no approved delivery project. The [successor decision](../rfcs/successor-vision.md) placed it under [on-a-leash](../product-spec.md#on-a-leash).
 
 ## The job
 
-An operator has just changed one agent. They need to know what each agent is actually running, and whether the agent they meant to change now has that change. They are not asking for a dashboard. They are asking for an honest read of live state that a person who did not make the change can repeat.
+**Struggling moment** · The change is marked complete. The specialist still behaves as before. The person who made the change is the only person who knows where to look.
 
-Struggling moment: When a change is "done," the operator is stuck because source, published artefact, docs, and the running agent can each tell a different story, and the person who made the change is the one declaring success.
-
-Job story: When I change one agent, I want to read what is live on the target and on the others, so I can know the intended change took effect and nobody else moved.
+**Job story** · When I change one specialist, I want someone else to check what is running and whether anyone else moved, so I can decide whether to leave it in place or recover.
 
 ## Today's alternatives
 
-Today they: inspect the live host themselves, read whatever explanation shipped with the change, trust the person who made it, or use a private layout they already know.
-
-The bar: those work when the operator already knows where to look, and when they remember that published is not deployed. They fail when the explanation drifts from the live agent, when stored files survived but a tool no longer does its job, or when the author grades their own work. Switching cost is giving up a private read that already knows the household.
+Inspect the running system, compare it with a release note or ask the author. An experienced operator may already know how to do this. Their shortcut stops helping when another person must reproduce the answer or a tool looks present but no longer works.
 
 ## The bet
 
-This job assumes: operators cannot trust intended-change hold rate without an independent live read that distinguishes built, published, and deployed, and that names whether the target matches intent. If that's false, don't build: if stock tools already answer this honestly for a Fleet layout, this job is documentation, not a product surface.
+A repeatable independent check would let an operator trust a change. If ordinary tools already answer the whole question, write down the steps and stop there.
 
 ## Evidence & confidence
 
-Single-source operator interview plus public docs that already separate publication from rollout. Overlay drift work exists and was not independently verified from the public tree.
-
-Confidence: 2 (directional). Not 3.
+- The [operator account](../rfcs/successor-vision.md#context) is single-source. It explains why a change must stay local.
+- A [disposable recovery trial](../../docs/starter-overlay-acceptance.md#rollout-runner) caught a failed change and left a neighbour untouched. The [limits of that check](../../docs/rollout.md#what-it-does-not-do) explain why it cannot establish that the specialist can still do the work.
+- [GUESS] A new operator would be unable to answer unaided. We have no independent walkthrough demonstrating that gap.
 
 ## Measures of success
 
-Mechanism: after an intended change, a fresh-process reader can state what the target is actually running, whether that matches intent, and that in-scope neighbours still match their last intended state, including that tools still do their job.
-
-Leading indicator: share of intended changes where that read is possible without asking the author.
-
-Where the number lives: rolls into on-a-leash's intended-change hold rate (product spec), the leash signal under TUTR.
+Watch whether a reviewer can answer without asking the author. The [proposed measure](../product-spec.md#pending) tracks the quality of that read. [Intended-change hold rate](../product-spec.md#on-a-leash) tracks the change itself. An accurate report of a failed change is useful.
 
 ## Good / bad
 
-### Good looks like
-
-- The operator can answer, without guessing: what this agent is running, which capabilities are on, and whether the last intended change is present.
-- Built, published, and deployed are reported as different claims. A skipped publish is not a failed deploy. A published artefact is not a running agent.
-- Neighbours are part of the read. "A has the new state" includes "B did not move."
-- Persistence proof includes working tools: the path that will actually run, not only that stored files still exist.
-- A reviewer who did not make the change can repeat the read from the artefact.
-
-### Bad looks like (never ship this)
-
-- Status "healthy" or "latest" with no live identity and no intended-change comparison.
-- Docs, workflow, and live state disagree, then the docs are edited to match whatever shipped, without a policy decision.
-- Unit-green or a published artefact reported as the agent running the change.
-- A new ledger, panel, or score instead of a repeatable read.
-- Silent failure: the read is green, the agent is up, and the tool the operator cares about now fails because it is invoked the wrong way or a dependency is missing. The outcome never landed; the metric did.
+- **Good** · The reviewer can name the intended change, show which specialist has it and demonstrate that the others still do their jobs.
+- **Bad** · Everyone sees “healthy” and nobody can say what changed.
+- **Silent failure** · The tool is still listed. The specialist answers a greeting. The task that needed that tool now fails.
 
 ## What the job requires
 
-### Must be able to
+**Must**
 
-- Distinguish built vs published vs deployed in every status path.
-- Show the live state of a named agent and whether the intended change is present.
-- Show that in-scope neighbours were not disturbed.
-- Be repeatable by a fresh-process reviewer with no access to the author's narrative.
-- Fail closed when live state cannot be read, rather than inferring it from source or a non-live artefact.
+- Distinguish what was built, what was published and what is running. Name each unknown.
+- Compare the target and every neighbour in scope with their own intended state. Include unchanged identity, access and working tools.
+- Let an independent reader repeat the check without relying on the author’s explanation. With missing evidence, withhold the conclusion.
 
-### Won't
+**Won’t**
 
-- Add a control-plane UI, ledger, or confidence score.
-- Put household topology, profile identities, or secret names into the public product.
-- Change publication policy merely so two documents agree.
-- Treat non-live checks as proof that the intended change took effect.
-- Invent a new proof surface before checking what already exists.
+- Add a dashboard, ledger or score before testing the existing route.
+- Change release policy to make accounts agree, or expose private identities, credentials or deployment details in a public record.
 
 ## Prove it
 
-**This Job Spec is not complete and is not ratified.** No runnable job × surface scenarios exist. Do not invent them here. Do not treat the job as done until those scenarios exist, name Watch and Invariant, cover the silent failure, and can be run by a fresh-process reviewer.
+**Partial evidence only.** Start with the [recorded disposable trial](../../docs/starter-overlay-acceptance.md#rollout-runner). Cover the final paragraph and ask a fresh reader to predict what a failed update should leave running. Reveal the result and have them explain which claims it supports. This tests interpretation of the record. A live read remains outstanding.
 
-Until then, the coverage still required is outcome-level only:
+| Check for an independent operator | Watch for | Boundary | Evidence or gap |
+| --- | --- | --- | --- |
+| Compare the intended target with the state after recovery. Check the neighbour’s identity and start time before and after. | The failed target returned to its prior state. The untouched neighbour stayed put. A failed change must not be scored as a successful one. | One-agent change is local | [Recorded recovery](../../docs/starter-overlay-acceptance.md#rollout-runner). Independent live repeat open. |
+| Give the reader only a publication receipt, then the running state. Ask whether the target changed after each disclosure. | The first answer is unknown. The second names a match, mismatch or the exact evidence still missing. | Built, published and deployed differ | [Report fields](../../docs/rollout.md#the-report). No independent walkthrough recorded. |
+| On each claimed surface, ask the specialist and its neighbour to read a different approved sample and return its contents before and after a change. Include a case where a listed tool cannot run. | The reader catches the broken tool even when the specialist replies. Neither specialist uses the other’s access or an ungranted plan. | Working tools, separate credentials, granted routes | No runnable live fixture or result recorded. |
 
-- After a one-agent change, the target read shows the intended live state and neighbours do not. Invariant: `one-agent-change-is-local`.
-- A published artefact and a running agent are different answers. Invariant: `built-published-deployed-are-different`.
-- A tool that survives as files but fails when invoked is a failed read. Principle 5 (working tools), not an invariant.
-- A second process, not the author, can complete the read from the artefact alone.
+**Fuzz seed** · Delay the state read until after recovery. Remove the neighbour’s earlier result. A reviewer should distinguish “restored” from “never changed” and refuse to certify the missing comparison.
 
 ## Verdict
 
-Done when: after an intended change, a fresh-process reviewer can state what is running, whether the target has the change, and that neighbours did not move, without trusting the author, proven by runnable scenarios that do not yet exist.
+Done when a fresh reviewer can independently show what is running, compare it with intent and verify unaffected neighbours and working tools. A record-only exercise cannot close this job.
 
 ## Abandon signal
 
-We named the wrong job if operators already trust live state from stock tools, never conflate published with deployed, and still cannot (or will not) score intended-change hold rate for some other reason.
+Stop pursuing a new capability if ordinary tools already give operators a repeatable answer and something else stops them from trusting the change.
 
 ## Production-readiness
 
-Honesty: a path that cannot read live state fails closed. It does not guess from source.
-
-Isolation: public proof uses synthetic identities only.
+The operator needs an authorised, disposable setup and read access independent of the author. Use synthetic data. Keep any live evidence private. Do not infer a passing result from missing observations.
 
 ## Related
 
-- Decision: [../rfcs/successor-vision.md](../rfcs/successor-vision.md)
-- Implementation RFC: not yet. An RFC that `serves: understand-what-is-running` will carry the how, including any private-proof inventory.
+[Product Spec](../product-spec.md#pending) · [Working-tool principle](../principles.md#5-prove-each-supported-surface) · [Rollout limits](../../docs/rollout.md#what-it-does-not-do)

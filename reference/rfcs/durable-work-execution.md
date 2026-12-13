@@ -2,10 +2,125 @@
 title: Durable work execution
 serves: entrust-ongoing-work
 status: accepted-direction-implementation-unverified
-last_reviewed: 2026-10-26
+last_reviewed: 2026-12-14
 ---
 
-# RFC: durable work execution
+# Keep the same work when the conversation changes
+
+## Status
+
+| Field | Current record |
+| --- | --- |
+| Status | Direction agreed. Components exercised. Customer outcome and production readiness open. |
+| Owner and approver | The principal ratified the job and boundaries on 20 September 2026 and clarified takeover on 26 October. The public record names no rollout owner or release approver. |
+| Advances | [works-your-projects](../product-spec.md#works-your-projects) through [entrust-ongoing-work](../jobs/entrust-ongoing-work.md). Continuity and isolation remain constraints. |
+| Tracking | [Original decision](#decision-record) and [implementation notes](../../docs/linear-native-execution.md). Deployment work stays in its private tracker. |
+
+## TL;DR
+
+A principal should be able to interrupt a draft, change the brief in another conversation and find the corrected version in the agreed place. We expect fewer interrupted jobs to need reconstruction. A handoff must leave only one specialist able to complete the same action.
+
+## The Job
+
+[Entrust ongoing work](../jobs/entrust-ongoing-work.md#the-job) belongs to the person delegating it. The operator has to preserve access, stop decisions and evidence across the interruption.
+
+## How Users Fail Today
+
+These are failure paths identified in the [October review](#ux-outcome-review-2026-10-26), not observations of present-day customer frequency.
+
+- **A · Inspection.** A principal asks about an issue from chat. The earlier implementation could mistake the deployment label for a local profile and refuse to read the issue. The person was left to look it up themselves.
+- **B · Assignment.** A principal delegates an issue and leaves. The earlier path could save a blocked task without starting it. A separate activation was needed, so an apparently successful assignment still required supervision.
+
+## Competing Solutions
+
+[Manual coordination](../jobs/entrust-ongoing-work.md#todays-alternatives) keeps the person in control and works well for a short request. A tracker alone makes work visible but cannot tell whether an interrupted action actually happened. Running a second executor would introduce another place to stop or resume the work.
+
+## User Success Modes
+
+- **Behaviour** · Someone who missed the conversation can find the owner, the corrected result and any remaining action from the issue.
+- **Headline metric** · Use the [interrupted-work recovery measure](../product-spec.md#confirmed) for authorised ongoing work. Compare like entry routes and record unknown results separately. The original decision set no baseline, target or observation window.
+- **First two weeks after an authorised trial** · Proposed read, pending agreement. Compare interrupted jobs needing help with those completed unaided. Investigate every disagreement between the issue and destination. With no interruptions there is no recovery result.
+- **Commercial mechanism** · [GUESS] People who recover work unaided will return with another project. At a later 90-day review, check repeat delegation among exposed principals. This open-source distribution has no approved price, revenue prediction or paid cohort. Do not backfill one.
+
+## User Failure Modes
+
+| Failure | Experience | Suspected cause | Detection and response |
+| --- | --- | --- | --- |
+| Hard | I assign work and nothing starts. | Admission stalls. | Look for actual execution or an explained wait. Hold the affected route. |
+| Soft | I have to repeat my correction. | The note reached the issue but missed the owner. | Compare the next revision with the brief. Fix delivery before expanding. |
+| Silent | The issue closes on yesterday’s draft, or the change happens twice. | A receipt substitutes for readback or a retry repeats an effect. | Check the destination and revision history. Stop affected work and reconcile. |
+| Adoption | I keep a parallel list and constantly ask for updates. | The owner or next step is hard to find. | Ask a fresh reader to reconstruct the state. If accurate records still require supervision, revisit the bet. |
+
+## Guardrails
+
+Run the [principle checks](../principles.md#applying-the-principles). Can the person delegate without extra activation? Does a short question stay a conversation? Are findings in this RFC or the release record? Has an independent reader verified the destination? Did each claimed surface and tool work after interruption?
+
+Check [every invariant](../invariants.md). Verify separate access for both specialists, unchanged unrelated agents and no ungranted model calls. Distinguish build, publication and running revision. Keep deployment identities and live evidence private. A failed check blocks expansion. Require bounded retries, an agreed concurrency limit and a recovery owner before a trial.
+
+## Solution Space
+
+**Must** preserve the earliest unfinished step, the latest authorised instruction and an accountable owner. **Must never** infer access from a forwarded message, revive stopped work on reconnect or repeat an uncertain action. **Free to vary** how milestones are worded, when updates are batched and how a person finds evidence. The [operating contract](#operating-contract) records earlier implementation constraints.
+
+## Evidence
+
+- **A and B · Single-source problem evidence.** [Decision and review at the original revision](https://github.com/switchroom/switchroom/blob/01a394622492949053248048396386cea96d0d6c/reference/rfcs/durable-work-execution.md#ux-outcome-review-2026-10-26). Strong enough to test the failure paths. No frequency or market estimate.
+- **C · Component evidence, 14 December 2026.** Local run at [Switchroom b8cc583](https://github.com/switchroom/switchroom/tree/b8cc583278ce544f64bc1f4517211e874b4dda40) with [pinned Hermes 8dc92f0](https://github.com/switchroom/switchroom/blob/b8cc583278ce544f64bc1f4517211e874b4dda40/release/agent-image-manifest.json). All 160 scenarios below passed with synthetic inputs. They exercise native tasks with controlled integrations.
+- **D · Missing evidence.** [Client and background-effect limits](../../docs/linear-native-execution.md#evidence-boundaries). No outcome rate, commercial confidence or release approval follows from C.
+
+| Suite | Passing | What it checks |
+| --- | ---: | --- |
+| [Admission](../../tests/test_linear_guarded_admission_scenarios.py) | 33 | Assignment reaches a ready task, duplicate handling and stop ordering |
+| [Chat requests](../../tests/test_linear_chat_entrust_scenarios.py) | 56 | A second conversation can find existing work without creating a competing start |
+| [Takeover](../../tests/test_linear_takeover_scenarios.py) | 59 | Pause, refusal and missing confirmation during handoff |
+| [Reporting](../../tests/test_linear_reporting_contract_scenarios.py) | 12 | Instructions survive restart without duplicate delivery to the same task |
+
+To repeat C, use the [pinned source and scenario environment](../../AGENTS.md#what-ci-runs-and-how-to-reproduce-it-locally) at the tested revision. From the Switchroom root, with the environment active and the checkout in `agent-source`, run:
+
+```sh
+for suite in guarded_admission chat_entrust takeover reporting_contract
+do
+  python scripts/run-linear-scenarios.py --agent-source agent-source \
+    --pattern "test_linear_${suite}_scenarios.py" || exit 1
+done
+```
+
+### Surface matrix
+
+Use only an authorised disposable project. For each route, run the [same draft and correction checks](../jobs/entrust-ongoing-work.md#prove-it). Save the entry point, running revision, original request, changed brief, observed owner, destination revision history, result and missing evidence in the private trial record.
+
+| Start | Follow up | Required setup | What remains open |
+| --- | --- | --- | --- |
+| Linear assignment | Telegram, Slack and Hermes Desktop separately | [App and receiver](../../docs/linear-setup.md#part-2-assign-from-linear) | Real assignment to final delivery, including delayed duplicate events |
+| Telegram, Slack and Hermes Desktop separately | Linear, same chat, then each other chat on separate runs | [Chat-started work](../../docs/linear-setup.md#part-1-chat-started-work) and receiver for inbound tracker events | Worker acts on the correction. A queued message alone fails. |
+| Each authorised chat with another owner active | Request takeover, then stop and restart | [Explicit agent-to-agent setup](../../docs/linear-setup.md#part-3-handoff-between-two-agents) | Previous work actually ceases before the replacement writes. Unconfirmed takeover stays held. |
+
+## Bets & Risks
+
+- **Critical** · [GUESS] A readable issue reduces rescues. Compare issue accuracy with actual recovery at the first trial review and again after 90 days. If people still need to relay the brief, revisit the handoff.
+- **Supporting** · The native work history can support useful updates. C provides partial evidence.
+- **Risk** · Duplicate external effects have unknown likelihood and potentially irreversible cost. Hold ambiguous actions and inspect the destination before resuming.
+
+## Rollout
+
+This is a proposed sequence for closing evidence gaps. Publishing source does not open a customer trial.
+
+| Phase | Exposure | Exit or rollback |
+| --- | --- | --- |
+| Disposable acceptance | Synthetic work, configured routes only | Require all claimed journeys, working tools and unaffected neighbours. On uncertainty stop admission and preserve evidence. |
+| Private trial | Only with a named owner, explicit opt-in and readiness review | Record actual exposure and the two-week decision privately. Revert the affected configuration on a guardrail failure using [recovery steps](#rollback-and-operability). |
+| Wider release | No commitment, date or price agreed | Require human review of measured outcomes, limits and recovery evidence before widening. |
+
+## Open Questions
+
+Before any trial the product owner needs to agree the cohort, scoring window and decision threshold. The operator needs to confirm which real routes can be tested, the concurrency bound and who can restore service. No trial date is recorded.
+
+## Related
+
+[Current implementation boundaries](../../docs/linear-native-execution.md) · [Original sequence](#revised-delivery-sequence) · [Remaining acceptance criteria](#capability-and-proof-gaps)
+
+---
+
+The following decision and October review preserve the original scope and reasoning. Read implementation statements there as historical. The [evidence above](#evidence) describes subsequent checks.
 
 ## Decision record
 
@@ -142,7 +257,7 @@ Operators must be able to identify the exact failed boundary and next action fro
 
 ## Product contract checks
 
-- **Outcome:** advances `there-when-you-reach` through continuity and the linked job; control also supports `on-a-leash` without changing its definition.
+- **Outcome** · The [project-work amendment](switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) moved this job to `works-your-projects`. It still has to meet `there-when-you-reach` and `on-a-leash`.
 - **Principles:** agents do the work, humans grant scope; fewer surfaces to supervise; native mechanisms before new machinery; evidence over success claims.
 - **Invariants:** no shared credentials, no neighbouring-agent disturbance, no conflation of built/published/deployed, no off-plan model calls, no private deployment identity in this tree.
 - **Not shipped:** this accepted direction does not assert an implemented capability or add default-enabled integration behavior.

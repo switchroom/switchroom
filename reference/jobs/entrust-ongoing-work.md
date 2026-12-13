@@ -12,130 +12,84 @@ invariants:
   - public-image-has-no-deployment-identity
 ---
 
-# Job Spec: entrust ongoing work without losing control
+# Entrust ongoing work without losing control
 
-`serves:` retargeted from `there-when-you-reach` to `works-your-projects` by the 2026-11-15 amendment in [../rfcs/switchroom-positioning.md](../rfcs/switchroom-positioning.md). The job statement is unchanged.
+**Job agreed. Outcome still open.** The [decision](../rfcs/durable-work-execution.md#decision-record) establishes the mandate. The [project-work amendment](../rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) changed which outcome this job serves. It kept the same promise to the person doing the work.
 
 ## The job
 
-**Struggling moment:** When work begins in Linear or a chat and later outlasts that conversation, the principal cannot easily tell who is working, continue with another agent, or recover after a restart. They get bookkeeping refusals instead of an agent checking the actual work.
+**Struggling moment** · I asked for a change before leaving my desk. On my way home I spotted a mistake in the brief. If I ask again, will someone correct the existing work or start another copy?
 
-**Job story:** When I assign an outcome in Linear or ask an agent in chat to work on or take over an issue, I want the agent to check existing work and manage its execution, so I can collaborate wherever I am without coordinating workers or losing durable progress.
-
-**User clarification, 2026-10-26:** Linear assignment and requests in Telegram, Slack, or Desktop are equal entry points. An explicit request to take over an issue authorizes coordination within the requested scope. Inspect actual active work before deciding how to proceed; do not refuse inspection because of an old owner or a missing tracking link. The user wants fewer steps and reliable longer-running work, with meaningful outcomes and projects visible in Linear.
-
-## The experience
-
-1. **Entrust from Linear:** delegate an issue to a configured Hermes agent. The agent acknowledges, checks for existing execution, and begins or continues the authorized work. Assignment must not leave the user with an unexplained blocked task or a separate activation ceremony. Capacity and genuine dependencies can delay execution; the agent explains the wait.
-2. **Entrust from chat:** ask an agent to do work or take over an issue in ordinary language. It reads the issue and checks the actual task and worker state. It continues existing work, arranges an authorized handoff, or starts the remaining work when no executor exists. Ask which issue or outcome only when genuinely ambiguous; do not ask the user to repeat the takeover instruction as permission.
-3. **Continue wherever convenient:** discuss, change direction, or request progress from another supported surface. Opening that conversation does not itself stop work or launch another worker. Instructions reach the existing executor; authorized progress recipients receive meaningful updates.
-4. **Work on longer outcomes:** the agent maintains the appropriate Linear issue and finite project, including milestones, dependencies, blockers, and evidence. Internal steps remain native execution details. Short questions and bounded commands need no issue. If short work grows, checkpoint the completed part and continue only the remainder durably.
-5. **Interrupt and return:** after a worker or gateway restart, the agent reconciles actual work and external results and continues within the original scope. The user does not reconstruct the plan or repeat completed actions.
-6. **Stop or finish:** Stop reaches the actual work, remains effective after restart, and reports unresolved effects honestly. An explicit authorized resume or takeover can continue stopped work after inspection; a delayed event cannot. Completion means the agreed outcome reached its destination, with evidence in Linear and the conversation.
-
-### What takeover means
-
-Inspection, discussion, and tracking do not themselves transfer execution. After an explicit work/takeover request:
-
-| What the agent finds | Expected experience |
-| --- | --- |
-| This agent already has active work | Continue that work and apply the new instruction; no second executor. |
-| Another agent has active work | Arrange a handoff through supported native controls and authorized agent communication. Preserve the checkpoint and wait for the old executor to stop before replacement execution. The user need not relay the checkpoint between agents. |
-| Work is queued or recoverable | Inspect the existing task, priority, dependencies, and recovery state; keep one execution rather than creating another card. |
-| Work is stopped or blocked | Inspect the reason and current instruction. An explicit authorized resume/takeover can proceed when its prerequisites are satisfied; preserve any newer Stop. Report a specific remaining blocker. |
-| No active execution exists, including a stale or legacy record | Reconcile saved progress and effects, then start only the authorized remainder. Preserve history; an old label alone is not a blanket refusal. |
-| The outcome is already complete | Explain the result. Start a separately requested increment only when there is new authorized work. |
-| A previous effect or owner cannot be verified | Continue inspection and unaffected work. Hold only the operation that risks duplicate execution or an uncertain effect, and state the fact needed to resolve it. |
-
-One executor is accountable for a given execution scope at a time. Independently scoped project deliverables can run concurrently; takeover does not require moving every internal task into a single worker.
+**Job story** · When I give a specialist work that will outlast this conversation, I want to steer, hand over or stop the same work from wherever I am, so I can leave and come back to a result I can check.
 
 ## Today's alternatives
 
-Today the principal follows separate chat threads, manually translates progress into a tracker, restarts interrupted work, or remains present to prevent mistakes. The bar is less supervision without losing the direct control those workarounds provide. A second mandatory interface to maintain would not beat that alternative.
+Stay in the conversation until the job finishes. Copy updates into the project by hand. On return, ask each specialist what happened before deciding whether it is safe to start again. These workarounds cost attention, but the person stays in control. A new place to monitor would cost them more.
 
 ## The bet
 
-This job assumes principals will delegate ongoing work when its ownership, decisions, progress, and completion remain trustworthy across interruptions and interfaces. If they still prefer to supervise every step after those properties are proven, the proposed autonomy is not the progress they hired.
+People will leave the work if they can find its owner, change their mind and trust the result after an interruption. Losing the ability to stop a consequential action would make the saved time worthless.
+
+## Evidence & confidence
+
+- The [original decision and clarification](../rfcs/durable-work-execution.md#decision-record) come from one operator who also delegates work. They establish the need to start and take over work in ordinary language.
+- The [outcome review](../rfcs/durable-work-execution.md#ux-outcome-review-2026-10-26) identified cases where assignment stalled or inspection failed. It reviewed a proposed approach and source behaviour.
+- [GUESS] Other people will leave work unattended once control is reliable. The [current evidence](../rfcs/durable-work-execution.md#evidence) cannot tell us that yet.
 
 ## Measures of success
 
-Mechanism: durable ownership and reconciled progress let the principal leave execution without reconstructing context. Leading indicators: work resumes without human reconstruction; steering changes the existing work rather than creating a competing execution; delivered results match the agreed destination.
-
-The job metric is the share of interrupted approved outcomes recoverable without reconstruction or duplicate effects. It rolls into **works-your-projects** and its readable-issue rate, supporting trusted unsupervised turns. The cross-surface and restart cases must still meet **there-when-you-reach**'s bar. Baseline and target are unmeasured; instrumentation belongs in the RFC.
+Watch for a person returning through a different conversation and correcting the work without restating the brief. The [job metric](../product-spec.md#confirmed) counts recoveries without reconstruction or duplicate effects. Compare the record with the destination to test [readable issues](../product-spec.md#works-your-projects). A clear but wrong update still fails.
 
 ## Good / bad
 
-**Good looks like:**
-
-- Either Linear delegation or an ordinary chat request leads to the same managed work, without a second setup step.
-- A takeover request gets a live work check and an actionable outcome, not a refusal based solely on an old owner or tracking record.
-- The principal can see what is owned, progressing, waiting, or complete without asking each worker.
-- A decision made through one supported interface governs the same work reached through another.
-- Independent work progresses together while genuine dependencies and permissions remain enforced.
-- Interrupted work recovers safely; stopped work stays stopped; uncertainty becomes an actionable blocker.
-- Completion includes evidence that the requested result reached its intended destination.
-
-**Bad looks like:**
-
-- An assignment only creates a blocked card and the user has to activate it elsewhere.
-- A valid issue read fails because the container's agent name and native profile name differ.
-- The agent refuses to inspect work, asks for magic wording, or makes the user shuttle context between agents.
-- Parallel workers duplicate ownership, overwrite each other's changes, or turn retries into repeated external actions.
-- A second interface starts another executor instead of steering the existing one.
-- The principal must move every internal task or approve routine steps already within the agreed remit.
-- Agents expand maintenance into unapproved product work or spend outside granted model routes.
-- **Silent failure:** the record says complete, but the result was not delivered, the cancellation was lost, or the work never resumed after an interruption.
+- **Good** · A fresh reader can say who owns the work, what changed and what happens next. The correction appears where the principal asked for it.
+- **Bad** · The principal has to activate an assignment again, relay a checkpoint between specialists, repeat permission, or reconcile competing copies.
+- **Silent failure** · The issue closes, but yesterday’s draft is still at the destination. Another version of the same failure is a stop that appears to succeed until the work quietly resumes.
 
 ## What the job requires
 
-**Must be able to:**
+**Must**
 
-- Read an authorized issue and inspect live work without requiring an execution claim or new task.
-- Accept an assignment or an explicit chat work/takeover request, resolve existing execution, and coordinate its continuation without duplicate workers.
-- Preserve an accountable owner, authorized scope, decisions, evidence, and a recoverable next action for ongoing work.
-- Reconcile actual execution and external effects before continuing after interruption.
-- Apply steering and stop requests to the owned work and its descendants without exceeding permissions.
-- Expose meaningful progress and exceptions while retaining detailed internal evidence.
-- Verify results at the destination agreed when the work began.
+- Inspect current work on request, even when the recorded owner is stale or the link is missing. Ask for clarification only when the intended work is ambiguous.
+- Treat assignment and a direct request as equal ways to begin. A request to take over authorises coordination within that scope. Inspection alone leaves ownership unchanged.
+- Continue active work once. Before replacement, confirm the previous owner has stopped. Preserve the decisions and evidence. For work that is queued, blocked or already complete, explain what remains. Start only the authorised remainder.
+- Keep milestones, dependencies, blockers and the next action visible. Separate deliverables can run together. When a short request grows, carry forward what is already done.
+- Apply changes and stops to the work and its delegated parts. On return, check actual effects first. Hold only the uncertain action and explain what would resolve it.
+- Verify delivery at the agreed destination and report it to the authorised audience. Catch up missed updates without repeating completed work.
 
-**Won't:**
-- Require the principal to manage internal worker bookkeeping.
-- Turn a saved record or a passing component test into a claim of recovered or delivered work.
-- Share credentials or collapse independently isolated agents into a common execution identity.
-- Infer authorization for new scope, privileges, or spending from task persistence.
+**Won’t**
+
+- Make a person manage internal tasks, turn every question into an issue or relay handover notes.
+- Treat an old instruction as permission to undo a later stop, expand scope, incur new costs or borrow another specialist’s access.
+- Infer delivery from an internal success message.
 
 ## Prove it
 
-**Evidence status: not yet outcome-validated.** Component scenarios exist, but they do not establish the end-to-end experience below. The following are required acceptance cases, not claims of passed client tests. The [delivery RFC](../rfcs/durable-work-execution.md) owns implementation and evidence links; it must replace these gaps with real paths and results before capability completion.
+Use the [surface matrix and setup](../rfcs/durable-work-execution.md#surface-matrix) in a disposable project. Agree on a private draft destination with visible revision history. Give the reviewer access to the result and the issue, without the initiating conversation. The examples are test instructions, not customer quotes.
 
-| Outcome case | What must be observed | Status |
-| --- | --- | --- |
-| Linear assignment | Delegate an authorized issue; observe acknowledgement and native execution without a second activation. Duplicate delivery and reconnect preserve the same work. | To validate |
-| Chat-origin work, each of Telegram, Slack, and Desktop | Give a longer outcome; the agent creates/reuses appropriate Linear tracking and starts one native execution. A short question remains a normal conversation. | To validate on each surface |
-| Takeover, each chat surface | Request takeover of an existing issue with active same-agent work, active other-agent work, no live worker, and retained legacy history. Observe actual inspection, continuation or handoff, preserved evidence, and no overlapping replacement. | To validate on each surface |
-| Cross-surface follow-up | Start from Linear and follow up in chat; start from chat and follow up through Linear and a different chat surface. The instruction reaches the existing work, with no duplicate worker or requirement to return to the origin. | To validate across claimed routes |
-| Stop and explicit resume/takeover | Stop running and queued work, including during initial assignment and handoff; restart; send delayed events. Stopped work stays stopped. A later authorized request resumes only after inspecting current state. | To validate on each claimed interface |
-| Interruption and uncertain effects | Interrupt a worker and gateway, including after a consequential action but before acknowledgement. Reconcile actual processes and destination state; recover without human reconstruction, duplicate effects, or a false completion claim. | To validate |
-| Project continuity | Deliver several scoped outcomes in one finite project. Progress, dependencies, blockers, and final evidence stay visible without exposing every internal task or requiring the user to reconcile trackers. | To validate |
-| Narrow failure and reporting catch-up | With an old uncertain effect, a notification outage, or another active owner, authorized reads/discussion and unrelated work still succeed. Reporting catches up without relaunching work or repeating milestones. The response identifies any affected operation and next action. | To validate |
+| Try this | Watch for | Boundary | Coverage |
+| --- | --- | --- | --- |
+| Ask a short question. Then request a draft of a launch note, pausing for the launch day. Repeat the assignment while it waits. | Only the longer job needs tracking. One owner acknowledges it. There is one draft and no extra activation. | One accountable owner | [Admission checks](../rfcs/durable-work-execution.md#evidence), client proof open |
+| In another conversation say “Use Friday instead of Thursday.” Ask a fresh reader who owns it and what happens next. | The same work changes. The reader agrees with the active specialist. Open the destination and check for Friday. An unchanged draft fails even if the issue closed. | Evidence matches the claim | Worker consumption and delivery open |
+| Ask who owns it, then explicitly ask another specialist to take over. Repeat with the same owner, a stale record, a blocked job and a completed draft. | Inspection never transfers ownership. The former owner stops before replacement. Only unfinished work resumes. A completed draft stays untouched. | No shared credentials | [Handoff checks](../rfcs/durable-work-execution.md#evidence), live handoff open |
+| Stop while waiting, during handoff and while writing. Interrupt the owner, return, then replay the older request. Finally request a fresh resume. | No delayed work after stop, including delegated work. Unresolved effects are visible. Only the later authorised resume can continue. | Local changes, granted scope | Ordering checks only |
+| Interrupt after saving but before the reply arrives. Hide the save receipt, then restore access to the destination. | Inspect the result before retrying. No second save of the same change. With an uncertain result the person sees the specific blocker and can still ask questions. | Delivery evidence, no off-plan calls | Recovery open |
+| Request a separate checklist and a review dependent on the draft. Interrupt updates, then reconnect. | Independent work continues. The review waits for its input. The project catches up once with a useful checkpoint for each deliverable. | Unaffected work stays local | Project and notification proof open |
 
-Linear cases apply when the optional integration is configured. Each case must preserve the job's listed invariants; proof includes unchanged neighbouring agents, credential isolation, granted model routes, and a verified destination result. Recovery must leave tools usable on every claimed surface.
-
-Fuzz dimensions: duplicate and out-of-order instructions, notification outages, stale ownership, process death, permission denial, ambiguous remote outcomes, shared-resource conflicts, and missing recovery evidence. Assertions must include unaffected neighbouring agents and unchanged credential boundaries.
+**Fuzz seed** · Change the order of the correction, handoff, stop and delayed acknowledgement. Retry from another surface with access withdrawn. Inspect both the revision history and the old owner’s activity. A quiet conversation alone proves nothing.
 
 ## Verdict
 
-Done when the principal can leave approved ongoing work, steer or stop it through every claimed interface, and receive the verified destination result after interruption without reconstructing progress, duplicate consequential actions, or lost control. Each claimed surface needs its own outcome evidence.
+Pass only when the principal can leave, steer or stop the work and return to the verified result on every claimed route without reconstruction or duplicate effects. The fresh reader must agree with what actually happened. Missing evidence leaves the route open.
 
 ## Abandon signal
 
-We named the wrong job if trustworthy continuity and control are available but principals still reject leaving execution to the agent because their desired progress requires continuous participation.
+Reconsider this job if people who can reliably take back control still supervise every step because participating throughout is the progress they want.
 
 ## Production-readiness
 
-Bound resource admission and retries; preserve evidence through cleanup; contain changes to the named agents; retain stop decisions across restarts; fail closed on uncertain ownership or side effects. Do not silently broaden billing routes. Recovery proof must include usable tools, not only surviving data.
+The operator checks limits on concurrent work and retries, retained stop decisions, usable tools after recovery, and access and billing boundaries. Keep the evidence through cleanup. A missing owner, unresolved side effect or unverified neighbour blocks the affected claim. See [rollout and recovery](../rfcs/durable-work-execution.md#rollout).
 
 ## Related
 
-- [Product spec](../product-spec.md)
-- [Delivery RFC and ratification record](../rfcs/durable-work-execution.md)
+[Product Spec](../product-spec.md) · [Delivery and evidence](../rfcs/durable-work-execution.md) · [Invariants](../invariants.md)
