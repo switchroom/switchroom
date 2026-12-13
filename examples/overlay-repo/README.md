@@ -221,6 +221,7 @@ From a checkout of this repository:
 
 ```bash
 # 1. Copy the overlay into your own repository.
+SWITCHROOM_SOURCE="$PWD"
 cp -r examples/overlay-repo ~/my-fleet-overlay
 
 # 2. Pull the digest set in HERMES_FLEET_IMAGE before inspecting it.
@@ -282,8 +283,13 @@ docker compose -f compose.yaml -f compose.sidecars.yaml up -d --force-recreate o
 # 8. Run the file checks as the agent, including a temporary workspace write.
 docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --entrypoint python3 \
   -v ./vendor/hermes-fleet:/opt/switchroom/fleet:ro \
+  -v "$SWITCHROOM_SOURCE/scripts/switchroom-doctor.py:/opt/switchroom/fleet/scripts/switchroom-doctor.py:ro" \
   ops /opt/switchroom/fleet/scripts/switchroom-doctor.py --config /etc/hermes/config.yaml --check-files
 ```
+
+Step 8 uses the setup script from this checkout so the workspace check also
+runs with older images. The pinned plugin sources remain unchanged. Look
+for `workspace: writable` before handing the agent work.
 
 The renderer and the setup check read YAML with PyYAML or, inside the agent
 container, with the `ruamel.yaml` the Hermes image ships; they need nothing
@@ -293,7 +299,7 @@ only to see that a login exists. `secrets/` and `vendor/` are in `.gitignore`.
 
 The setup check prints `<default>: on` or `<default>: off: <reason>` for every
 default in the contract. Missing credentials are reported, not fatal: it exits
-0. It exits 1 only for a contract problem, such as a model provider outside
+0. It exits 1 for a failed workspace write or a contract problem, such as a provider outside
 `--granted` or disk cleanup in a deleting mode. Inside the agent container, add
 `--check-files` to also require the login files, the mounted plugins, the skill
 pack and the 1Password mapping. That mode adds one `coding-clis.<cli>` line per

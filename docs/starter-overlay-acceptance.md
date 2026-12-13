@@ -306,7 +306,8 @@ has no egress.
 
 A disposable two-agent Compose run used the published image for
 [`b40ba3a`](https://github.com/switchroom/switchroom/actions/runs/49170268506)
-with its pinned plugin sources and the proposed starter changes. Networking
+with its pinned plugin sources and the new starter and setup script. The image
+revision label was `75eb7fd`. Networking
 was disabled and no credentials or external services were used.
 
 Before the change a fresh workspace was owned by root, mode 0755. The agent
