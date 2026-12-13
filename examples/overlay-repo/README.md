@@ -204,6 +204,19 @@ listed name. It prints names, never values or references.
 
 ## Quick start
 
+The published Fleet image runs as UID and GID `1000:1000` inside the
+container. Leave `HERMES_UID` and `HERMES_GID` unset in your shell and
+Compose `.env` file, even if your host account uses different IDs. These
+overrides can change the user that prepares the skills directory without
+changing the image's runtime user. In a fresh install with `1301:1302`,
+the skills helper failed before the agent started.
+
+If a skills helper fails with a permission error, check the resolved
+`user` for that service in `docker compose config`. Clear any overrides
+and compare the owners of the state and workspace volumes with the image
+user before retrying. Back up any existing work before correcting ownership.
+Keep the agent unprivileged.
+
 From a checkout of this repository:
 
 ```bash
