@@ -30,7 +30,7 @@ Stay on the old version, try the improvement on a separate installation or redo 
 
 ## Evidence & confidence
 
-The operator set this priority on 14 December 2026. The [recovery trial](../../docs/starter-overlay-acceptance.md#rollout-runner) shows a failed change can be reversed. It leaves actual use of the new capability open.
+The operator confirmed this [priority](../product-spec.md#confirmed). The [recovery trial](../../docs/starter-overlay-acceptance.md#rollout-runner) shows a failed change can be reversed. It leaves actual use of the new capability open.
 
 ## Measures of success
 
