@@ -369,6 +369,17 @@ class HealthAndRollbackTests(unittest.TestCase):
         self.assertTrue(report["agents"]["alpha"]["already_current"])
         self.assertNotIn("alpha", [s for s, _ in docker.recreated()])
 
+    def test_inspection_error_on_current_agent_identifies_the_failed_step(self):
+        docker = FakeDocker()
+        docker.containers["alpha"].update(image_id=NEW_ID, image_ref=NEW)
+        with mock.patch.object(rollout, "wait_healthy", side_effect=subprocess.TimeoutExpired(["docker"], 30)):
+            code, report = self.roll(docker)
+        self.assertEqual(code, rollout.EXIT_FAILED)
+        self.assertEqual(report["failed_agent"], "alpha")
+        self.assertIn("TimeoutExpired", report["failure_reason"])
+        self.assertFalse(report["rolled_back"])
+        self.assertEqual(docker.recreated(), [])
+
     def test_unhealthy_current_agent_blocks_rollout_without_recreating_anything(self):
         for health in ("unhealthy", None):
             with self.subTest(health=health):

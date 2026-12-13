@@ -420,7 +420,10 @@ def rollout(docker: Docker, plan: Plan, *, timeout: float, poll: float, pull: bo
     for index, name in enumerate(plan.order, 1):
         if previous[name]["image_id"] == target_id:
             # A matching digest alone cannot establish gateway health.
-            health = wait_healthy(docker, name, target_id, timeout, poll, clock)
+            try:
+                health = wait_healthy(docker, name, target_id, timeout, poll, clock)
+            except Exception as exc:  # As in recreate_and_wait, Docker errors fail this step.
+                health = {"ok": False, "reason": f"health wait failed: {type(exc).__name__}: {exc}"}
             report["agents"][name] = {**health, "already_current": True}
             if not health["ok"]:
                 log(f"{name}: already on target but FAILED: {health['reason']}")
