@@ -92,6 +92,7 @@ def full_container_root(base: Path, env: dict, *, plugins: bool = True, skills: 
                         cli_login: bool = True, plans=(), pooled=(), api_keys=()) -> Path:
     root = Path(base) / "root"
     root.mkdir(parents=True, exist_ok=True)
+    (root / HERMES_HOME.lstrip("/") / "workspace").mkdir(parents=True, exist_ok=True)
     if plugins:
         for directory, name in PLUGINS:
             write(root / directory / name / "plugin.yaml", f"name: {name}\n")

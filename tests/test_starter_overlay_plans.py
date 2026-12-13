@@ -237,7 +237,7 @@ class SubscriptionPlanTests(unittest.TestCase):
         variable, value = self.sd.NOUS_GATEWAY_GUARD
         self.assertEqual(compose["x-hermes-agent"]["environment"][variable], value)
         for name, service in compose["services"].items():
-            if name.endswith("-skills-init"):
+            if name.endswith(("-skills-init", "-workspace-init")):
                 continue
             with self.subTest(agent=name):
                 self.assertEqual(service["environment"][variable], value)
