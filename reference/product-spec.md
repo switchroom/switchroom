@@ -97,6 +97,8 @@ Hermes supplies the agent, model choice, skills and native chat. Switchroom give
 
 **[works-your-projects](#works-your-projects)** · [Entrust ongoing work](jobs/entrust-ongoing-work.md). Watch whether the principal can leave and return without rebuilding the brief. Divide interrupted approved outcomes recovered without reconstruction or duplicate effects by all interrupted approved outcomes. Check the issue against the recovered result to see whether readable-issue rate moves too. Both measures are unmeasured. The job is agreed. Full outcome acceptance remains open.
 
+**[on-a-leash](#on-a-leash)** · [Adopt Hermes improvements safely](jobs/adopt-hermes-improvements.md). Measure time to verified use alongside the intended-change hold rate. The operator confirmed the priority on 14 December 2026. Full upgrade and recovery acceptance remains open.
+
 ### Pending
 
 **[on-a-leash](#on-a-leash)** · [Understand what is running](jobs/understand-what-is-running.md) is a draft awaiting human ratification. The proposed leading measure asks what share of changes a fresh reviewer can assess unaided. A correct diagnosis of failure counts as a successful read and a failed change.

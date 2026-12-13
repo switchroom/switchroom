@@ -1,6 +1,6 @@
 ---
 title: Switchroom product principles
-last_reviewed: 2026-09-12
+last_reviewed: 2026-12-14
 ---
 
 # Switchroom product principles
@@ -92,6 +92,15 @@ One successful surface does not prove the other. Persistence includes **working 
 - Bad: "Telegram worked, so Slack and Desktop are done."
 - Bad: a new public acceptance harness that duplicates private rollout checks we never read.
 
+## 6. Stay close to upstream
+
+Prefer native Hermes functionality, then configuration and existing extension points, then plugins, skills and add-ons, then Switchroom infrastructure, containers and sidecars. Keep Hermes core modifications minimal and only where necessary.
+
+### Check
+
+- Can an operator [adopt the next Hermes improvement](jobs/adopt-hermes-improvements.md) without rebuilding the setup?
+- For each core exception, what gap requires it, which regression test proves the need and what would let us remove it?
+
 ## Applying the principles
 
 Before you open a PR, ask:
@@ -101,6 +110,7 @@ Before you open a PR, ask:
 3. **Artefact test:** did learning land in the spec or RFC, not a new ledger?
 4. **Claim test:** does the proof match built vs published vs deployed, and is the reviewer independent?
 5. **Surface test:** did every claimed surface and working-tool path get proven?
+6. **Upstream test** · Did we use the least invasive option that meets the job, with a justification, regression test and removal condition for any core change?
 
 If you cannot answer yes, you are not done.
 

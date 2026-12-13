@@ -10,6 +10,7 @@ No. The person asked for the document to change. Here is how to follow that deci
 | What did the person hire us to do? | [Entrust ongoing work](jobs/entrust-ongoing-work.md#prove-it) | Change the brief midway. Inspect the destination after an interruption. |
 | How far have we got? | [Delivery RFC](rfcs/durable-work-execution.md#evidence) | Compare a passing component check with the client journey still to prove. |
 | What may we tell an adopter? | [Copy kit](copy-kit.md#proof-points) | Match the claim to the audience, version and evidence. |
+| Can I adopt a new Hermes capability safely? | [Upgrade job](jobs/adopt-hermes-improvements.md#prove-it) | Try the improvement, finish existing work and verify the other agent still works. |
 | Did my change actually reach one agent? | [Operator job draft](jobs/understand-what-is-running.md#prove-it) | See why a healthy process alone leaves this question open. |
 
 The example above is a test case. No customer incident or outcome is implied.
