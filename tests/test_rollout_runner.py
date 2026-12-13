@@ -369,6 +369,51 @@ class HealthAndRollbackTests(unittest.TestCase):
         self.assertTrue(report["agents"]["alpha"]["already_current"])
         self.assertNotIn("alpha", [s for s, _ in docker.recreated()])
 
+    def test_inspection_error_on_current_agent_identifies_the_failed_step(self):
+        docker = FakeDocker()
+        docker.containers["alpha"].update(image_id=NEW_ID, image_ref=NEW)
+        with mock.patch.object(rollout, "wait_healthy", side_effect=subprocess.TimeoutExpired(["docker"], 30)):
+            code, report = self.roll(docker)
+        self.assertEqual(code, rollout.EXIT_FAILED)
+        self.assertEqual(report["failed_agent"], "alpha")
+        self.assertIn("TimeoutExpired", report["failure_reason"])
+        self.assertFalse(report["rolled_back"])
+        self.assertEqual(docker.recreated(), [])
+
+    def test_unhealthy_current_agent_blocks_rollout_without_recreating_anything(self):
+        for health in ("unhealthy", None):
+            with self.subTest(health=health):
+                docker = FakeDocker()
+                docker.containers["alpha"].update(image_id=NEW_ID, image_ref=NEW, health=health)
+                code, report = self.roll(docker)
+                self.assertEqual(code, 1)
+                self.assertFalse(report["agents"]["alpha"]["ok"])
+                self.assertTrue(report["agents"]["alpha"]["already_current"])
+                self.assertFalse(report["rolled_back"])
+                self.assertEqual(report["not_started"], ["bravo", "charlie"])
+                self.assertEqual(docker.recreated(), [])
+
+
+class StarterGatewayProbeTests(unittest.TestCase):
+    def test_both_agents_need_a_live_running_reply(self):
+        import yaml
+
+        compose = yaml.safe_load((ROOT / "examples/overlay-repo/compose.yaml").read_text())
+        for agent in ("ops", "worker"):
+            test = compose["services"][agent]["healthcheck"]["test"]
+            self.assertEqual(test[:3], ["CMD", "python3", "-c"])
+            for response in (None, {}, {"gateway_state": "stopped"}, {"gateway_state": "degraded"},
+                             {"gateway_state": "running"}):
+                api = mock.Mock()
+                api.query_gateway_control.return_value = response
+                with self.subTest(agent=agent, response=response):
+                    with (mock.patch.dict(sys.modules, {"gateway.control_socket": api}),
+                          mock.patch.dict("os.environ", {"HERMES_HOME": "/opt/data"}),
+                          self.assertRaises(SystemExit) as exit_status):
+                        exec(test[3], {})
+                    api.query_gateway_control.assert_called_once_with(Path("/opt/data"), "status", timeout=3)
+                    self.assertEqual(exit_status.exception.code, 0 if response == {"gateway_state": "running"} else 1)
+
 
 class DryRunTests(unittest.TestCase):
     def test_dry_run_prints_the_plan_and_changes_nothing(self):

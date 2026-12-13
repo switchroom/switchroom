@@ -6,6 +6,20 @@
 
 Publishing an image does not authorise a rollout (see [image-release.md](image-release.md)). This runner is the deploy step, and it only ever reports what it did to the containers it touched.
 
+## Starter gateway check
+
+On 14 December 2026 a disposable Compose project ran two agents without
+network access using the starter health check and workspace initialisers.
+The runner moved one agent from digest prefix `739e5cf99c75` to
+`479738772a82` and back. Both agents retained their files, and the other
+container kept its ID. For a negative check the candidate ran a sleeping
+process instead of a gateway. With shorter probe timings, the unchanged
+probe reported unhealthy. The runner failed that step, restored the
+previous healthy image and left the second agent untouched.
+
+This verifies local gateway responsiveness. It leaves external delivery
+and real-account access untested.
+
 ## Run it
 
 Run it on the Docker host, from outside any agent container. Pass the same project name and Compose files you use for `docker compose`.
@@ -45,8 +59,8 @@ Exit codes: `0` every selected agent is healthy on the target; `1` the rollout f
 2. Selects agents, skips any that are not running (a stopped agent is never started), and orders them alphabetically with the controller last.
 3. Pulls the target (unless `--no-pull`) and refuses if any selected agent has no container healthcheck, either in Compose or in the image.
 4. Records each agent's current image: a repository digest of the running image ID when one exists, otherwise the image ID itself. Both are immutable.
-5. For each agent in turn: recreates only that service with `docker compose up --detach --no-deps --force-recreate --pull never -- <service>`, using a temporary override file that sets only that service's `image`. It then polls until the new container runs the target image ID and its healthcheck says `healthy`. `unhealthy`, `exited` or `dead` fail at once; anything else fails at the timeout. A Docker command that errors or times out while recreating or waiting counts as a failure of that agent. An agent already on the target image ID is left alone.
-6. On the first failure it recreates that agent on its recorded previous image, waits for it to be healthy again, writes the report and exits `1`. Agents after it are listed as `not_started` and are never touched, so the controller is untouched whenever another agent fails.
+5. For each agent in turn: recreates only that service with `docker compose up --detach --no-deps --force-recreate --pull never -- <service>`, using a temporary override file that sets only that service's `image`. It then polls until the new container runs the target image ID and its healthcheck says `healthy`. `unhealthy`, `exited` or `dead` fail at once; anything else fails at the timeout. A Docker command that errors or times out while recreating or waiting counts as a failure of that agent. An agent already on the target image ID must also pass the live health check. A failure there stops the rollout without recreating that agent or attempting a rollback.
+6. On the first failed recreation or post-change health check it recreates that agent on its recorded previous image, waits for it to be healthy again, writes the report and exits `1`. Agents after it are listed as `not_started` and are never touched, so the controller is untouched whenever another agent fails.
 
 One lock file per project, next to the report, stops two runners overlapping.
 
@@ -85,7 +99,7 @@ A refusal (exit `2`) and a dry-run write no report.
 ## What it does not do
 
 - **It does not edit your Compose files.** After a passed rollout, update your own digest pin (for example `HERMES_FLEET_IMAGE` in `compose.example.yaml`), or a later plain `docker compose up` will move agents back to the old image.
-- It does not judge whether an agent is *working*, only that its container healthcheck passes. The Fleet image does not declare a `HEALTHCHECK`, so you must add one in Compose; the runner refuses without it. Make it check something real, such as the gateway answering.
+- It does not judge whether an agent is *working*, only that its container healthcheck passes. The [starter](../examples/overlay-repo/compose.yaml) asks the agent’s own Hermes control socket for status. Only a live `running` reply passes. No extra port or API key is needed. An existing installation must recreate its agents with the updated Compose definition to install this check. If you use your own Compose file, supply a health check there. The bare image has none.
 - It does not drain in-flight work before recreating an agent. Run it when agents are idle.
 - It does not prove credentials, plugins, model access or chat delivery. Those are separate checks after the rollout.
 - It does not roll back agents that already passed. Rollback is per-agent, for the one that failed. To undo a whole rollout, run it again with the previous digest as the target.

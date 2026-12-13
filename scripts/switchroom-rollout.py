@@ -419,8 +419,18 @@ def rollout(docker: Docker, plan: Plan, *, timeout: float, poll: float, pull: bo
 
     for index, name in enumerate(plan.order, 1):
         if previous[name]["image_id"] == target_id:
-            report["agents"][name] = {"ok": True, "already_current": True}
-            log(f"{name}: already on target ({index}/{len(plan.order)})")
+            # A matching digest alone cannot establish gateway health.
+            try:
+                health = wait_healthy(docker, name, target_id, timeout, poll, clock)
+            except Exception as exc:  # As in recreate_and_wait, Docker errors fail this step.
+                health = {"ok": False, "reason": f"health wait failed: {type(exc).__name__}: {exc}"}
+            report["agents"][name] = {**health, "already_current": True}
+            if not health["ok"]:
+                log(f"{name}: already on target but FAILED: {health['reason']}")
+                report.update(status="failed", failed_agent=name, failure_reason=health["reason"],
+                              rolled_back=False, not_started=plan.order[index:], finished_at=now())
+                return report
+            log(f"{name}: already on target and healthy ({index}/{len(plan.order)})")
             continue
         log(f"{name}: recreating ({index}/{len(plan.order)})")
         # Recorded until this agent is settled, so an aborted report names it.
