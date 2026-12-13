@@ -1,148 +1,108 @@
 ---
 title: Switchroom product spec
-last_reviewed: 2026-11-15
+description: Who relies on Switchroom, what progress means and how to tell whether work held up.
+anchors: [vision.md, principles.md, invariants.md]
+last_reviewed: 2026-12-14
 ---
 
-# Switchroom product spec
-
-The product-level layer between the anchors ([vision](vision.md) / [principles](principles.md) / [invariants](invariants.md)) and the Job Specs. Job Specs `serves:` one of the outcome slugs named here.
-
-Decisions: [rfcs/successor-vision.md](rfcs/successor-vision.md), [rfcs/switchroom-positioning.md](rfcs/switchroom-positioning.md).
+# Switchroom
 
 ## The product, in one line
 
-Switchroom: an opinionated Hermes Agent distribution. Opinionated isolated Hermes. One agent per container and gateway. No shared credentials.
-
-Public headline: "Hermes agents that work your projects, not just your chats." Sub-line: "One box per agent. Linear holds the thread. Tuned for the Claude plan you already pay for." Four proofs, in order: works your projects (Linear), safe to leave running (isolation, per-agent vaulted credentials, agent-to-agent only as an explicit opt-in), tuned for your Claude plan (Claude-first, not Claude-only), runs like infrastructure. Chat surfaces are standard Hermes, not a differentiator. A standing team of specialists is an outcome, not the headline. Decision: the 2026-11-15 amendment in [rfcs/switchroom-positioning.md](rfcs/switchroom-positioning.md).
-
-What is real today: the digest-pinned child image is published, and this repository holds the source for the Linear, Claude ACP and connector plugins plus a vendored copy of the Nous Research DirectSDK plugin (not installed in the image). Every plugin is off in the bare image. The starter overlay configures the reviewed default set in [rfcs/default-on-distribution.md](rfcs/default-on-distribution.md). Nine defaults are `shipped`, proven in real containers: seven that need no credential, plus Honcho memory and Kokoro voice replies on their local sidecars ([starter-overlay-acceptance.md](../docs/starter-overlay-acceptance.md)); the rest are `planned`.
+Switchroom lets people run their own team of specialist Hermes agents, give each its own access and model plan, and follow longer work in Linear.
 
 ## North Star
 
-**Metric:** trusted unsupervised turns (TUTR)
+**Trusted unsupervised turns (TUTR).** When I leave work with an agent, how often do I get the result without coming back to rescue it?
 
-**Definition:** of unsupervised principal turns on Telegram, Slack, and Desktop in a scoring window chosen when the metric is instrumented, the share that were Trusted. A turn is Trusted when it was Unsupervised, completed without a human rescue, stayed inside the granted tools, and made no off-plan model call. The window is not a number invented here.
+Divide trusted turns by all unsupervised principal turns in the same window. A turn qualifies only if it finishes without rescue, uses only granted tools and makes no off-plan model call. A failed unattended turn stays in the denominator. Exclude supervised turns. A missing receipt cannot establish success.
 
-**Now → Target:** unmeasured → to validate once dogfood runs the public Fleet image and principals text the team on those three surfaces. No numeric target was ratified.
+Read Telegram, Slack and Hermes Desktop separately against the same bar. The [vision](vision.md#north-star) sets the measure. The scoring window, treatment of incomplete observations and targets still need agreement before publishing a rate. **Unmeasured** across all three surfaces.
 
-**Why this one:** it is principal-turn quality. Isolation, leash, presence, and subscription honesty all fail this number if they fail.
-
-**Leash signal (not the headline):** intended-change hold rate. Of intended fleet changes, the share where the target has the intended state and every other in-scope agent is still independently working, including tools that still do their job.
+Someone who has to check every handoff may as well do the coordination themselves. Our bet is that people who can leave the work will come back with the next job. We have no public retention or revenue evidence for that bet.
 
 ## Outcomes
 
-Every job ladders up to exactly one of these. A change that advances none of them is out of scope.
+The [ProductOS template](https://github.com/mekenthompson/ProductOS/blob/0ce9d6c39e3e40df091c5e42dd7d90ee67c0b549/templates/product-spec.md#outcomes) normally caps this list at four. Switchroom keeps five. The [successor decision](rfcs/successor-vision.md) named four conditions for trust. The [project-work amendment](rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) added `works-your-projects` to ask whether a person can follow a project across several specialists. A reachable, isolated team can still leave that person chasing updates.
 
-### standing-team – Standing team
-
-Named specialists you text, each with its own identity, memory, tools, and credentials. Not one generalist with profile names.
-
-Signal: share of in-scope specialists that a principal can address as themselves, with unshared memory and credentials. Shape: count of independently addressable specialists that still remember and authenticate as themselves. Now: unmeasured. Target: to validate. Guardrail: do not fake a team by routing everyone through one runtime.
-
-### on-a-leash – On a leash
-
-Isolation plus recoverable change plus no self-escalation. One agent cannot see another's files, network, credentials, or vault. A change to A leaves B alone. Failed upgrades recover without touching the others. Built, published, and deployed stay distinct claims.
-
-Signal: intended-change hold rate (the leash signal above). Now: unmeasured. Target: to validate. Guardrail: do not "fix" bleed by collapsing agents onto a shared runtime, and do not treat a published artefact as a deployed agent.
-
-### there-when-you-reach – There when you reach for it
-
-The isolated agent is still Hermes, still reachable, still itself after a move or restart. Telegram, Slack, and Desktop have the same bar. Adding a surface does not replace an existing one. Persistence includes working tools, not just surviving files.
-
-Signal: first-class surface hold rate. Shape: after an isolation, restart, or intended-runtime change, share of claimed surfaces on which the specialist still completes the job, and share of pre-move tools that still run. Now: unmeasured. Target: to validate. Guardrail: do not treat one surface as proof of another.
-
-### subscription-honest – Subscription-honest
-
-Claude stays on the granted plan login (ACP/OAuth), not a silent API meter. Other billed subscriptions follow the same rule: the principal's granted plan is the ceiling unless they opt a specific account into overage.
-
-Claude-first, not Claude-only: Claude Subscription DirectSDK is the planned default model path, but the rule is the same for every plan the principal brings.
-
-Signal: off-plan model-call rate. Shape: share of turns that billed a path the principal did not grant. Now: unmeasured. Target: to validate. Guardrail: do not "make it work" by dropping to an API key.
-
-### works-your-projects – Works your projects
-
-A person running many parallel pieces of work across several agents can see, per project and issue, who owns it, what was done and what is next, without reading chat history. Long-running work has one owning agent and one durable task per issue. Checkpoints land on the issue. A follow-up from any chat reaches the same task. Several agents can work one project and hand an issue from one to another without the person relaying context. Linear is the human work record; native Hermes owns execution.
-
-Signal: readable-issue rate. Shape: of active issues with agent work, the share where a person who did not watch the chat can state the owning agent, the latest checkpoint and the next action from the issue alone, and that state matches the native work. Now: unmeasured. Target: to validate. Guardrail: do not meet it by mirroring every internal step or chat turn into the tracker, and do not let a tracker record stand in for verified work.
-
-## The customer model
-
-Last revised: 2026-09-12 – successor interview. Confidence: **2** (directional). Dogfood principal+operator evidence is single-source. Public-adopter evidence is [GUESS].
-
-**Who hires the job.** Two people, often the same human on different days.
-
-- Principal: When they already pay for a model plan, they want a standing team they can text, so they can get work done without sitting through every turn, on the plan they already pay for.
-- Operator: When they run more than one agent on one host, they want each change to stay local, so they can upgrade or recover one without taking the rest down.
-
-The principal already pays the model plan. Fleet is not a second invoice. The operator is judged on agents staying up and not leaking.
-
-**Forces**
-
-- Push: one shared runtime; a bounce that takes everyone down; a specialist that forgets you; an off-plan bill. Evidence: successor interview; Switchroom product the dogfood already ran.
-- Pull: isolated specialists you text; recover one without touching the rest; stay on the granted plan. Evidence: same interview.
-- Anxiety: isolation that breaks chat, voice, or login; an upgrade they cannot see; a surface that works in Telegram and dies on Slack or Desktop. Evidence: interview surfaces and non-goals.
-- Habit: keep the private snowflake, or keep the old Claude-native specialist runtime, because it already works. [GUESS] for public adopters.
-
-*2026-11-15 note:* the job lines above are the 2026-09-12 evidence as recorded. The Linear-first amendment in [rfcs/switchroom-positioning.md](rfcs/switchroom-positioning.md) reads "a standing team they can text" as one entry point, not the value: the principal's harder struggle is following many pieces of work across several agents, which `works-your-projects` names. That reading is [GUESS] for public adopters.
-
-**The workaround.** Hand-assembled runtime, copied env files, "I know what's running because I just deployed it," and a single chat app treated as the product.
-
-**Behaviour.** The principal texts and expects the same specialist back. The operator reads live state when they distrust docs. Zero tolerance for "deployed" when the profile is still on the previous intended state, and for a turn that billed the wrong plan.
-
-**Public adopter.** A technical self-hoster, GitHub-led, early access. They compare Switchroom with plain Hermes profiles. Their question is "what does this add to Hermes, and what is real today?" Evidence: 2026-11-15 positioning interview. Demand is [GUESS].
-
-**Language and the buying committee.** Dogfood words: "what's running", "don't disturb the others", "on a leash", "the plan we already pay for." The dogfood human is both champion and signer. Public-adopter committee unknown. [GUESS]
-
-**Their economics.** Fleet is not a paid product. The principal already pays the model plan. A bad month is a change that takes more than one agent down, a "success" that was only published, or an off-plan bill.
-
-**What must be true to win**
-
-- Principals will text specialists rather than one generalist. Evidence: successor interview. [GUESS] for public adopters. Wrong if they keep one generalist chat.
-- Operators will run one isolated agent rather than one Hermes with many profiles. Evidence: public isolation default plus interview. Wrong if they keep a shared runtime.
-- The public product can carry generic capability without household identity. Evidence: current public/overlay split. Wrong if every useful integration is deployment-specific.
-- Live state can be read independently of the author. Evidence: first Job Spec bet; unproven. Wrong if stock tools already suffice and nobody will score intended-change.
-- Telegram, Slack, and Desktop can meet one bar. Evidence: interview. Wrong if Desktop cannot, in which case it is not first-class.
-
-**Known unknowns**
-
-- Public-adopter demand and buying committee. Close: later adopter conversations, not this interview.
-- Whether stock runtime tools already satisfy "understand what is running." Close: the first Job Spec's abandon signal.
-- What private drift proof already covers. Close: overlay inventory before any new proof surface. Public tree cannot read those issues.
-- How TUTR will be scored on Desktop versus Telegram and Slack. Close: first UAT for there-when-you-reach, after that job is specified. No number invented here.
-
-## How it functions, at a high level
-
-Each specialist stays independently bounded. The principal hands it work through Linear or reaches it on Telegram, Slack, or Desktop; longer work is followed on its Linear issue rather than in chat. A change is supposed to land on one of them and leave the others alone. Claude stays on the granted plan. Deployment identity stays outside the public product. Runtime and packaging live in `docs/` and `contracts/`.
-
-## The job index
-
-Only jobs with a Job Spec are indexed.
-
-### on-a-leash
-
-- [understand-what-is-running.md](jobs/understand-what-is-running.md) – share of intended changes where a fresh-process reader can state the target's live state and whether it matches intent. Job metric: unmeasured. Rolls into on-a-leash's Signal. **Specified.** Retargeted from `change-recoverable` by [rfcs/successor-vision.md](rfcs/successor-vision.md).
+All five baselines are unmeasured. No numeric targets or dates have been agreed. The checks below say what counts for an individual case.
 
 ### works-your-projects
 
-- [entrust-ongoing-work.md](jobs/entrust-ongoing-work.md) – share of interrupted approved outcomes recoverable without human reconstruction or duplicate effects. Job metric: unmeasured. Rolls into works-your-projects' readable-issue rate. **Specified; implementation and outcome UAT unverified.** Delivery direction: [durable-work-execution.md](rfcs/durable-work-execution.md). `serves:` retargeted from `there-when-you-reach` by the 2026-11-15 amendment in [rfcs/switchroom-positioning.md](rfcs/switchroom-positioning.md); its recovery and cross-surface cases still have to hold there-when-you-reach's bar.
+I can leave a job, come back through a different conversation and tell where it stands.
+
+- **Signal** · Readable-issue rate. Of active issues with agent work, count those where a fresh reader can name the owner, latest checkpoint and next action from the issue alone and all three agree with actual work. A reliable handoff saves a rescue.
+- **Guardrail** · A transcript dump makes the reader reconstruct the job. A completion comment cannot establish delivery.
+
+### standing-team
+
+I can return to the specialist who knows this work.
+
+- **Signal** · Independently addressable specialists divided by all in scope. Each must answer as itself, recall its own context and authenticate independently. Otherwise the principal has to brief it again.
+- **Guardrail** · A second name on a shared identity fails the check.
+
+### on-a-leash
+
+I can change one specialist while the others keep working.
+
+- **Signal** · Intended-change hold rate. Count intended changes where the target matches intent and every in-scope neighbour keeps its previous intended state and working tools. Divide by all intended changes. A broken neighbour can force intervention on unrelated work.
+- **Guardrail** · Check what is running. Building or publishing an image cannot establish what reached a specialist.
 
 ### there-when-you-reach
 
-No Job Spec yet.
+I can pick up where I left off after a restart or move.
 
-Further jobs are not indexed until they have Job Specs. The successor interview named work that is still unwritten; it lives in the decision record, not here.
+- **Signal** · First-class surface hold rate. After a move, restart or runtime change, divide the surfaces on which the specialist still completes the job by all claimed surfaces. Keep untested surfaces visible. Check separately what share of previously working tools still complete their task. Losing either can force a rescue.
+- **Guardrail** · Run the checks on every claimed surface. A surviving file or a reply elsewhere proves little about the path the principal used.
+
+### subscription-honest
+
+I can choose the plan an agent uses and know when the work cannot run on it.
+
+- **Signal** · Off-plan model-call rate. Divide turns billed to any ungranted model path by all turns in the same window. An off-plan call disqualifies an unsupervised turn from the trusted count.
+- **Guardrail** · Never borrow another specialist’s login or switch silently to a metered route. The principal must grant any paid route and explicitly opt the specific account into overage before it can exceed its plan.
+
+## The customer model
+
+**Last revised · 14 December 2026.** The [original interview](rfcs/successor-vision.md#context) described a team a person could text. The [later decision](rfcs/switchroom-positioning.md#amendment-2026-11-15-linear-first-positioning) identified the harder part as following several projects without reading every conversation. Confidence **2/4**, directional. The principal and operator evidence comes from the same person. The public-adopter case remains a guess.
+
+**Who does the work and pays.** The principal already pays for model access. When work outlasts a conversation, they chase several agents for updates. The operator runs the host and loses time checking which change landed, recovering broken neighbours and restoring access. The same person can do both jobs. [GUESS] A technical self-hoster will take on that operating cost to get stronger separation than a shared installation offers.
+
+**What they do.** The principal describes switching conversations and asking a specialist to take over. The operator checks the host when the release story sounds too good. They want to leave work running but worry about a lost instruction, a broken tool or an unexpected bill. Their familiar workaround is to stay in the thread or maintain a private setup. These are interview reports, with no independent observation of public adoption.
+
+**How they describe it.** The [interview notes](https://github.com/switchroom/switchroom/blob/b8cc583278ce544f64bc1f4517211e874b4dda40/reference/product-spec.md#the-customer-model) give us “what’s running” and “the plan we already pay for”. The original operator could champion and approve the change. We have no evidence about who can veto adoption elsewhere.
+
+**What could change our minds**
+
+| Belief | Evidence today | Next check and disconfirming result |
+| --- | --- | --- |
+| A readable issue saves a rescue. | [Work review](rfcs/durable-work-execution.md#ux-outcome-review-2026-10-26), single source | At the next handoff, have a fresh reader locate the result. Revisit if they still need the original chat despite an accurate issue. |
+| Independent operation justifies setup effort. | [Operator decision](rfcs/successor-vision.md), single source | At the next disposable rollout, let an operator use existing tools first. If those answer the whole question, document that route. |
+| [GUESS] Public adopters want to change plans by role. | [Plan options](../docs/choose-your-plans.md) establish capability only | At the next adopter walkthrough, ask what they last switched and why. Drop the pitch if a single plan covers the work. |
+| [GUESS] The same specialist can do the job from every promised surface. | [Known gaps](../docs/linear-native-execution.md#evidence-boundaries) | In the next acceptance run, send the same correction from each surface. A missed correction rules out parity. |
+
+These checks are proposed for the product owner and the operator doing acceptance. No adopter study is scheduled.
+
+## How it functions, at a high level
+
+Each specialist runs separately with its own workspace, memory and credentials. The operator chooses a main model through Claude, ChatGPT, SuperGrok or Nous Portal and can choose different plans for other work. Grok can lead while another model handles coding. With Linear configured, the issue carries the human account of the work while Hermes runs it. Direct assignment also requires the [receiver](../docs/linear-setup.md#part-2-assign-from-linear). The [copy kit](copy-kit.md#proof-points) separates available configuration from proven behaviour.
+
+## The job index
+
+### Confirmed
+
+**[works-your-projects](#works-your-projects)** · [Entrust ongoing work](jobs/entrust-ongoing-work.md). Watch whether the principal can leave and return without rebuilding the brief. Divide interrupted approved outcomes recovered without reconstruction or duplicate effects by all interrupted approved outcomes. Check the issue against the recovered result to see whether readable-issue rate moves too. Both measures are unmeasured. The job is agreed. Full outcome acceptance remains open.
+
+### Pending
+
+**[on-a-leash](#on-a-leash)** · [Understand what is running](jobs/understand-what-is-running.md) is a draft awaiting human ratification. The proposed leading measure asks what share of changes a fresh reviewer can assess unaided. A correct diagnosis of failure counts as a successful read and a failed change.
+
+The other outcomes have no confirmed standalone Job Spec. They still constrain the work. A supported model or a passing test does not create a customer job.
 
 ## Evidence & confidence
 
-Evidence: 2026-11-15 positioning interview (name, category line, headline, public adopter, model framing) and its same-day Linear-first amendment (headline, four proofs, works-your-projects, Claude-first); 2026-09-12 successor interview (one-liner, four outcomes, TUTR, surfaces, audience); Switchroom vision/JTBD as the prior vehicle, not copied wholesale; public contracts and README isolation model.
-
-Confidence: 2. The dogfood principal+operator ratified the sentence. Public adopter demand is unmeasured. TUTR is uninstrumented.
+**2/4 for the link to trust.** The interviews establish the struggle. The [container trials](../docs/starter-overlay-acceptance.md) show that parts can work in isolation. Neither establishes how often someone leaves work unattended. Raise confidence when independent principals both understand the issue and finish without rescue. Lower it if issues get easier to read while people still reconstruct the work.
 
 ## Related
 
-- [vision.md](vision.md)
-- [principles.md](principles.md)
-- [invariants.md](invariants.md)
-- [rfcs/successor-vision.md](rfcs/successor-vision.md)
-- [rfcs/switchroom-positioning.md](rfcs/switchroom-positioning.md)
-- Linear: [HF-282](https://linear.app/switchroom-ai/issue/HF-282/retarget-public-fleet-vision-as-switchroom-successor)
+[Vision](vision.md) · [Principles](principles.md) · [Invariants](invariants.md) · [Current claims](copy-kit.md) · [ProductOS measurement chain](https://github.com/mekenthompson/ProductOS/blob/0ce9d6c39e3e40df091c5e42dd7d90ee67c0b549/anchors/measurement-chain.md)

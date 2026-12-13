@@ -63,6 +63,8 @@ Amendment 2026-12-06 ([HF-914](https://linear.app/switchroom-ai/issue/HF-914/res
 
 ### Honest status
 
+**Status at the original decision, 15 November 2026.** The list below records what was open then. For current status use the [machine-readable contract](../../contracts/plugins.json) and [container evidence](../../docs/starter-overlay-acceptance.md#short-rerun-of-voice-and-the-skill-pack). As of 14 December the contract marks nine entries shipped. It still lists Linear and model roles as planned. A recipe can be available without being a starter default.
+
 - **Nothing is on by default yet.** Every default is `planned` until the starter overlay actually enables it. Only then may it be marked `shipped`. In this decision, nothing is `shipped`.
 - **DirectSDK is experimental.** Its author, Nous Research, labels the Claude Subscription DirectSDK provider experimental. It is the default anyway, and the docs say so.
 - **Connectors are read-only qualified.** `claude-account-connectors` has read-only acceptance only. Writes need separate acceptance.
