@@ -5,7 +5,7 @@ extension point, so this writes its own launcher directory and registers it in t
 
 * screen stopped: edit ``xfce4-panel.xml`` directly (xfconfd is not running, nothing caches it);
 * screen running: go through ``xfconf-query`` on the screen's own D-Bus session, so xfconfd stores
-  the change instead of overwriting a file edit on exit, then ask the panel to restart.
+  the change and the panel picks up the new launcher without a restart.
 
 Idempotent: a panel that already lists our launcher is left alone, and a human who removed or moved
 the icon keeps their layout as long as ``launcher-<id>/camoufox.desktop`` is still referenced.
@@ -109,7 +109,8 @@ def _add_live(published: dict[str, str]) -> bool:
     for step in steps:
         if _xfconf(env, *step).returncode != 0:
             return False
-    subprocess.run(["xfce4-panel", "-r"], env=env, capture_output=True, timeout=15, check=False)
+    # Hermes supervises the desktop via xfce4-panel. Restarting it tears down Xvnc
+    # and disconnects Camoufox just as the agent opens its first tab.
     return True
 
 

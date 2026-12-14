@@ -370,6 +370,27 @@ class DockTests(unittest.TestCase):
         self.assertIn("Icon=camoufox", entry)
         self.assertIn("camoufox-open --user ops-main", entry)
 
+    def test_live_registration_preserves_the_desktop(self):
+        xml = self.dock.panel_xml(self.home)
+        xml.parent.mkdir(parents=True)
+        xml.write_text(CORE_PANEL)
+        published = {"DISPLAY": ":20", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/test-bus"}
+        queries = []
+
+        def run(argv, *, env, **kwargs):
+            self.assertEqual(argv[:3], ["xfconf-query", "-c", "xfce4-panel"])
+            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], published["DBUS_SESSION_BUS_ADDRESS"])
+            queries.append(argv[3:])
+            return types.SimpleNamespace(returncode=0, stdout="21\n22\n")
+
+        with mock.patch.object(self.dock.subprocess, "run", side_effect=run):
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo", published), "added_live")
+        self.assertIn("camoufox.desktop", queries[2])
+        self.assertEqual(queries[-1][:2], ["-p", "/panels/panel-2/plugin-ids"])
+        self.assertEqual([args for flag, args in zip(queries[-1], queries[-1][1:]) if flag == "-s"],
+                         ["21", "22", "23"])
+        self.assertEqual(xml.read_text(), CORE_PANEL)
+
     def test_unknown_layout_is_not_rewritten(self):
         xml = self.dock.panel_xml(self.home)
         xml.parent.mkdir(parents=True)
