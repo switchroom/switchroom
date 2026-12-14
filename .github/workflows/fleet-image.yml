@@ -340,8 +340,21 @@ jobs:
           assert adapter["version"] == os.environ["EXPECTED_CLAUDE_AGENT_ACP_VERSION"], adapter
           assert pathlib.Path("/usr/local/bin/claude-agent-acp").is_file()
           assert os.environ["CLAUDE_CODE_EXECUTABLE"] == "/opt/coding-clis/node_modules/.bin/claude"
-          from hermes_cli.plugins import PluginContext
-          assert callable(PluginContext.register_profile_service)
+          # Exercise the native lifecycle the mounted plugins use, including cleanup on reload.
+          import asyncio
+          from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+          async def verify_plugin_cleanup():
+              manager = PluginManager()
+              ctx = PluginContext(PluginManifest(name="lifecycle_probe"), manager)
+              stopped = []
+              ctx.on_unload(lambda: stopped.append(True))
+              task = ctx.spawn_task(asyncio.Event().wait())
+              await asyncio.sleep(0)
+              assert not task.done()
+              manager.unload("lifecycle_probe")
+              await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+              assert task.cancelled() and stopped == [True]
+          asyncio.run(verify_plugin_cleanup())
           assert not pathlib.Path("/opt/hermes/plugins/linear-agent").exists()
           assert not pathlib.Path("/opt/hermes/plugins/model-providers/claude-acp").exists()
           assert not pathlib.Path("/opt/hermes/plugins/web/perplexity").exists()
@@ -942,8 +955,21 @@ jobs:
           assert adapter["version"] == os.environ["EXPECTED_CLAUDE_AGENT_ACP_VERSION"], adapter
           assert pathlib.Path("/usr/local/bin/claude-agent-acp").is_file()
           assert os.environ["CLAUDE_CODE_EXECUTABLE"] == "/opt/coding-clis/node_modules/.bin/claude"
-          from hermes_cli.plugins import PluginContext
-          assert callable(PluginContext.register_profile_service)
+          # Exercise the native lifecycle the mounted plugins use, including cleanup on reload.
+          import asyncio
+          from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+          async def verify_plugin_cleanup():
+              manager = PluginManager()
+              ctx = PluginContext(PluginManifest(name="lifecycle_probe"), manager)
+              stopped = []
+              ctx.on_unload(lambda: stopped.append(True))
+              task = ctx.spawn_task(asyncio.Event().wait())
+              await asyncio.sleep(0)
+              assert not task.done()
+              manager.unload("lifecycle_probe")
+              await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+              assert task.cancelled() and stopped == [True]
+          asyncio.run(verify_plugin_cleanup())
           assert not pathlib.Path("/opt/hermes/plugins/linear-agent").exists()
           assert not pathlib.Path("/opt/hermes/plugins/model-providers/claude-acp").exists()
           assert not pathlib.Path("/opt/hermes/plugins/web/perplexity").exists()
