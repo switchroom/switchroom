@@ -71,6 +71,8 @@ class FakeGh:
         self.upstream = dict(upstream or {})
         self.branch_upstream: dict[str, bytes] = {}
         self.agent_dirs = dict(agent_dirs or {})
+        self.previous_pins: list[dict[str, Any]] = []
+        self.comparison = "ahead"
         self.main_manifest = main_manifest
         self.branch_manifest = branch_manifest
         self.branch_present = branch_present
@@ -100,6 +102,11 @@ class FakeGh:
         raise AssertionError(f"unexpected gh call {args}")
 
     def api(self, path: str, method: str, input_text: str | None) -> str:
+        if path.startswith(f"repos/{REPO}/pulls?state=open&base=main&per_page=100&page="):
+            start = (int(path.split("=")[-1]) - 1) * 100
+            return json.dumps(self.previous_pins[start:start + 100])
+        if path == f"repos/{mod.AGENT_SOURCE_REPO}/compare/{OTHER_SHA}...{SHA}?per_page=1":
+            return json.dumps({"status": self.comparison})
         if path == f"repos/{REPO}/git/ref/heads/main":
             return json.dumps({"object": {"sha": MAIN_SHA}})
         if path == f"repos/{REPO}/git/ref/heads/{BRANCH}":
@@ -200,6 +207,70 @@ class ManifestValidationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("::error::", err)
         self.assertEqual(gh.calls, [])
+
+
+def pin_row(name: str = "release/pin-agent-bbbbbbbb", repo: str = REPO) -> dict[str, Any]:
+    return {"number": 76, "head": {"ref": name, "repo": {"full_name": repo}}}
+
+
+class PreviousPinTests(unittest.TestCase):
+    def test_waits_for_predecessor_before_reading_main_and_creating_branch(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row("other")] * 100 + [pin_row()]
+        sleeps = []
+
+        def merged(seconds):
+            self.assertFalse(gh.writes())
+            self.assertFalse(any("git/ref/heads/main" in args[1] for args, _ in gh.calls))
+            sleeps.append(seconds)
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+            gh.previous_pins.clear()
+
+        result = mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=merged), manifest(),
+                                   source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual(result["merge"], "merged")
+        self.assertEqual(sleeps, [mod.PREVIOUS_PIN_SECONDS])
+        put = next(body for args, body in gh.calls if "PUT" in args)
+        self.assertIn("sha", json.loads(put))
+
+    def test_older_run_cannot_undo_the_pin_that_just_merged(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+
+        def newer_merged(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+            gh.comparison = "behind"
+
+        result = mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=newer_merged), manifest(),
+                                   source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual(result["status"], "superseded")
+        self.assertEqual(gh.writes(), [])
+
+    def test_unrelated_branches_forks_and_own_retry_do_not_block(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row("work"), pin_row(repo="other/fork"), pin_row(BRANCH)]
+        self.assertIsNone(mod.GitHub(REPO, gh).competing_pin(BRANCH))
+
+    def test_timeout_and_dry_run_never_write_or_touch_the_predecessor(self):
+        for dry_run in (True, False):
+            gh = FakeGh(main_manifest=None)
+            gh.previous_pins = [pin_row()]
+            sleeps = []
+            with self.assertRaisesRegex(mod.HandoffError, "pin #76"):
+                mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=sleeps.append), manifest(),
+                                  source_run_url=RUN_URL, dry_run=dry_run)
+            self.assertEqual(len(sleeps), 0 if dry_run else mod.PREVIOUS_PIN_POLLS)
+            self.assertEqual(gh.writes(), [])
+
+    def test_unproven_ancestry_fails_before_any_write(self):
+        for status in ("diverged", "unknown"):
+            gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA))
+            gh.comparison = status
+            code, _, err = run_main(gh)
+            self.assertEqual(code, 1)
+            self.assertIn("ancestry", err)
+            self.assertEqual(gh.writes(), [])
 
 
 class PinPrTests(unittest.TestCase):
