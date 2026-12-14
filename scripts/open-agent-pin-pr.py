@@ -12,7 +12,8 @@ Behaviour, in order:
 
 1. Validate ``agent-image-manifest.json`` and bind its ``revision`` to the
    triggering ``workflow_run.head_sha`` (never ``github.sha``).
-2. No-op when hermes-fleet ``main`` already pins exactly this content.
+2. Let an earlier Fleet pin finish before selecting the base. Skip an
+   already applied pin or a late run for an ancestor of the current Agent.
 3. Branch ``release/pin-agent-<short>``: reuse when it already carries the
    desired content; fail closed when it exists with anything else.
 4. PUT ``release/agent-image-manifest.json`` via the contents API. In the
@@ -65,6 +66,8 @@ MANIFEST_KEYS = {"schema_version", "repository", "revision", "digest", "immutabl
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 READ_RETRY_ATTEMPTS = 3
+PREVIOUS_PIN_POLLS = 50
+PREVIOUS_PIN_SECONDS = 30
 WAIT_ATTEMPTS = 72
 WAIT_SECONDS = 10
 # Consecutive CLEAN polls on one head before the hand-off stops waiting for GitHub's auto-merge
@@ -268,6 +271,23 @@ class GitHub:
             if actual != content:
                 raise HandoffError(f"ambiguous file write did not leave expected content on {branch}")
             return head
+
+    def competing_pin(self, branch: str) -> int | None:
+        """Only another same-repository pin into main can race this handoff."""
+        page = 1
+        while True:
+            rows = self.api(f"repos/{self.repo}/pulls?state=open&base=main&per_page=100&page={page}")
+            if not isinstance(rows, list):
+                raise HandoffError("cannot identify outstanding Fleet pins")
+            for row in rows:
+                head = row["head"]
+                name = head["ref"]
+                if (name != branch and re.fullmatch(r"release/pin-agent-[0-9a-f]{8}", name)
+                        and (head.get("repo") or {}).get("full_name") == self.repo):
+                    return row["number"]
+            if len(rows) < 100:
+                return None
+            page += 1
 
     def find_open_pr(self, branch: str) -> dict[str, Any] | None:
         prs = (
@@ -481,6 +501,35 @@ def _apply_provenance(github: GitHub, agent: GitHub, branch: str, revision: str,
     return applied
 
 
+def wait_for_previous_pin(github: GitHub, branch: str, *, dry_run: bool) -> None:
+    """Workflow concurrency serializes runs, but auto-merge can outlive a run."""
+    for attempt in range(PREVIOUS_PIN_POLLS + 1):
+        number = github.competing_pin(branch)
+        if number is None:
+            return
+        if dry_run or attempt == PREVIOUS_PIN_POLLS:
+            raise HandoffError(
+                f"Fleet pin #{number} is still open. Resolve it before retrying this handoff."
+            )
+        if attempt == 0:
+            log(f"Waiting for Fleet pin #{number} before selecting a base for {branch}")
+        github.sleep(PREVIOUS_PIN_SECONDS)
+
+
+def already_superseded(agent: GitHub, current: bytes, revision: str) -> bool:
+    """A delayed workflow or retry must never downgrade Fleet to an older Agent."""
+    payload = json.loads(current)
+    if not isinstance(payload, dict):
+        raise HandoffError("cannot read Fleet's pinned Agent")
+    pinned = require_sha(payload.get("revision"), "Fleet's pinned Agent")
+    if pinned == revision:
+        return False  # A rebuild of the same source can have a different digest.
+    result = agent.api(f"repos/{agent.repo}/compare/{pinned}...{revision}?per_page=1")
+    if isinstance(result, dict) and result.get("status") in ("ahead", "behind"):
+        return result["status"] == "behind"
+    raise HandoffError(f"cannot establish Agent ancestry from {short(pinned)} to {short(revision)}")
+
+
 def ensure_pin_pr(github: GitHub, manifest: dict[str, Any], *, source_run_url: str, dry_run: bool,
                   agent: GitHub | None = None) -> dict[str, Any]:
     """Create or find the pin PR; returns a status dict for logging and tests."""
@@ -490,11 +539,16 @@ def ensure_pin_pr(github: GitHub, manifest: dict[str, Any], *, source_run_url: s
     title = pr_title(revision)
 
     agent = agent or GitHub(AGENT_SOURCE_REPO, github.gh, sleep=github.sleep)
+    wait_for_previous_pin(github, branch, dry_run=dry_run)
     base_sha = github.head("main")
     current, base_blob_sha = github.file(FLEET_MANIFEST_PATH, base_sha)
     if current == content:
         log(f"{github.repo} main@{short(base_sha)} already pins Agent {short(revision)}; nothing to do")
         return {"status": "already-pinned", "pr_url": None}
+
+    if current is not None and already_superseded(agent, current, revision):
+        log(f"Fleet already pins a descendant of Agent {short(revision)}. Skipping this release.")
+        return {"status": "superseded", "pr_url": None}
 
     head_sha = github.branch_exists(branch)
     if head_sha:
