@@ -156,7 +156,10 @@ adds the Bot Desktop behaviour without patching it:
   three click positions; one device click passed it in under 3 s. Chromium over CDP, also from that IP, passed after
   one click. So the block is on the input channel, not on the IP reputation or the Camoufox fingerprint (the
   fingerprint is coherent: timezone, locale and IP agree, headed, 1440x900 screen).
-- The dock gets a Camoufox icon. It opens or raises the agent's own session (the same Camofox
+- On a fresh desktop the plugin uses Hermes’ seed-only mode to add the Camoufox icon before
+  Xfce starts. If the desktop is already starting or seed-only mode is unavailable, the icon
+  may appear on the next desktop start. The plugin never restarts the panel.
+  The icon opens or raises the agent's own session (the same Camofox
   `userId` the agent uses), never a second browser.
 
 Both plugins are mounted by the overlay; the bare image enables neither.

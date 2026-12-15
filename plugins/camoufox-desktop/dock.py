@@ -1,22 +1,24 @@
 """Add a Camoufox icon to the Bot Desktop dock, once, in the profile's persistent Xfce config.
 
-Core's launcher seeds the dock a single time (``xfce4-panel.xml`` is never regenerated) and has no
-extension point, so this writes its own launcher directory and registers it in the panel:
+Use Hermes' seed-only launcher for a new desktop. Keep its layout and browser profile.
 
 * screen stopped: edit ``xfce4-panel.xml`` directly (xfconfd is not running, nothing caches it);
 * screen running: go through ``xfconf-query`` on the screen's own D-Bus session, so xfconfd stores
-  the change and the panel picks up the new launcher without a restart.
+  the change for the next session without interrupting this one.
 
 Idempotent: a panel that already lists our launcher is left alone, and a human who removed or moved
 the icon keeps their layout as long as ``launcher-<id>/camoufox.desktop`` is still referenced.
 """
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import re
+import secrets
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -114,11 +116,67 @@ def _add_live(published: dict[str, str]) -> bool:
     return True
 
 
+def _seed_first_dock(home: Path, user_id: str) -> bool:
+    """Prepare the initial panel before Xfce reads it. Never start a display or replace a layout."""
+    try:
+        from bots import desktop
+        from browser.desktop_profile import dock_exec_line, dock_launch
+    except ImportError:
+        return False
+    launcher = Path(desktop.__file__).with_name("launcher.sh")
+    guard = '[[ -n "${HERMES_BD_SEED_ONLY:-}" ]] && exit 0'
+    if not launcher.is_file() or guard not in launcher.read_text(encoding="utf-8").splitlines():
+        return False
+    target = _xdg_config(home)
+    state = target.parent
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Share runtime.start's lock. A desktop already starting wins and uses the live fallback.
+    with (state / "start.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if target.is_symlink() or (target.exists() and any(target.iterdir())):
+            return False
+        with tempfile.TemporaryDirectory(dir=state) as tmp:
+            staged = Path(tmp)
+            # Even in seed mode the launcher checks for stale X11 locks. Use an unused
+            # number outside the desktop allocator's range and keep Xauthority private.
+            number = str(100_000_000 + secrets.randbelow(900_000_000))
+            if os.path.lexists(f"/tmp/.X{number}-lock"):
+                return False
+            env = {
+                "PATH": os.defpath, "HOME": tmp, "HERMES_BD_SEED_ONLY": "1",
+                "HERMES_BD_PROFILE": "seed", "HERMES_BD_DISPLAY_NUM": number,
+                "HERMES_BD_SOCKET": str(staged / "rfb.sock"),
+                "HERMES_BD_XAUTH": str(staged / "Xauthority"),
+                "HERMES_BD_ENV_FILE": str(staged / "env"),
+                "HERMES_BD_CONFIG_HOME": str(_xdg_config(staged)),
+            }
+            browser = dock_launch()
+            if browser:
+                env["HERMES_BD_BROWSER_EXEC"] = browser[0]
+                env["HERMES_BD_BROWSER_EXEC_LINE"] = dock_exec_line(*browser)
+            subprocess.run(["bash", str(launcher)], env=env, check=True, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=5)
+            panel = panel_xml(staged)
+            xml = panel.read_text(encoding="utf-8")
+            updated = add_to_panel_xml(xml)
+            if not updated or updated == xml:
+                return False
+            write_launcher(staged, user_id)
+            panel.write_text(updated, encoding="utf-8")
+            _xdg_config(staged).rename(target)
+            return True
+
+
 def ensure_dock_icon(home: Path, user_id: str, published: Optional[dict[str, str]] = None) -> str:
     """Make sure the dock shows the Camoufox icon. Returns what happened, for logs and tests."""
     xml_path = panel_xml(home)
     if not xml_path.exists():
-        return "not_seeded"  # core seeds the panel on first screen start; retried on next tool use
+        if not published and _seed_first_dock(home, user_id):
+            return "added"
+        return "not_seeded"
     write_launcher(home, user_id)
     xml = xml_path.read_text(encoding="utf-8")
     if panel_has_launcher(xml):
