@@ -65,6 +65,17 @@ default whose credential variable is unset is rendered off.
 reason. Steps are in `examples/overlay-repo/README.md`. Which subscription
 plan leads each task role is in [Choose your plans](choose-your-plans.md).
 
+### Agent instructions
+
+Hermes supplies completion, tool selection and parallel execution guidance.
+The starter adds a short `agent.system_prompt` covering authority, handoffs
+and continuity. Keep identity and specialist responsibilities in the profile’s
+`SOUL.md`. Put procedures specific to an integration in its skill or plugin.
+
+Setting `agent.system_prompt` in an agent overlay replaces the starter text
+for that agent. Review the complete rendered prompt before applying it.
+Approval policy, access controls and worker limits are separate settings.
+
 ### Schema types, secret references, preserved and removed leaves
 
 - **Types** in `schema.yaml`: `str`, `bool`, `int`, `bool|str` (a leaf that
