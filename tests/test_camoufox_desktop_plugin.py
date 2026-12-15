@@ -351,8 +351,57 @@ class DockTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @mock.patch.dict(sys.modules, {"bots": None})
     def test_unseeded_panel_is_left_for_core(self):
         self.assertEqual(self.dock.ensure_dock_icon(self.home, "ops-main"), "not_seeded")
+
+    def seed_modules(self, panel=CORE_PANEL):
+        launcher = self.home / "launcher.sh"
+        launcher.write_text(
+            'set -eu\n'
+            '[[ -z "${EXAMPLE_PRIVATE_VALUE:-}" && "$HERMES_BD_BROWSER_EXEC_LINE" == "browser --profile" ]]\n'
+            'dir="$HERMES_BD_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml"\n'
+            'mkdir -p "$dir"\n'
+            'cat > "$dir/xfce4-panel.xml" <<\'EOF\'\n' + panel + '\nEOF\n'
+            '[[ -n "${HERMES_BD_SEED_ONLY:-}" ]] && exit 0\nexit 1\n'
+        )
+        desktop = types.SimpleNamespace(__file__=str(self.home / "__init__.py"))
+        browser = types.SimpleNamespace(dock_launch=lambda: ("browser", ["--profile"]),
+                                        dock_exec_line=lambda *args: "browser --profile")
+        return mock.patch.dict(sys.modules, {"bots": types.SimpleNamespace(desktop=desktop),
+                                              "browser.desktop_profile": browser})
+
+    def test_seed_first_dock_only_once(self):
+        with self.seed_modules(), mock.patch.dict(os.environ, {"EXAMPLE_PRIVATE_VALUE": "ignored"}):
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "ops-main"), "added")
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "ops-main"), "present")
+        xml = self.dock.panel_xml(self.home).read_text()
+        self.assertIn('value="22"', xml)
+        for number in (21, 23):
+            self.assertEqual(xml.count(f'name="plugin-{number}"'), 1)
+        entry = self.dock.launcher_dir(self.home) / "camoufox.desktop"
+        self.assertIn("camoufox-open --user ops-main", entry.read_text())
+
+    def test_seed_defers_to_startup_and_existing_settings(self):
+        state = self.home / "bot-desktop"
+        state.mkdir()
+        with self.seed_modules(), (state / "start.lock").open("a") as lock:
+            self.dock.fcntl.flock(lock, self.dock.fcntl.LOCK_EX)
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo"), "not_seeded")
+        target = state / "xdg"
+        target.mkdir()
+        with self.seed_modules():
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo", {"DISPLAY": ":20"}), "not_seeded")
+            (target / "custom").touch()
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo"), "not_seeded")
+        self.assertEqual(list(target.iterdir()), [target / "custom"])
+
+    def test_incompatible_seed_is_discarded(self):
+        with self.seed_modules(CORE_PANEL.replace("plugin-21", "plugin-23")):
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo"), "not_seeded")
+            (self.home / "launcher.sh").write_text("# no seed-only mode\nexit 1\n")
+            self.assertEqual(self.dock.ensure_dock_icon(self.home, "demo"), "not_seeded")
+        self.assertFalse((self.home / "bot-desktop" / "xdg").exists())
 
     def test_stopped_screen_panel_gets_one_launcher_idempotently(self):
         xml = self.dock.panel_xml(self.home)
