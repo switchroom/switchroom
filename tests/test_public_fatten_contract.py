@@ -20,7 +20,7 @@ GH_LINUX_AMD64_SHA256 = (
 )
 HONCHO_AI_VERSION = "2.11.0"
 EXTRA_CLIS = {
-    "@openai/codex": "0.177.4",
+    "@openai/codex": "0.178.0",
     "@xai-official/grok": "1.0.112",
     "opencode-ai": "1.19.6",
 }
