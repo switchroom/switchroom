@@ -183,7 +183,7 @@ class StarterOverlayRenderTests(unittest.TestCase):
 
     def test_system_prompt_is_generic_doctrine(self) -> None:
         prompt = self.render().leaves["agent.system_prompt"]
-        self.assertLessEqual(len(prompt.split()), 90)
+        self.assertLessEqual(len(prompt.split()), 170)
         for phrase in (
             "scope and permissions", "planning do not authorise action",
             "production changes", "irreversible effects unless already authorised",
@@ -191,6 +191,12 @@ class StarterOverlayRenderTests(unittest.TestCase):
             "required approvals", "specialist limits", "Stop when asked",
             "explicit permission to resume", "responsibility for delegated work",
             "original conversation", "avoid duplicate actions",
+            # HF-948: proactive follow-through, with every boundary kept.
+            "Own the requested outcome", "Investigate before asking",
+            "next useful authorised step", "through verified completion",
+            "Do not invent prerequisites", "does not extend to another",
+            "recommend one concrete next step", "decision or tradeoff",
+            "continue independent authorised work", "authority is revoked",
         ):
             self.assertIn(phrase, prompt)
         self.assertNotRegex(prompt.lower(), r"linear|slack|telegram|kanban|1password|@|https?://")
