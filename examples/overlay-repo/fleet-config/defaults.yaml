@@ -95,6 +95,12 @@ defaults:
         in the same turn. Confirming scope means checking an action against
         what was already authorised, not asking again.
       agent.verify_on_stop: true
+      # Follow-through on every model. Hermes' "auto" picks these by model name once per
+      # session (GPT/Grok-class, not Claude), so a session that falls back to another model
+      # keeps the first model's choice. true applies them whichever model answers.
+      agent.execution_guidance: true
+      agent.tool_use_enforcement: true
+      agent.intent_ack_continuation: true
       approvals.mode: smart
       # Runs nobody watches refuse flagged commands (docs/unattended-approvals.md).
       # To let cron jobs and single-query runs such as Kanban workers run them,

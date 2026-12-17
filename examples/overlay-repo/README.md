@@ -41,7 +41,7 @@ the reviewed set from `contracts/plugins.json`:
 
 | Default | Turned on by | Off when |
 | --- | --- | --- |
-| `doctrine-config` | ownership-and-judgement system prompt, smart approvals with cron, unattended and single-query runs denied ([Unattended approvals](../../docs/unattended-approvals.md)), queue-first busy input, verify-on-stop | never |
+| `doctrine-config` | ownership-and-judgement system prompt, smart approvals with cron, unattended and single-query runs denied ([Unattended approvals](../../docs/unattended-approvals.md)), queue-first busy input, verify-on-stop, follow-through guidance on every model (execution guidance, tool-use enforcement, intent-ack continuation) | never |
 | `trusted-unattended-approvals` | cron jobs and single-query runs (Kanban workers) approve flagged commands; unattended turns stay denied. Opt-in: only with `recipes: [trusted-unattended-work]` ([recipe](../../recipes/trusted-unattended-work/)) | the recipe is not layered |
 | `gateway-per-agent` | `gateway.multiplex_profiles: false` | never |
 | `secrets-connect` | 1Password Connect for this agent's secrets ([Secrets](#secrets)) | `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` unset: the env file is used |
