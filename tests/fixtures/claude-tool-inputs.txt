@@ -1,5 +1,5 @@
 // ToolInputSchemas copied verbatim from the reviewed SDK declaration.
-// Full declaration SHA256: f5100e9e236ff196f14831c5e86610c940a74350bf16eac400d9510ef04300c0
+// Full declaration SHA256: 9ac6e87cecb423e24f8a197792585d28db64e8ebd9b48678ec573ccd1bb18672
 export type ToolInputSchemas =
   | AgentInput
   | BashInput
@@ -21,7 +21,6 @@ export type ToolInputSchemas =
   | WebFetchInput
   | WebSearchInput
   | AskUserQuestionInput
-  | SendFeedbackInput
   | ProjectsInput
   | EnterPlanModeInput
   | TaskCreateInput
