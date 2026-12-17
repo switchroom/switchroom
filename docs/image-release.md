@@ -75,7 +75,7 @@ This workflow performs **no production deployment**. It does not modify profile 
 
 ## Claude ACP compatibility
 
-ACP `0.118.1` uses Claude Agent SDK `0.3.341` and ACP SDK `2.14.0`; the launcher
+ACP `0.118.1` uses Claude Agent SDK `0.3.347` and ACP SDK `2.15.0`; the launcher
 continues to select the separately pinned Claude Code `2.1.351` executable. On
 that release the ACP `opus[1m]` slot remains the existing Opus slot; the adapter
 does not offer `claude-opus-5-5`. `allowDangerouslySkipPermissions` stays
