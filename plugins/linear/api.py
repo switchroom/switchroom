@@ -51,6 +51,7 @@ ACTIVITY_FIELDS = ("agentSessions(first: %d, orderBy: updatedAt) { nodes { id ap
 # for DIRECTORY_TTL; a miss refetches a directory older than DIRECTORY_MISS_REFRESH once.
 DIRECTORY_TTL, DIRECTORY_MISS_REFRESH = 600.0, 60.0
 DIRECTORY_PROJECT_PAGES = 3  # 100 projects per page, most recently updated first
+TEAM_PROJECT_PAGES = 5  # one team's projects, 100 per page, finished ones included
 DIRECTORY_FIELDS = ("nodes { id name slugId completedAt canceledAt archivedAt teams(first: 10) { nodes { id } } } "
                     "pageInfo { hasNextPage endCursor }")
 # An issue named by its title prefix ("QA-10" for "QA-10: list the commits"): one bounded search.
@@ -1191,17 +1192,35 @@ class LinearAPI:
         if not isinstance(nodes, list):
             raise LinearError(f"Linear issue {issue_id} labels unavailable")
         return [node["name"] for node in nodes if isinstance(node, dict) and isinstance(node.get("name"), str)]
-    def team_projects(self, team_id: str) -> list[dict[str, str]]:
-        """Active (not completed, canceled or archived) projects of one team, as id and name."""
-        data = self.graphql("query TeamProjects($id: String!) { team(id: $id) { id projects(first: 100) "
-                            "{ nodes { id name completedAt canceledAt archivedAt } } } }", {"id": team_id})
-        nodes = (((data.get("team") or {}).get("projects") or {}).get("nodes")
-                 if isinstance(data.get("team"), dict) else None)
-        if not isinstance(nodes, list):
-            raise LinearError(f"Linear team {team_id} projects unavailable")
-        return [{"id": node["id"], "name": node["name"]} for node in nodes
-                if isinstance(node, dict) and isinstance(node.get("id"), str) and isinstance(node.get("name"), str)
-                and not (node.get("completedAt") or node.get("canceledAt") or node.get("archivedAt"))]
+    def team_projects(self, team_id: str, *, with_coverage: bool = False) -> Any:
+        """Active (not completed, canceled or archived) projects of one team, as id and name.
+
+        Reads up to TEAM_PROJECT_PAGES pages of 100. With ``with_coverage`` the result is
+        ``(projects, complete)``; complete is False when Linear had more pages than were read, so a
+        caller must not conclude that a project is the team's only one."""
+        projects: list[dict[str, str]] = []
+        complete, cursor = False, None
+        for _ in range(TEAM_PROJECT_PAGES):
+            data = self.graphql("query TeamProjects($id: String!, $after: String) { team(id: $id) { id "
+                                "projects(first: 100, after: $after) { nodes { id name completedAt canceledAt archivedAt } "
+                                "pageInfo { hasNextPage endCursor } } } }", {"id": team_id, "after": cursor})
+            team = data.get("team")
+            page = team.get("projects") if isinstance(team, dict) else None
+            if not isinstance(page, dict) or not isinstance(page.get("nodes"), list):
+                raise LinearError(f"Linear team {team_id} projects unavailable")
+            nodes = page["nodes"]
+            projects.extend({"id": node["id"], "name": node["name"]} for node in nodes
+                            if isinstance(node, dict) and isinstance(node.get("id"), str)
+                            and isinstance(node.get("name"), str)
+                            and not (node.get("completedAt") or node.get("canceledAt") or node.get("archivedAt")))
+            info = page.get("pageInfo") if isinstance(page.get("pageInfo"), dict) else {}
+            cursor = info.get("endCursor")
+            if info.get("hasNextPage") is not True:
+                complete = True
+                break
+            if not isinstance(cursor, str) or not cursor:
+                break
+        return (projects, complete) if with_coverage else projects
     def workspace_directory(self, *, max_age: float = DIRECTORY_TTL) -> dict[str, Any]:
         """Teams and active projects this app can see, cached for ``max_age`` seconds.
 

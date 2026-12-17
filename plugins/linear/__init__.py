@@ -412,7 +412,8 @@ class BoundLinearAPI(LinearAPI):
             raise LinearError("Linear project is outside configured scope", retryable=False)
         if project_id:
             project = self.graphql(
-                "query Project($id: String!) { project(id: $id) { id archivedAt teams { nodes { id } pageInfo { hasNextPage } } } }",
+                "query Project($id: String!) { project(id: $id) { id archivedAt completedAt canceledAt "
+                "teams { nodes { id } pageInfo { hasNextPage } } } }",
                 {"id": project_id}).get("project")
             connection = (project or {}).get("teams") if isinstance(project, dict) else None
             nodes = connection.get("nodes") if isinstance(connection, dict) else None
@@ -421,6 +422,10 @@ class BoundLinearAPI(LinearAPI):
             if (not isinstance(project, dict) or project.get("id") != project_id or project.get("archivedAt") is not None
                     or not isinstance(page, dict) or page.get("hasNextPage") is not False or team["id"] not in team_ids):
                 raise LinearError("Linear project does not belong to the selected team", retryable=False)
+            if project.get("completedAt") or project.get("canceledAt"):
+                # Read fresh here: a cached directory or an exact id can still name a project closed since.
+                raise LinearError("That Linear project is completed or canceled, so nothing was created. Pick an "
+                                  "active one with list_projects.", retryable=False)
         if parent_id:
             parent_id = self.issue(parent_id)["id"]
         return super().create_issue(client_id, team["id"], title, description=description,
@@ -436,12 +441,13 @@ class BoundLinearAPI(LinearAPI):
             raise LinearError("Issue creation is outside specialist scope", retryable=False)
         return super().team_labels(self._scoped_team(team_id)["id"])
 
-    def team_projects(self, team_id):
+    def team_projects(self, team_id, *, with_coverage=False):
         if self.specialist_scope is not None:
             raise LinearError("Issue creation is outside specialist scope", retryable=False)
-        projects = super().team_projects(self._scoped_team(team_id)["id"])
+        projects, complete = super().team_projects(self._scoped_team(team_id)["id"], with_coverage=True)
         allowed = self.identity.get("projects")
-        return [project for project in projects if not allowed or project["id"] in allowed]
+        projects = [project for project in projects if not allowed or project["id"] in allowed]
+        return (projects, complete) if with_coverage else projects
 
     def workspace_directory(self, **kwargs):
         """The teams and active projects this app can see, narrowed to identity.teams/projects."""

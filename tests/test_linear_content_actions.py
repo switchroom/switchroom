@@ -420,7 +420,7 @@ class ContentActionTests(unittest.TestCase):
                 self.assertEqual(payload['caller_context']['platform'], 'cron')
                 self.assertEqual(payload['caller_context']['session_key'], 'cron:job1:exec1')
         # Reads and links pass the gate too (their behaviour is the ordinary chat path).
-        for action in ('status', 'link_issue'):
+        for action in ('status', 'list_projects', 'link_issue'):
             self.assertIsNone(chat.cron_refusal({'action': action}, action, cron))
 
     def test_scheduled_run_never_starts_owns_routes_or_hands_over_work(self):
