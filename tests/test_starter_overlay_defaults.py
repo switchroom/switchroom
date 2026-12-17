@@ -187,6 +187,23 @@ class StarterOverlayRenderTests(unittest.TestCase):
             self.assertIn(phrase, prompt)
         self.assertNotRegex(prompt.lower(), r"linear|slack|telegram|kanban|1password|@|https?://")
 
+    def test_system_prompt_ends_on_the_next_step_not_a_remaining_list(self) -> None:
+        # A literal-following model completed "finish with ... what remains" as a status list and
+        # stopped. The doctrine must keep ownership first and end on a next step, never a bare list.
+        prompt = self.render().leaves["agent.system_prompt"]
+        for phrase in (
+            "Investigate before you ask",
+            "change approach instead of repeating",
+            "end with the one next step you recommend and offer to do it",
+            "Never end on a bare list of what is left.",
+            "is not a new request for advice",
+            "Confirming scope means checking an action against what was already authorised, not asking again.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+        self.assertNotIn("the evidence and what remains", prompt)
+        self.assertTrue(prompt.startswith("Own the outcome"))
+
     def test_rendered_config_never_contains_environment_values(self) -> None:
         rendered = self.render()
         blob = self.sd.dump_config(rendered) + json.dumps(rendered.provenance)
