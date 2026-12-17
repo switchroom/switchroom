@@ -135,6 +135,8 @@ class StarterOverlayRenderTests(unittest.TestCase):
         leaves = rendered.leaves
         self.assertIs(leaves["gateway.multiplex_profiles"], False)
         self.assertIs(leaves["agent.verify_on_stop"], True)
+        for leaf in ("agent.execution_guidance", "agent.tool_use_enforcement", "agent.intent_ack_continuation"):
+            self.assertIs(leaves[leaf], True, leaf)
         self.assertEqual(leaves["approvals.mode"], "smart")
         for mode in ("approvals.cron_mode", "approvals.unattended_mode", "approvals.single_query_mode"):
             self.assertEqual(leaves[mode], "deny")

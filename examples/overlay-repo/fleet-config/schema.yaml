@@ -19,6 +19,9 @@ managed_leaves:
   agent.disabled_toolsets: list[str]
   agent.system_prompt: str
   agent.verify_on_stop: bool
+  agent.execution_guidance: bool
+  agent.tool_use_enforcement: bool
+  agent.intent_ack_continuation: bool
   approvals.cron_mode: str
   approvals.mode: str
   approvals.single_query_mode: str
