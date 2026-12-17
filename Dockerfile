@@ -5,9 +5,9 @@ FROM ${AGENT_IMAGE}
 
 USER root
 
-ARG GH_VERSION=2.107.0
-ARG GH_LINUX_AMD64_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
-ARG GH_LINUX_AMD64_ASSET_ID=862566893
+ARG GH_VERSION=2.108.0
+ARG GH_LINUX_AMD64_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_LINUX_AMD64_ASSET_ID=892606262
 ARG CLAUDE_ACP_PLUGIN_SOURCE=https://github.com/mvdbastos/hermes-acp-agents
 ARG CLAUDE_ACP_PLUGIN_REVISION=0526610a3945cc376ac517b63ca358a5b838a2fc
 ENV DISABLE_AUTOUPDATER=1
@@ -64,10 +64,10 @@ RUN cd /opt/hermes \
 COPY --chmod=0755 scripts/verify-honcho-runtime.py /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN set -eux; \
-    sha=f7dafc6d500beab434723a4d322f2fe72fec0409; \
+    sha=0be37c2f0b4c4b1b9ee331914259e1ef90ef11c4; \
     archive=/tmp/honcho-plugin.tar.gz; \
     curl -fsSL --retry 3 "https://github.com/plastic-labs/honcho/archive/${sha}.tar.gz" -o "$archive"; \
-    printf '%s  %s\n' "fe93eaec3e1d6deba8b340ddd697e18a1db0a603ccbb3780caf67a27112554fc" "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' "c955f4f45629e9d536c8a4e2f17f64442c17bfdeb31a20b4799657bd9d637a6a" "$archive" | sha256sum -c -; \
     mkdir -p /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho; \
     tar -xzf "$archive" -C /tmp/honcho-plugin; \
     cp -a "/tmp/honcho-plugin/honcho-${sha}/hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/; \

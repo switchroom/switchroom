@@ -14,9 +14,9 @@ PLUGINS_CONTRACT = ROOT / "contracts" / "plugins.json"
 SCOPE = ROOT / "scripts" / "fleet-image-change-scope.py"
 VERIFY = ROOT / "scripts" / "verify-public-tree.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "fleet-image.yml"
-GH_VERSION = "2.107.0"
+GH_VERSION = "2.108.0"
 GH_LINUX_AMD64_SHA256 = (
-    "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
+    "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 )
 HONCHO_AI_VERSION = "2.11.0"
 EXTRA_CLIS = {
@@ -43,7 +43,7 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertIn("curl -fsSL", text)
         # REST asset API first, release URL second; the pinned sha256 decides whether the
         # API route counts and is checked again unconditionally after either route.
-        self.assertIn("ARG GH_LINUX_AMD64_ASSET_ID=862566893", text)
+        self.assertIn("ARG GH_LINUX_AMD64_ASSET_ID=892606262", text)
         self.assertIn("https://api.github.com/repos/cli/cli/releases/assets/${GH_LINUX_AMD64_ASSET_ID}", text)
         self.assertLess(text.index("api.github.com/repos/cli/cli"), text.index("github.com/cli/cli/releases/download"))
         self.assertEqual(text.count('"${GH_LINUX_AMD64_SHA256}" "/tmp/${archive}" | sha256sum -c -'), 2)
@@ -78,8 +78,8 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertIn("--no-deps --require-hashes", text)
         self.assertNotIn("\n    && uv export ", text)
         self.assertIn("verify-honcho-runtime.py", text)
-        self.assertIn("f7dafc6d500beab434723a4d322f2fe72fec0409", text)
-        self.assertIn("fe93eaec3e1d6deba8b340ddd697e18a1db0a603ccbb3780caf67a27112554fc", text)
+        self.assertIn("0be37c2f0b4c4b1b9ee331914259e1ef90ef11c4", text)
+        self.assertIn("c955f4f45629e9d536c8a4e2f17f64442c17bfdeb31a20b4799657bd9d637a6a", text)
         self.assertIn("/opt/hermes/plugins/memory/honcho", text)
         # The OCI source label names the public product repository; nothing else may.
         lowered = text.lower().replace(PUBLIC_SOURCE_URL, "")
