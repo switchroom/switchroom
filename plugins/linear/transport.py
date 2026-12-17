@@ -179,7 +179,7 @@ def capture_context(*, track: bool = False, board: Any = None) -> NativeContext:
 CRON_PLATFORM = 'cron'
 # Content-only actions a scheduled run may take as this profile's own app. Starting,
 # owning, routing or handing over work needs a person's chat; see chat.cron_refusal.
-CRON_ACTIONS = frozenset({'status', 'create_issue', 'add_comment', 'update_description', 'link_issue'})
+CRON_ACTIONS = frozenset({'status', 'list_projects', 'create_issue', 'add_comment', 'update_description', 'link_issue'})
 
 
 def _scheduled_run(bound: dict) -> Any:

@@ -57,11 +57,15 @@ class ResolveRemote(FakeLinear):
                 return 200, not_found("Team")
             nodes = [{key: project[key] for key in ("id", "name", "completedAt", "canceledAt", "archivedAt")}
                      for project in self.projects if team["id"] in project["team_ids"]]
-            return 200, {"data": {"team": {"id": team["id"], "projects": {"nodes": nodes}}}}
+            start = int(variables.get("after") or 0)  # pages of 100, the cursor is the next offset, as Linear pages them
+            page = nodes[start:start + 100]
+            return 200, {"data": {"team": {"id": team["id"], "projects": {"nodes": page, "pageInfo": {
+                "hasNextPage": len(nodes) > start + 100, "endCursor": str(start + 100)}}}}}
         if query.startswith("query Project("):
             project = next((p for p in self.projects if p["id"] == variables["id"]), None)
             return 200, {"data": {"project": project and {
-                "id": project["id"], "archivedAt": None,
+                "id": project["id"], "archivedAt": None, "completedAt": project["completedAt"],
+                "canceledAt": project["canceledAt"],
                 "teams": {"nodes": [{"id": team} for team in project["team_ids"]], "pageInfo": {"hasNextPage": False}}}}}
         if "issueCreate" in query:
             data = dict(variables["input"])
@@ -494,6 +498,146 @@ class DefaultProjectTests(ResolveBase):
         project = chat.SCHEMA["parameters"]["properties"]["project"]["description"]
         self.assertIn("last filed a new issue into", project)
         self.assertNotIn("If unsure, omit it", project)
+
+
+class ListProjectsTests(ResolveBase):
+    """17 Dec 2026: with no read action, an agent probed with create_issue and project "__list_projects__" to
+    see the projects. That was refused only because no project had that name; a lookup must never be a create."""
+
+    def writes(self) -> list[str]:
+        return [name for name in self.remote.requests if name.startswith("mutation")]
+
+    def test_lists_every_visible_team_and_its_active_projects_and_writes_nothing(self) -> None:
+        reply = self.call(action="list_projects")
+        self.assertTrue(reply["ok"], reply)
+        self.assertTrue(reply["complete"])
+        teams = {row["team"]: row for row in reply["teams"]}
+        self.assertEqual([p["name"] for p in teams["HF"]["projects"]], ["Fleet QA", "Roadmap"])  # not Old QA
+        self.assertEqual({p["id"] for p in teams["HF"]["projects"]}, {"proj-fleet-qa", "proj-roadmap-hf"})
+        self.assertEqual([p["name"] for p in teams["KEN"]["projects"]], ["Personal", "Roadmap"])
+        self.assertEqual(teams["HF"]["name"], "Hermes Fleet")
+        self.assertIn("Nothing was created", reply["message"])
+        self.assertEqual((self.writes(), self.remote.created), ([], []))
+        self.assertIsNone(self.store.issue_project("team-hf"))  # no default was remembered either
+        self.assertEqual(self.result_lines(), [])  # a read is not logged as a decision
+
+    def test_one_team_by_key_in_any_case_reads_that_teams_own_list(self) -> None:
+        reply = self.call(action="list_projects", team="hf")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual([(row["team"], [p["name"] for p in row["projects"]]) for row in reply["teams"]],
+                         [("HF", ["Fleet QA", "Roadmap"])])
+        self.assertIn("in team HF", reply["message"])
+        self.assertEqual(self.writes(), [])
+
+    def test_an_unknown_team_names_the_teams_it_can_use(self) -> None:
+        reply = self.call(action="list_projects", team="NOPE")
+        self.assertEqual(reply["code"], "unknown_team", reply)
+        self.assertIn("HF", reply["message"])
+        self.assertEqual(self.writes(), [])
+
+    def test_create_arguments_are_refused_before_any_request(self) -> None:
+        reply = self.call(action="list_projects", team="HF", title="probe", project="__list_projects__",
+                          id=str(uuid.uuid4()))
+        self.assertEqual(reply["code"], "request_refused", reply)
+        self.assertIn("id, project, title", reply["message"])
+        self.assertEqual((self.remote.requests, self.remote.created), ([], []))
+
+    def test_a_specialist_profile_cannot_list(self) -> None:
+        self.api.specialist_scope = {"teams": ["team-hf"], "projects": ["proj-fleet-qa"],
+                                     "allowed_requester_ids": ["human-1"]}
+        for args in ({}, {"team": "HF"}):
+            with self.subTest(args=args):
+                reply = self.call(action="list_projects", **args)
+                self.assertEqual(reply["code"], "request_refused", reply)
+                self.assertNotIn("teams", reply)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_partial_directory_says_so(self) -> None:
+        with patch.object(api_module, "DIRECTORY_PROJECT_PAGES", 1):
+            for n in range(100):
+                self.remote.add_project(f"proj-bulk-{n}", f"Bulk {n}", ["team-ken"])
+            reply = self.call(action="list_projects")
+        self.assertTrue(reply["ok"], reply)
+        self.assertFalse(reply["complete"])
+        self.assertIn("This list is partial", reply["message"])
+
+    def test_the_schema_offers_the_read_and_warns_off_probe_creates(self) -> None:
+        self.assertIn("list_projects", chat.SCHEMA["parameters"]["properties"]["action"]["enum"])
+        self.assertIn("Never call create_issue to discover projects", chat.SCHEMA["description"])
+        self.assertIn("list_projects", chat.SCHEMA["parameters"]["properties"]["project"]["description"])
+
+
+class ProjectSelectionSafetyTests(ResolveBase):
+    """Review findings, 17 Dec 2026: defaults from a cut-off list, closed projects and a moved destination."""
+
+    def add_bulk_team(self) -> None:
+        self.remote.add_team("team-big", "BIG", "Big team")
+        self.remote.add_project("proj-big-first", "First active", ["team-big"])
+        for n in range(99):
+            self.remote.add_project(f"proj-big-old-{n}", f"Old {n}", ["team-big"], completed=True)
+        self.remote.add_project("proj-big-second", "Second active", ["team-big"])  # on the second page
+
+    def test_every_page_of_a_team_is_read_before_calling_a_project_its_only_one(self) -> None:
+        self.add_bulk_team()
+        reply = self.create(team="BIG")
+        self.assertEqual(reply["code"], "project_required", reply)
+        self.assertEqual({p["id"] for p in reply["projects"]}, {"proj-big-first", "proj-big-second"})
+        self.assertEqual(self.remote.created, [])
+        listed = self.call(action="list_projects", team="BIG")
+        self.assertEqual([p["name"] for p in listed["teams"][0]["projects"]], ["First active", "Second active"])
+        self.assertTrue(listed["complete"])
+
+    def test_a_list_cut_off_at_the_page_bound_never_picks_a_default(self) -> None:
+        self.add_bulk_team()
+        with patch.object(api_module, "TEAM_PROJECT_PAGES", 1):
+            reply = self.create(team="BIG")
+            listed = self.call(action="list_projects", team="BIG")
+        self.assertEqual(reply["code"], "project_required", reply)
+        self.assertEqual([p["id"] for p in reply["projects"]], ["proj-big-first"])
+        self.assertFalse(reply["projects_complete"])
+        self.assertEqual(self.remote.created, [])
+        self.assertFalse(listed["complete"])
+        self.assertIn("This list is partial", listed["message"])
+
+    def test_a_closed_project_given_by_exact_id_is_refused_before_the_write(self) -> None:
+        closed = str(uuid.uuid4())
+        self.remote.add_project(closed, "Shipped", ["team-hf"], completed=True)
+        reply = self.create(team="HF", project=closed)
+        self.assertEqual(reply["code"], "request_refused", reply)
+        self.assertIn("completed or canceled", reply["message"])
+        self.assertEqual(self.remote.created, [])
+
+    def test_a_project_closed_after_the_directory_was_cached_is_refused_before_the_write(self) -> None:
+        self.assertTrue(any(p["name"] == "Fleet QA" for p in self.api.workspace_directory()["projects"]))
+        next(p for p in self.remote.projects if p["id"] == "proj-fleet-qa")["canceledAt"] = self.clock.iso()
+        reply = self.create(project="Fleet QA")  # resolved from the cached directory, then read fresh
+        self.assertEqual(reply["code"], "request_refused", reply)
+        self.assertIn("completed or canceled", reply["message"])
+        self.assertEqual(self.remote.created, [])
+
+    def test_a_destination_linear_stored_differently_holds_the_start(self) -> None:
+        apply = self.remote._apply
+
+        def moved(query, variables):
+            status, result = apply(query, variables)
+            if "issueCreate" in query:
+                self.remote.issues[variables["input"]["id"]]["project"] = {"id": "proj-roadmap-hf"}
+            return status, result
+
+        with patch.object(self.remote, "_apply", moved), patch.object(chat, "_entrust") as start:
+            reply = self.create(team="HF", project="Fleet QA", start_work=True)
+        self.assertEqual(reply["code"], "start_held", reply)
+        self.assertEqual(reply["issue"]["readback_differences"], ["project"])
+        self.assertIn("do not create it again", reply["message"])
+        start.assert_not_called()
+        self.assertEqual(len(self.remote.created), 1)
+
+    def test_a_matching_destination_still_starts(self) -> None:
+        started = {"native": {"created_from_chat": True, "admitted": True, "status": "ready"}, "routing": "queued"}
+        with patch.object(chat, "_entrust", return_value=started) as start:
+            reply = self.create(team="HF", project="Fleet QA", start_work=True)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(start.call_count, 1)
 
 
 if __name__ == "__main__":

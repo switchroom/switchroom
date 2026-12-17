@@ -117,6 +117,7 @@ REASONS = frozenset({
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
     "context_or_service_unavailable", "delivery_uncertain", "project_required", "ambiguous_project",
     "unknown_team", "unknown_label", "team_required", "not_found", "ambiguous_issue", "issue_alias", "alias_closed",
+    "start_held",  # created, but Linear stored its team or project differently, so no work was started
     # finished bindings close and open again on a newer board event; a deleted task's binding is released (HF-924)
     "finished", "task_gone", "native_event", "pruned",
     "external_wait_resumed", "issue_open", "issue_unreadable", "delivery_pending", "ci_pending", "park_limit", "park_limit_blocked", "wait_changed", "readback_matches",
@@ -654,7 +655,7 @@ def service_start(store: Any, tick_s: float, recheck_s: float, **fields: Any) ->
 
 # -- tool replies -----------------------------------------------------------
 
-READ_ACTIONS = frozenset({"status", "work_reference"})
+READ_ACTIONS = frozenset({"status", "work_reference", "list_projects"})
 
 
 def tool_result(args: Any, reply: str, started: float | None = None) -> str:

@@ -47,6 +47,9 @@ SCHEMA = {
         "It preserves the human assignee and never starts or transfers execution. "
         "work_reference accepts only action and identifies the current native dispatcher-owned work; "
         "its original requester is unknown and it grants no permission. "
+        "list_projects reads the teams and active projects this app can file into (optional team) and changes nothing; "
+        "use it to choose a project before create_issue. Never call create_issue to discover projects: a placeholder "
+        "project name is a real create. "
         "create_issue, create_project, link_issue, update_description and add_comment work without "
         "a task link or chat claim. Required fields, so the first call succeeds: create_issue id and title, plus team, "
         "project or parent (an omitted project defaults as described under project), and optional labels naming existing "
@@ -85,7 +88,7 @@ SCHEMA = {
         "in every channel (Linear, Telegram, Slack, Desktop), never a bare key or bare URL. "
         "Formatting tips are advisory: preserve authored content, code and links; never silently rewrite it."),
     "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["track", "status", "followup", "delegate_self", "create_issue", "work_on", "take_over", "resume_owner", "hand_off", "create_project", "link_issue", "update_description", "add_comment", "work_reference"]},
+        "action": {"type": "string", "enum": ["track", "status", "followup", "delegate_self", "create_issue", "work_on", "take_over", "resume_owner", "hand_off", "create_project", "link_issue", "update_description", "add_comment", "work_reference", "list_projects"]},
         "issue": {"type": "string", "description": "Existing Linear identifier or exact issue id. Status also accepts compact letter-only team shorthand such as ABC123. status, work_on, take_over, resume_owner, track and followup also accept a title prefix (QA-10 for an issue titled 'QA-10: ...'): one match is used and the reply names its key; several are returned as choices. Other mutations require the exact identifier or id."},
         "task_id": {"type": "string", "description": "track: existing native task assigned to this profile; an undelegated issue queues this app as Linear delegate."},
         "completion_scope": {"type": "string", "enum": ["outcome", "progress"], "description": "track: outcome (default) can complete the agreed issue; progress reports an internal stage without closing it. Choose after inspecting acceptance; no execution grant."},
@@ -99,10 +102,10 @@ SCHEMA = {
         "to": {"type": "string", "description": "hand_off: the name of the agent the issue is handed over to, as its A2A request gives it."},
         "resume": {"type": "boolean", "description": "hand_off: true lifts only a pause for a handover to that agent and makes this agent the delegate again."},
         "title": {"type": "string"}, "name": {"type": "string"},
-        "team": {"type": "string", "description": "Team key. create_issue needs team or project (or a parent). With project, team is optional: the project picks its team, and a team that does not own it is corrected in the reply. create_project requires team."},
+        "team": {"type": "string", "description": "Team key. list_projects: optional, limits the list to that team. create_issue needs team or project (or a parent). With project, team is optional: the project picks its team, and a team that does not own it is corrected in the reply. create_project requires team."},
         "description": {"type": "string", "description": "Human-readable issue description or concise project summary. For detailed issue content use Linear Markdown with actual newlines, headings, bullets and acceptance checklists. Preserve authored text and distinguish setup from remaining outcomes."},
         "expected_description": {"type": "string", "description": "Exact current description for replacement preflight; this is not remote compare-and-swap."},
-        "project": {"type": "string", "description": "create_issue: project id, exact project name or URL slug of an active project, in any team this app can see; names are matched exactly (ignoring case), never by part of a name. Omitted: the parent's project, else the active project this agent last filed a new issue into for team (or the team's only active project); the reply names the project used. Only when none of those exists is the call refused with the active projects (per team when team is omitted) to choose from. Use \"none\" (with team) only when the work fits no project. Never ask the user for project ids."},
+        "project": {"type": "string", "description": "create_issue: project id, exact project name or URL slug of an active project, in any team this app can see; names are matched exactly (ignoring case), never by part of a name. Omitted: the parent's project, else the active project this agent last filed a new issue into for team (or the team's only active project); the reply names the project used. Only when none of those exists is the call refused with the active projects (per team when team is omitted) to choose from. Use \"none\" (with team) only when the work fits no project. Never ask the user for project ids; read them with list_projects."},
         "start_work": {"type": "boolean", "description": "create_issue: true when the user asked for a longer outcome to be carried out now; starts one native task, delegates the issue to this app and reports back to this chat. false (default) for a quick note or someone else's issue. work_on always starts."},
         "repo": {"type": "string", "description": "create_issue with start_work, or work_on: the coding project (Hermes project slug, such as web-app) when the work is code in that product's repo; the new task gets its own worktree and branch of the canonical repo. Omit for anything else (it then follows the issue's product label, else a scratch folder). Existing work keeps its workspace."},
         "labels": {"type": "array", "items": {"type": "string"}, "description": "create_issue: names of existing labels of the issue's team or workspace, matched ignoring case. Product coding work carries its product label (such as web-app), which also gives started work that product's worktree. A name that matches no label, or several, is refused and nothing is created; labels are never created."},
@@ -537,7 +540,7 @@ def _issue_destination(bridge: Any, team: str, project: str, parent: str | None)
             return None, None, "", _unknown_team(directory, team)
         return (row["id"] if row else team), None, "", ""
     try:
-        active = bridge.api.team_projects(team)
+        active, complete = bridge.api.team_projects(team, with_coverage=True)
     except RateLimited:
         raise
     except LinearError:
@@ -549,7 +552,7 @@ def _issue_destination(bridge: Any, team: str, project: str, parent: str | None)
         if row is None or row["id"] == team:
             raise
         team = row["id"]  # named by key or name in another case ("hf", "Hermes Fleet")
-        active = bridge.api.team_projects(team)
+        active, complete = bridge.api.team_projects(team, with_coverage=True)
     if project:
         matches = [item["id"] for item in active
                    if project == item["id"] or project.casefold() == item["name"].casefold()]
@@ -559,20 +562,23 @@ def _issue_destination(bridge: Any, team: str, project: str, parent: str | None)
             return _project_led(bridge, project, team, team_projects=active)
         message = f"Several active projects in this team are named {project!r}."
     else:
-        default, why = _default_project(bridge, team, active)
+        default, why = _default_project(bridge, team, active, complete)
         if default is not None:
             return team, default["id"], (f"No project was given, so the issue is in project {default['name']!r}, {why}. "
                                          "If the work belongs in another project, tell the user so it can be moved "
                                          "in Linear."), ""
         message = "A new issue needs a project so it shows up in the right Linear view."
+    partial = {} if complete else {"projects_complete": False}
     return None, None, "", _reply(False, message + " Choose the project from this list that fits the work and retry with "
                                   "its id or exact name, or project \"none\" if it fits none. Decide from the conversation; "
-                                  "do not ask the user for ids.", code="project_required", projects=active)
+                                  "do not ask the user for ids.", code="project_required", projects=active, **partial)
 
 
-def _default_project(bridge: Any, team: str, active: list[dict]) -> tuple[dict | None, str]:
+def _default_project(bridge: Any, team: str, active: list[dict], complete: bool = True) -> tuple[dict | None, str]:
     """(project, why) for a create without one: the still-active project this app last filed a new
-    issue into for ``team``, else the team's only active project, else (None, "")."""
+    issue into for ``team``, else the team's only active project, else (None, "").
+
+    "Only" needs the team's whole project list: with more pages unread, one listed project proves nothing."""
     remembered = getattr(getattr(bridge, "store", None), "issue_project", None)
     try:
         last = remembered(team) if callable(remembered) else None
@@ -581,7 +587,7 @@ def _default_project(bridge: Any, team: str, active: list[dict]) -> tuple[dict |
     found = next((row for row in active if row["id"] == last), None) if last else None
     if found:
         return found, "the active project this agent last filed a new issue into for this team"
-    if len(active) == 1:
+    if len(active) == 1 and complete:
         return active[0], "the team's only active project"
     return None, ""
 
@@ -599,6 +605,49 @@ def _team_named(bridge: Any, name: str) -> str | None:
         return None
     row = _find_team(directory, name)
     return row["id"] if row else None
+
+
+LIST_ALL_PROJECTS = 100  # per team, in a list_projects reply
+
+
+def _list_projects(bridge: Any, args: dict) -> str:
+    """Read only: the teams and active projects this app can file a new issue into.
+
+    It creates, remembers, delegates and starts nothing, so a lookup can never become a write."""
+    extra = sorted(key for key in args if key not in {"action", "team"})
+    if extra:
+        raise ValueError(f"list_projects only reads and takes an optional team; leave out {', '.join(extra)}.")
+    team = _text(args, "team")
+    groups: list[tuple[str, str, list[dict]]] = []
+    if team:
+        row, directory = _team_lookup(bridge, team)
+        if directory is not None and _missing_team(directory, row):
+            return _unknown_team(directory, team)
+        projects, complete = bridge.api.team_projects(row["id"] if row else team, with_coverage=True)
+        groups.append((row["key"] if row else team, row["name"] if row else "", projects))
+        where = f" in team {groups[0][0]}"
+    else:
+        directory = _directory(bridge, fresh=True)
+        by_team: dict[str, list[dict]] = {}
+        for project in directory["projects"]:
+            for team_id in project["team_ids"]:
+                by_team.setdefault(team_id, []).append({"id": project["id"], "name": project["name"]})
+        groups.extend((row["key"], row["name"], by_team.get(row["id"], []))
+                      for row in sorted(directory["teams"], key=lambda row: row["key"]))
+        complete, where = directory["complete"], ""
+    teams, clipped = [], False
+    for key, name, projects in groups:
+        listed = sorted(projects, key=lambda item: item["name"].casefold())
+        clipped = clipped or len(listed) > LIST_ALL_PROJECTS
+        teams.append({"team": key, "name": name, "projects": listed[:LIST_ALL_PROJECTS]})
+    count = sum(len(row["projects"]) for row in teams)
+    message = (f"{count} active project{'' if count == 1 else 's'}{where} this app can file into. Nothing was created "
+               "or changed. Pass the chosen project's id or exact name to create_issue, or project \"none\" with a "
+               "team only when the work fits no project.")
+    if not complete or clipped:
+        message += (" This list is partial (Linear had more than was read), so a project missing here may still exist: "
+                    "retry create_issue with its exact name or id.")
+    return _reply(True, message, teams=teams, complete=complete and not clipped)
 
 
 def _remember_project(bridge: Any, team: str, created: dict) -> None:
@@ -1133,6 +1182,13 @@ def _plan(bridge: Any, args: dict, action: str, context: Any) -> str:
         if not entrust:
             return _reply(True, note + "Created an undelegated issue." + _stored_differently(created)
                           + _formatting_tip(args.get("description")), issue=created)
+        moved = [field for field in ("team", "project") if field in (created.get("readback_differences") or [])]
+        if moved and not record:
+            # Work started now would report on a board nobody chose; hold it until the destination is checked.
+            return _reply(False, note + f"Created the issue, but Linear stored its {' and '.join(moved)} differently "
+                          "from what was sent, so no work was started. It exists under this id: do not create it again. "
+                          "Read it with status, tell the user where it landed, and once it is in the right project "
+                          "start it with work_on.", code="start_held", issue=created)
         if not bridge.authorize_specialist_effect(created["id"]):
             return _reply(False, note + "Created the issue, but specialist authorization is fenced, so no work was started.",
                           code="authorization_unavailable", issue=created)
@@ -1292,6 +1348,8 @@ def _handle(bridge: Any, args: dict[str, Any], context: Any) -> str:
     if refusal:
         return refusal
     try:
+        if action == "list_projects":
+            return _list_projects(bridge, args)
         if action in {"create_issue", "create_project", "link_issue"}:
             return _plan(bridge, args, action, context)
         ref = _text(args, "issue")
