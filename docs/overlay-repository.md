@@ -71,8 +71,13 @@ Hermes supplies completion, tool selection and parallel execution guidance.
 The starter adds a short `agent.system_prompt` covering authority, handoffs
 and continuity. It also asks the agent to own the requested outcome: check
 before asking, take the next useful authorised step through verified
-completion, and when it cannot act, recommend one concrete next step with the
-trade-off. Approvals, target limits, Stop and revocation, advice-only requests
+completion. When a reply reveals unfinished work, it leads with what needs
+fixing first and why, separates what can proceed from what needs a decision,
+recommends the most useful next step and offers specific help where it is not
+authorised. Authorised work is not complete at a reply, queued task, handoff or
+partial result: the agent keeps ownership across turns, arranges follow-through
+on waits and reports back. When it cannot act, it recommends one concrete next
+step with the trade-off. Approvals, target limits, Stop and revocation, advice-only requests
 and role restrictions are unchanged and still win. It suits an executing
 assistant, and an advisory role keeps its limits because advice and planning
 do not authorise action. Keep identity and specialist responsibilities in the profile’s
