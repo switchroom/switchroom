@@ -60,7 +60,7 @@ services:
   # dropped and a read-only root filesystem. A cache that already matches the
   # pin is kept and nothing is fetched.
   honcho-tiktoken:
-    image: ghcr.io/plastic-labs/honcho@sha256:2ced1a958f14c128ddb05e68deb549f9281681e44595a7a3c34adebf5b432b16
+    image: ghcr.io/plastic-labs/honcho@sha256:4ceff9c31676929e13bd88b880b5244c7d396e52b08a39147bc427126340d609
     restart: "no"
     # Root inside the container only to write the fresh volume; no capabilities.
     user: "0:0"
@@ -105,7 +105,7 @@ services:
     networks:
       - honcho-tiktoken-egress
 
-  # Honcho memory: the upstream image (plastic-labs/honcho v3.6.1), referenced
+  # Honcho memory: the upstream image (plastic-labs/honcho v3.8.0), referenced
   # by digest and never vendored. Honcho is AGPL-3.0.
   #
   # Honcho's summariser, deriver, dreaming and embeddings call a language
@@ -115,7 +115,7 @@ services:
   # turn one on, set that feature's flag and model to a provider you granted,
   # put its key in secrets/honcho.env and give Honcho an egress network.
   honcho:
-    image: ghcr.io/plastic-labs/honcho@sha256:2ced1a958f14c128ddb05e68deb549f9281681e44595a7a3c34adebf5b432b16
+    image: ghcr.io/plastic-labs/honcho@sha256:4ceff9c31676929e13bd88b880b5244c7d396e52b08a39147bc427126340d609
     restart: unless-stopped
     entrypoint: ["sh", "docker/entrypoint.sh"]
     depends_on:
