@@ -1,5 +1,5 @@
 ARG AGENT_IMAGE
-ARG ONEPASSWORD_CLI_IMAGE=docker.io/1password/op@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524
+ARG ONEPASSWORD_CLI_IMAGE=docker.io/1password/op@sha256:c10e5bcacebcfe076103a1346db6844b40951ddefb6c9c74b0f54ef7c0892a53
 FROM ${ONEPASSWORD_CLI_IMAGE} AS onepassword_cli
 FROM ${AGENT_IMAGE}
 
@@ -13,7 +13,7 @@ ARG CLAUDE_ACP_PLUGIN_REVISION=0526610a3945cc376ac517b63ca358a5b838a2fc
 ENV DISABLE_AUTOUPDATER=1
 
 COPY --from=onepassword_cli --chmod=0755 /usr/local/bin/op /usr/local/bin/op
-RUN test "$(/usr/local/bin/op --version)" = "2.43.0"
+RUN test "$(/usr/local/bin/op --version)" = "2.44.0"
 # Same pinned archive by two official GitHub routes: the REST asset API and the
 # release download URL, which returned HTTP 503/504 for long stretches on
 # 2026-11-08. CI passes its workflow token as the optional BuildKit secret
@@ -243,7 +243,7 @@ RUN test ! -e /opt/hermes/plugins/web/perplexity
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
 ARG CLAUDE_CODE_VERSION=2.1.351
 ARG CLAUDE_AGENT_ACP_VERSION=0.118.1
-ARG CODEX_VERSION=0.178.0
+ARG CODEX_VERSION=0.179.0
 ARG GROK_VERSION=1.0.112
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \

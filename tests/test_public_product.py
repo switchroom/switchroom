@@ -116,7 +116,7 @@ class PublicProductTests(unittest.TestCase):
         )
         op_image = (
             "docker.io/1password/op@"
-            "sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524"
+            "sha256:c10e5bcacebcfe076103a1346db6844b40951ddefb6c9c74b0f54ef7c0892a53"
         )
         self.assertEqual(
             re.findall(r"(?m)^FROM\s+(.+)$", text),

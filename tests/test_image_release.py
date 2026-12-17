@@ -33,13 +33,13 @@ AGENT_DIGEST = _AGENT_MANIFEST_DATA["digest"]
 AGENT_REF = f"{AGENT_REPOSITORY}@{AGENT_DIGEST}"
 ONEPASSWORD_CLI_IMAGE = (
     "docker.io/1password/op@"
-    "sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524"
+    "sha256:c10e5bcacebcfe076103a1346db6844b40951ddefb6c9c74b0f54ef7c0892a53"
 )
 CLAUDE_CODE_VERSION = "2.1.351"
 CLAUDE_CODE_INTEGRITY = "sha512-zYExm0jknt9dseKfx9Mt39uy7iZq31lchxP1Vxh4sIk0ZOV0qaCCdqA8UNN9zRZ9NA8YpntVtbevpgMrxbismQ=="
 CLAUDE_CODE_LINUX_X64_INTEGRITY = "sha512-/P3ZLAFSDDfeEs2Uo3HSZ/g1RPOdNJ4Jl5n+aGNiFbvDyazzBlUj7AP+CX876oRwCgfTugSvRz5AG74gL7JdYg=="
-CODEX_VERSION = "0.178.0"
-CODEX_INTEGRITY = "sha512-DuGFizIjJCu0g9bAfstSBgZDlmAj1IxelDnzWQD0yzRp9AZP/ZSYnf8TcoAUA3znmi+kusmAvqZF+gugeB04AQ=="
+CODEX_VERSION = "0.179.0"
+CODEX_INTEGRITY = "sha512-lLH1ba5CW1xIqlyMLUttVB/zL+TZ+z+2BpBIJ0aczOooIhiNA+XgDpPiG9PMh4XwKAxFBwl5bPeyoiICYVRtgA=="
 GROK_VERSION = "1.0.112"
 GROK_INTEGRITY = "sha512-ziGOgfK/LPzKgSioW80CPm+UKvejNabcwggHkNcZ4sS+afxjRzEvKyQEdSu4dgGGB/rxuBUY9twxdYzRc2Lw2A=="
 CLAUDE_AGENT_ACP_VERSION = "0.118.1"
@@ -129,7 +129,7 @@ class FleetImageReleaseTests(unittest.TestCase):
         for token in (
             f"ARG ONEPASSWORD_CLI_IMAGE={ONEPASSWORD_CLI_IMAGE}",
             "COPY --from=onepassword_cli --chmod=0755 /usr/local/bin/op /usr/local/bin/op",
-            'test "$(/usr/local/bin/op --version)" = "2.43.0"',
+            'test "$(/usr/local/bin/op --version)" = "2.44.0"',
             "ARG FLEET_GIT_SHA",
             "ARG FLEET_IMAGE_IDENTITY",
             "HERMES_FLEET_GIT_SHA=${FLEET_GIT_SHA}",
@@ -837,7 +837,7 @@ class FleetImageReleaseTests(unittest.TestCase):
             "no production deployment",
             "fleet-image-publish",
             "rollback",
-            "1password cli 2.43.0",
+            "1password cli 2.44.0",
             "official image digest",
             "contains no credentials",
         ):
