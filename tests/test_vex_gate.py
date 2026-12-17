@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts/verify-trivy-vex.py"
-IMAGE = "docker.io/1password/op@sha256:8e751969bdf5aa4e809486b1c49f5aff7ef342e0e4eabe7abbfc233c22543524"
+IMAGE = "docker.io/1password/op@sha256:c10e5bcacebcfe076103a1346db6844b40951ddefb6c9c74b0f54ef7c0892a53"
 
 
 class TrivyVexGateTests(unittest.TestCase):
