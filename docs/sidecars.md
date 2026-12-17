@@ -135,6 +135,17 @@ network. To turn one on, point it at a provider you granted, put that key in
 `secrets/honcho.env` and attach an egress network. Agents use
 `HONCHO_BASE_URL=http://honcho:8000`.
 
+**Honcho upgrades.** The pinned digest is Honcho v3.8.0 and is meant for a
+fresh `honcho-pgdata` volume. On every start Honcho runs its own migrations
+(`scripts/provision_db.py`) against whatever database it finds, so pointing
+this image at a volume written by an older Honcho (for example v3.6.1)
+upgrades the schema in place, and v3.8.0 declares a rollback floor of v3.7.0:
+putting the old image back does not undo it. Before reusing an existing
+volume, decide the migration explicitly, take a verified encrypted backup of
+the database, stop Honcho and the deriver, and keep that backup as the only
+rollback (restore it into a stopped database, then start the older image).
+Never roll back by changing the digest alone.
+
 Honcho loads the tiktoken `o200k_base` tokenizer when it starts, and tiktoken
 downloads it unless it is cached. Honcho has no egress, so `honcho-tiktoken`
 runs first: Honcho's own image and Python, stdlib only, on the

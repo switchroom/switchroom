@@ -108,6 +108,13 @@ services:
   # Honcho memory: the upstream image (plastic-labs/honcho v3.8.0), referenced
   # by digest and never vendored. Honcho is AGPL-3.0.
   #
+  # FRESH INSTALLS ONLY. Honcho migrates whatever database it finds on every
+  # start (scripts/provision_db.py), and v3.8.0 has a rollback floor of
+  # v3.7.0. Do not point this image at an existing honcho-pgdata volume from
+  # an older Honcho (v3.6.1 or earlier) without an explicit migration
+  # decision and a verified encrypted backup restored into a stopped
+  # database as the rollback. Changing the digest back does not undo it.
+  #
   # Honcho's summariser, deriver, dreaming and embeddings call a language
   # model. That model must come from a provider the operator granted, or those
   # features stay off. The starter grants none, so all of them are off below,
