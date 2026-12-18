@@ -244,7 +244,7 @@ RUN test ! -e /opt/hermes/plugins/web/perplexity
 ARG CLAUDE_CODE_VERSION=2.1.351
 ARG CLAUDE_AGENT_ACP_VERSION=0.118.1
 ARG CODEX_VERSION=0.179.0
-ARG GROK_VERSION=1.0.112
+ARG GROK_VERSION=1.0.116
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \
     && node /opt/coding-clis/node_modules/@anthropic-ai/claude-code/install.cjs \
