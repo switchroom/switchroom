@@ -185,24 +185,35 @@ class StarterOverlayRenderTests(unittest.TestCase):
 
     def test_system_prompt_is_generic_doctrine(self) -> None:
         prompt = self.render().leaves["agent.system_prompt"]
-        for phrase in ("Own the outcome", "Ask again only", "never invent"):
+        for phrase in ("Own the outcome", "Decide by risk", "Ask once", "todo list"):
             self.assertIn(phrase, prompt)
         self.assertNotRegex(prompt.lower(), r"linear|slack|telegram|kanban|1password|@|https?://")
 
-    def test_system_prompt_ends_on_the_next_step_not_a_remaining_list(self) -> None:
-        # A literal-following model completed "finish with ... what remains" as a status list and
-        # stopped. The doctrine must keep ownership first and end on a next step, never a bare list.
+    def test_system_prompt_ends_on_a_result_a_single_ask_or_background_work(self) -> None:
+        # The old "end with the one next step you recommend and offer to do it" ending produced endless
+        # "Want me to...?" replies and clashed with tool-use enforcement ("never end on a promise").
+        # A reply ends on the result, one ask, or a plain "continuing in the background".
         prompt = self.render().leaves["agent.system_prompt"]
         for phrase in (
             "Investigate before you ask",
-            "change approach instead of repeating",
-            "end with the one next step you recommend and offer to do it",
+            "Decide by risk: looking, just do it; private and reversible, do it and say what you chose;",
+            "seen by others, prepare it and the user sends it;",
+            "ask once. Ask once: no answer, or a dismissed question, means not now.",
+            "ask whether it broke or someone said no. If it broke, try another route; if someone said no, stop.",
+            "mark an item done only once its result is delivered",
+            "if the work is done, give the result and how you checked it;",
+            "if only the user can supply what's missing, ask for that one thing once;",
+            "if work continues in the background, say so plainly and end the turn;",
             "Never end on a bare list of what is left.",
+            "If they would have to write back to get what they came for, you haven't finished.",
             "is not a new request for advice",
-            "Confirming scope means checking an action against what was already authorised, not asking again.",
+            "answering from memory instead of looking",
+            "claiming more than you checked",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
+        self.assertNotIn("offer to do it", prompt)
+        self.assertNotIn("one next step you recommend", prompt)
         self.assertNotIn("the evidence and what remains", prompt)
         self.assertTrue(prompt.startswith("Own the outcome"))
 
