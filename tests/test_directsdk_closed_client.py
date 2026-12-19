@@ -1,4 +1,5 @@
-"""The closed-client downstream patch is retired; the only recorded patch is scrub-module-path (HF-793 follow-up).
+"""The closed-client downstream patch is retired; the recorded patches are scrub-module-path (HF-793 follow-up) and
+defer-prompt-cache-spec (until the core carries hermes-agent#163323).
 
 Until upstream 0.4.0 a call on a closed ``Client`` raised ``RuntimeError('Claude client is closed')``, which Hermes'
 error classifier filed as an unknown error, so the cached closed client was never evicted. The fleet carried
@@ -45,16 +46,20 @@ UPSTREAM_SCRUB_IMPORT = (
 )
 
 
+UPSTREAM_CACHE_SPEC = "profile.prompt_cache_spec = 'anthropic_spec'\n"
+
+
 class RetiredPatchTests(unittest.TestCase):
-    """Only the scrub-module-path patch is recorded; the closed-client patch stays retired."""
+    """Only the scrub-module-path and defer-prompt-cache-spec patches are recorded; the closed-client patch stays retired."""
 
     def setUp(self) -> None:
         self.upstream = json.loads((PLUGIN / "upstream.json").read_text(encoding="utf-8"))
 
-    def test_only_the_scrub_module_path_patch_is_recorded(self) -> None:
+    def test_only_the_recorded_patches_are_present(self) -> None:
         patches = self.upstream["patches"]
-        self.assertEqual([p["id"] for p in patches], ["scrub-module-path"])
+        self.assertEqual([p["id"] for p in patches], ["scrub-module-path", "defer-prompt-cache-spec"])
         self.assertEqual(patches[0]["files"], ["directsdk_setup.py"])
+        self.assertEqual(patches[1]["files"], ["__init__.py"])
         vendored = {
             str(path.relative_to(PLUGIN)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in PLUGIN.rglob("*")
@@ -65,7 +70,8 @@ class RetiredPatchTests(unittest.TestCase):
         self.assertEqual(vendored, self.upstream["files_sha256"])
         recorded = self.upstream["upstream_files_sha256"]
         self.assertEqual(set(recorded), set(vendored))
-        self.assertEqual([n for n in vendored if vendored[n] != recorded[n]], ["directsdk_setup.py"])
+        self.assertEqual(sorted(n for n in vendored if vendored[n] != recorded[n]),
+                         ["__init__.py", "directsdk_setup.py"])
         tree = "".join(f"{name} {digest}\n" for name, digest in sorted(recorded.items()))
         self.assertEqual(hashlib.sha256(tree.encode("utf-8")).hexdigest(), self.upstream["tree_sha256"])
 
@@ -79,9 +85,19 @@ class RetiredPatchTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(),
                          self.upstream["upstream_files_sha256"]["directsdk_setup.py"])
 
+    def test_removing_the_cache_spec_block_restores_the_upstream_bytes(self) -> None:
+        text = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
+        block = re.compile(
+            r"^[^\n]*hermes-fleet patch: defer-prompt-cache-spec[^\n]*\n.*?^[^\n]*end hermes-fleet patch: defer-prompt-cache-spec\n",
+            re.S | re.M)
+        restored, count = block.subn(lambda _m: UPSTREAM_CACHE_SPEC, text, count=1)
+        self.assertEqual(count, 1)
+        self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(),
+                         self.upstream["upstream_files_sha256"]["__init__.py"])
+
     def test_no_other_fleet_patch_marker_remains(self) -> None:
         for path in PLUGIN.rglob("*.py"):
-            if "tests" in path.parts or path.name == "directsdk_setup.py":
+            if "tests" in path.parts or path.name in ("directsdk_setup.py", "__init__.py"):
                 continue
             self.assertNotIn("hermes-fleet patch", path.read_text(encoding="utf-8"), path.name)
 
