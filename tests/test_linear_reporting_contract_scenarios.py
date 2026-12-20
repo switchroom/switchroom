@@ -160,6 +160,20 @@ class ReportingContractScenarios(unittest.TestCase):
         self.assertEqual(len(contract_comments(self.fixture, task_id)), 1)
         self.assertEqual(self.fixture.store.native_intent(key)["state"], "applied")
 
+    def test_a_crash_after_sending_the_current_text_for_an_older_intent_does_not_send_it_twice(self):
+        task_id = self.tracked()
+        key, old_body = self.seed_older_intent(task_id, "lost")
+        marker = f"reporting-contract:{ISSUE}:{task_id}"
+        # The lost path posted the current text, then the bridge stopped before settling the intent.
+        self.fixture.bridge._binding_adapter(ISSUE).comment(task_id, CONTRACT_COMMENT, marker=marker,
+                                                            author=note_author(marker))
+        self.assertEqual(self.fixture.store.native_intent(key)["state"], "attempting")
+        for _ in range(2):
+            self.fixture.bridge.pump_kanban()
+        self.assertEqual(len(contract_comments(self.fixture, task_id)), 1)
+        self.assertEqual(self.old_copies(task_id, old_body), [])
+        self.assertEqual(self.fixture.store.native_intent(key)["state"], "applied")
+
     def test_a_stopped_task_is_left_alone_until_it_runs(self):
         task_id = self.tracked()
         with self.board.conn() as conn:

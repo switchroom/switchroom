@@ -3980,6 +3980,10 @@ class Bridge:
         author = note_author(marker)
         sent = (saved.get("payload") or {}).get("body") or CONTRACT_COMMENT
         existing = [] if first else adapter.find_comment(task_id, sent, marker, author=author)
+        if not first and sent != CONTRACT_COMMENT:
+            # After the lost path below, the stored payload keeps the old text while the posted
+            # comment has the current one, so a crash before settling is found by either text.
+            existing += adapter.find_comment(task_id, CONTRACT_COMMENT, marker, author=author)
         if len(existing) > 1:
             self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Contract comment outcome is ambiguous"})
             return
