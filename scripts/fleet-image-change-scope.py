@@ -57,6 +57,7 @@ IMAGE_INPUT_FILES: frozenset[str] = frozenset(
         "scripts/fleet-image-change-scope.py",
         "scripts/image_ref.py",
         "scripts/read-agent-image-manifest.py",
+        "scripts/release-urgency.py",
         "scripts/scan-fleet-image.py",
         "scripts/validate-spdx-schema.py",
         "scripts/verify-agent-image-ref.py",

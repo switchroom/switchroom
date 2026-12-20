@@ -653,8 +653,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read # list merged release:urgent PRs for the handoff (scripts/release-urgency.py)
     outputs:
       promote: ${{ steps.probe.outputs.found }}
+      urgent-changes: ${{ steps.urgency.outputs.urgent-changes }}
     steps:
       - name: Checkout exact pushed commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -677,6 +679,15 @@ jobs:
             --trivy-cache-dir "$RUNNER_TEMP/trivy-cache" \
             --workdir "$RUNNER_TEMP" \
             --github-output "$GITHUB_OUTPUT"
+
+      - name: List merged release:urgent changes for the handoff
+        # Advisory: the handoff lists them as fleet.urgent_changes and the host roller skips its hourly
+        # batching for a candidate that holds one the live image lacks. Any failure lists none.
+        id: urgency
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-urgency.py list-merged --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   publish:
     # Every push to main that touches the image input set publishes once its exact-SHA CI run is
@@ -1238,6 +1249,8 @@ jobs:
           }
 
       - name: Emit exact Fleet handoff manifest
+        env:
+          URGENT_CHANGES: ${{ needs.promotion.outputs.urgent-changes }}
         run: |
           set -euo pipefail
           python3 scripts/emit-fleet-image-manifest.py \
@@ -1246,6 +1259,7 @@ jobs:
             --digest "${{ steps.publish.outputs.digest }}" \
             --tree "${{ steps.identity.outputs.tree }}" \
             --agent-manifest release/agent-image-manifest.json \
+            --urgent-changes "$URGENT_CHANGES" \
             --output fleet-image-handoff.json
 
       - name: Attest published digest
@@ -1493,6 +1507,8 @@ jobs:
           }
 
       - name: Emit exact Fleet handoff manifest
+        env:
+          URGENT_CHANGES: ${{ needs.promotion.outputs.urgent-changes }}
         run: |
           set -euo pipefail
           python3 scripts/emit-fleet-image-manifest.py \
@@ -1502,6 +1518,7 @@ jobs:
             --tree "${{ steps.stage.outputs.tree }}" \
             --image-revision "${{ steps.stage.outputs.image-revision }}" \
             --agent-manifest release/agent-image-manifest.json \
+            --urgent-changes "$URGENT_CHANGES" \
             --output fleet-image-handoff.json
 
       - name: Attest published digest

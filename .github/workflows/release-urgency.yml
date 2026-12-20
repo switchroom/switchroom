@@ -1,0 +1,52 @@
+name: Release Urgency
+
+# An Agent PR labelled `release:urgent` reaches the fleet through a bot-opened Agent pin PR here.
+# This copies the label onto that pin PR when the Agent revision it pins holds such a PR that the
+# base branch's pin lacks. From there it rides like any public urgent PR: the Fleet Image
+# `promotion` job lists merged urgent PRs into the handoff (fleet.urgent_changes) and the host
+# roller skips only its hourly batching for a candidate that holds one the live image lacks.
+#
+# Advisory and never red: a failure only leaves the roll hourly (scripts/release-urgency.py).
+# Reads go through the API; no PR code runs, and only the pin's own label is written.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-urgency-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label-pin:
+    name: Carry Agent urgency to the pin PR
+    if: >-
+      github.repository == 'switchroom/switchroom' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/pin-agent-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # add the release:urgent label to this pin PR only
+    steps:
+      - name: Check out the labeller from the base branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release-urgency.py
+          sparse-checkout-cone-mode: false
+
+      - name: Label the pin PR when it ships an urgent Agent PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/release-urgency.py label-pin --repository "$GITHUB_REPOSITORY" \
+            --pr "$PR" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
