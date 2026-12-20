@@ -1407,7 +1407,21 @@ class Kanban:
             # commented event: that row cannot be the one a commented event refers to (HF-833).
             claimed = {event.payload.get("comment_id") for event in self.history_rows(conn, task_id)
                        if event.kind == "checkpoint" and isinstance(event.payload, dict)}
+            # A checkpoint this plugin wrote (checkpoints.py) is named by its own row, not by text.
+            claimed |= set(checkpoints.marked(conn, task_id).values())
         return resolve_comment_body(comments, author, length, event_at=event_at, claimed=claimed)
+    def checkpoint_events(self, task_id: str) -> dict[int, int]:
+        """The task's checkpoints written by this plugin: stock commented event id -> comment id."""
+        with self.read_conn() as conn:
+            return checkpoints.marked(conn, task_id)
+    def checkpoint_text(self, task_id: str, event_id: int) -> str | None:
+        """The body of the checkpoint whose stock commented event is ``event_id``; None when it is not one."""
+        with self.read_conn() as conn:
+            comment = checkpoints.marked(conn, task_id).get(event_id)
+            if comment is None:
+                return None
+            found = conn.execute("SELECT body FROM task_comments WHERE id=? AND task_id=?", (comment, task_id)).fetchone()
+        return str(found["body"] or "") if found else ""
     def evidence_text(self, task) -> str:
         with self.read_conn() as conn:
             run = self.latest_run(conn, task.id)
@@ -4298,11 +4312,11 @@ class Bridge:
                 # One record: the regular issue comment. A session thought would repeat it.
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
-        elif checkpoints.is_checkpoint_event(event):
+        elif event.kind == "commented" and (
+                checkpoint := self._binding_adapter(issue_id).checkpoint_text(row["task_id"], event.id)) is not None:
             # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
             # comment. Its chat lines go out from the chat outbox, linked or not.
-            if isinstance(payload.get("len"), int) and (body := _readable(self._binding_adapter(issue_id).comment_text(
-                    row["task_id"], payload.get("author"), payload["len"], int(event.created_at)))):
+            if body := _readable(checkpoint):
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
         elif event.kind == "commented" and task_status != "archived":
@@ -4316,7 +4330,7 @@ class Bridge:
                 if section:
                     writes = [plan_note(section)]
         activity = next((write["content"] for kind, write in writes if kind == "activity"), None)
-        if activity and not checkpoints.is_checkpoint_event(event) and not (writes and writes[0][1].get("ephemeral")):
+        if activity and event.kind != "checkpoint" and not (writes and writes[0][1].get("ephemeral")):
             key = (activity.get("type"), activity.get("body") or activity.get("parameter"))
             if captured.get(key, 0):
                 captured[key] -= 1; writes = []
@@ -5407,7 +5421,8 @@ class Bridge:
                 # cursor, not outbox row order, so capture after enqueue cannot skip a checkpoint.
                 adapter = self._binding_adapter(payload['issue_id'])
                 claim = self._current_claim(adapter, adapter.require_task(work['task_id']))
-                if claim and any(checkpoints.is_checkpoint_event(event) for event in
+                marked = adapter.checkpoint_events(work['task_id'])
+                if claim and any(checkpoints.is_checkpoint_event(event, marked) for event in
                        adapter.history(work['task_id'], max(work['last_event_id'], claim.id))):
                     raise ProjectUpdateDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):

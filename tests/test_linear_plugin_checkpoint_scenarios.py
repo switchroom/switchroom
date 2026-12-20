@@ -17,7 +17,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_linear_chat_entrust_scenarios as entrust
-from test_linear_chat_entrust_scenarios import NEW_ISSUE, kb, kbn
+from test_linear_chat_entrust_scenarios import NEW_ISSUE
+
+# Core's Kanban modules, only when the entrust module could load Core (HERMES_AGENT_SRC); the
+# scenarios below skip otherwise, as the entrust scenarios do.
+kb, kbn = getattr(entrust, "kb", None), getattr(entrust, "kbn", None)
 
 from hermes_fleet_linear_plugin import checkpoints, work
 from hermes_fleet_linear_plugin.bridge import Bridge
@@ -72,7 +76,8 @@ class PluginCheckpointScenarios(unittest.TestCase):
 
     def checkpoint_comments(self, task_id):
         with self.board.conn() as conn:
-            return [c for c in kb.list_comments(conn, task_id) if c.author.startswith(checkpoints.AUTHOR_PREFIX)]
+            ids = set(checkpoints.marked(conn, task_id).values())
+            return [c for c in kb.list_comments(conn, task_id) if c.id in ids]
 
     # -- scenarios -------------------------------------------------------------------------------
     def test_linked_card_gets_one_issue_comment_and_one_line_per_chat(self):
@@ -200,6 +205,98 @@ class PluginCheckpointScenarios(unittest.TestCase):
             kb.complete_task(conn, task_id, summary="done")
         with patch.object(work, "_run", return_value=current), self.assertRaises(checkpoints.Refused):
             work.checkpoint(context, {}, "Too late.", str(uuid.uuid4()))
+
+    def test_a_checkpoint_is_never_steered_back_into_its_worker(self):
+        """Core's live comment injector feeds a running worker every new comment on its task as an
+        operator note, except the worker's own. A checkpoint is the worker's own comment, so the
+        worker never receives it; a person's comment on the same task still reaches it."""
+        from tools import kanban_tools
+        task_id, run_id = self.running_card(linked=False)
+        steered = []
+        worker = type("Worker", (), {"steer": lambda _self, note: steered.append(note) or True})()
+        self.addCleanup(kanban_tools._comment_watermark.pop, task_id, None)
+
+        def poll():
+            kanban_tools._comment_poll_last_attempt = 0.0  # the injector polls at most every 6 s
+            return kanban_tools.inject_new_comments_from_env(worker)
+        with patch.dict(os.environ, {"HERMES_KANBAN_TASK": task_id, "HERMES_KANBAN_BOARD": self.board.board or "default"}):
+            self.assertFalse(poll())  # the first poll only sets the watermark
+            context = work.WorkContext(home=str(self.home), profile="default", session_id="worker-session")
+            current = {"work": {"board": self.board.board or "default", "task_id": task_id, "run_id": run_id}}
+            with patch.object(work, "_run", return_value=current):
+                written = work.checkpoint(context, {}, "Proxy deployed to staging.", str(uuid.uuid4()))
+            self.assertEqual([c.id for c in self.checkpoint_comments(task_id)], [written["comment_id"]])
+            self.assertEqual(self.checkpoint_comments(task_id)[0].author, kanban_tools._persisted_identity())
+            self.assertFalse(poll())
+            self.assertEqual(steered, [])
+            with self.board.conn() as conn:
+                kb.add_comment(conn, task_id, "operator", "Hold production until Monday.")
+            self.assertTrue(poll())
+        self.assertEqual(len(steered), 1)
+        self.assertIn("Hold production until Monday.", steered[0])
+        self.assertNotIn("Proxy deployed", steered[0])
+        # The checkpoint still reaches Linear-free chats as usual.
+        self.tick()
+        self.assertEqual(sorted(line[0] for line in self.lines), ["slack", "telegram"])
+
+    def test_media_tags_and_directives_are_plain_text_in_a_checkpoint(self):
+        """``send_message`` would upload a ``MEDIA:`` path that exists, report a missing one as a partial
+        send, and act on ``[[...]]`` directives; a checkpoint only ever says them."""
+        import gateway.outbound.send as send
+        attachment = self.home / "report.png"
+        attachment.write_bytes(b"not really a png")
+        body = checkpoints.prepare_body(f"Chart at MEDIA:{attachment} and media:/missing/chart.png [[as_document]] done.")
+        self.assertNotIn("MEDIA:", body.upper())
+        self.assertNotIn("[[", body)
+        self.assertIn(str(attachment), body)
+        seen = []
+
+        async def network(platform, pconfig, chat_id, message, thread_id=None, media_files=None, **_):
+            seen.append((message, list(media_files or [])))
+            return {"success": True, "message_id": "1"}
+        tokens = {"TELEGRAM_BOT_TOKEN": "123456:fixture"}
+        with patch.dict(os.environ, tokens), patch.object(send, "_send_to_platform", network):
+            self.assertIsNone(checkpoints.send_line("telegram", TELEGRAM["chat_id"], TELEGRAM["thread_id"], body))
+            # A body stored before (or around) this check is made plain again at send.
+            raw = f"See MEDIA:{attachment} and MEDIA:/missing/chart.png [[audio_as_voice]]"
+            self.assertIsNone(checkpoints.send_line("telegram", TELEGRAM["chat_id"], TELEGRAM["thread_id"], raw))
+        self.assertEqual([media for _, media in seen], [[], []])
+        self.assertEqual(seen[0][0], body)
+        self.assertIn(str(attachment), seen[1][0])
+        self.assertIn("/missing/chart.png", seen[1][0])
+        self.assertNotIn("[[", seen[1][0])
+
+    def test_a_partial_send_counts_as_sent_and_secrets_are_redacted_at_send(self):
+        import gateway.outbound.send as send
+        replies, messages = [{"success": False, "partial_success": True, "error": "Delivery incomplete"}], []
+
+        def tool(args):
+            messages.append(args["message"])
+            return json.dumps(replies.pop(0) if replies else {"success": False, "error": "Adapter send failed"})
+        secret = "sk-" + "a1B2c3D4" * 6
+        with patch.object(send, "send_message_tool", tool):
+            self.assertIsNone(checkpoints.send_line("slack", SLACK["chat_id"], "", f"Deployed with {secret}."))
+            self.assertEqual(checkpoints.send_line("slack", SLACK["chat_id"], "", "Again."), "Adapter send failed")
+        self.assertNotIn(secret, messages[0])
+
+    def test_a_line_listed_but_no_longer_due_is_not_sent_again(self):
+        task_id, run_id = self.running_card(linked=False)
+        now = [self.bridge.clock()]
+        self.bridge.clock = lambda: now[0]
+        self.checkpoint(task_id, run_id, "Backup verified.")
+        checkpoints._queue(self.bridge)
+        listed = self.bridge.store.due_chat_lines(now[0])
+        self.assertEqual(len(listed), 2)
+        # Another pass took the first line after this pass listed it: its next attempt is a minute away.
+        self.assertEqual(self.bridge.store.begin_chat_line(listed[0]["id"], now[0]), 1)
+        self.assertIsNone(self.bridge.store.begin_chat_line(listed[0]["id"], now[0]))
+        self.assertEqual([r["attempts"] for r in self.chat_rows()], [1, 0])
+
+    def test_chat_lines_are_keyed_by_board_task_checkpoint_and_chat(self):
+        ident = str(uuid.uuid4())
+        keys = {checkpoints.line_id(board, task, ident, "telegram", "chat", "")
+                for board in ("default", "ops") for task in ("t_one", "t_two")}
+        self.assertEqual(len(keys), 4)
 
     def test_stock_send_message_takes_every_subscription_target(self):
         """Core's send_message (target parsing, egress check, platform config) accepts each subscribed chat;

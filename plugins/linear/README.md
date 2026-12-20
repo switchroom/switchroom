@@ -258,12 +258,17 @@ Ordinary native comments and heartbeat notes stay internal.
 **Checkpoints are the plugin's own.** A Kanban worker sends one with `linear_work_reference`
 action `checkpoint`, a `body` of a few plain sentences and a UUID `id` it reuses on retry. The
 plugin writes it as a stock Kanban comment on the worker's own running task, redacted with Core's
-redaction, with the author `linear-checkpoint:<id>`; a retry with the same id and text writes
+redaction, authored by the worker's own profile name as stock `kanban_comment` would be, so Core's
+live comment injector never steers it back into that worker as an operator note. A row of the
+plugin's own `linear_checkpoints` table in the same board database, written in the same transaction,
+marks the comment (and its stock `commented` event) as a checkpoint. `MEDIA:` tags and `[[...]]`
+directives in the body are neutralised, when stored and again at send, so a checkpoint never
+uploads a file or changes how a chat message is sent. A retry with the same id and text writes
 nothing, and a used id with different text is refused. The reporting service then posts it as the
 issue comment when the card is linked to Linear, and, for every card on the agent's boards, linked
 or not, sends it as one line to each Telegram and Slack chat subscribed to the card through Core's
 `send_message` (its egress check applies and the line lands in that chat's history). Each chat line
-is queued once per checkpoint and chat in a small chat outbox in the plugin's state database: the
+is queued once per board, task, checkpoint and chat in a small chat outbox in the plugin's state database: the
 attempt is recorded before the send, so a send a restart cut short goes out again (at least once),
 on the reporting outbox's retry schedule (1 minute doubling to 1 hour, given up 24 hours after
 it was queued), and a chat's later line waits for its earlier one. A line usually arrives within one

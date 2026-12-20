@@ -25,6 +25,7 @@ def retry_delay(attempts: int) -> float:
     """The outbox's backoff before attempt ``attempts + 1``: 1 min doubling to 1 h."""
     return min(MIN_BACKOFF * 2 ** (attempts - 1), MAX_BACKOFF)
 CHAT_KEEP = 7 * 86_400.0  # settled chat lines are kept this long, then pruned
+CHAT_GAVE_UP = 0  # begin_chat_line: the line was given up just now (24 h after it was queued)
 REVIVE_LIMIT, REVIVE_EVERY = 3, 3600.0  # timed-out rows: at most 3 revivals, at most one an hour
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work (
@@ -2080,18 +2081,21 @@ class Store:
                 "AND p.chat_id=o.chat_id AND p.thread_id=o.thread_id) ORDER BY o.rowid LIMIT ?", (now, limit)).fetchall()
         return [dict(row) for row in rows]
     def begin_chat_line(self, row_id: str, now: float) -> int | None:
-        """Record an attempt before the send and schedule the next one; the attempt number, or None.
+        """Record an attempt before the send and schedule the next one; the attempt number, else
+        ``CHAT_GAVE_UP`` or None.
 
-        None: not pending any more, or given up (24 h after it was queued, as outbox rows). A send that
-        never settles (a restart mid-send) is made again once the recorded backoff has passed."""
+        None: not pending any more, or not due (another pass took it since it was listed).
+        ``CHAT_GAVE_UP``: given up now, 24 h after it was queued, as outbox rows. A send that never
+        settles (a restart mid-send) is made again once the recorded backoff has passed."""
         with self._tx() as db:
-            row = db.execute("SELECT state, attempts, enqueued_at FROM chat_outbox WHERE id=?", (row_id,)).fetchone()
-            if row is None or row["state"] != "pending":
+            row = db.execute("SELECT state, attempts, next_at, enqueued_at FROM chat_outbox WHERE id=?",
+                             (row_id,)).fetchone()
+            if row is None or row["state"] != "pending" or float(row["next_at"]) > now:
                 return None
             if now - float(row["enqueued_at"]) >= GIVE_UP_AFTER:
                 db.execute("UPDATE chat_outbox SET state='failed', last_error=COALESCE(last_error, 'gave up') WHERE id=?",
                            (row_id,))
-                return None
+                return CHAT_GAVE_UP
             attempt = int(row["attempts"]) + 1
             db.execute("UPDATE chat_outbox SET attempts=?, next_at=? WHERE id=?", (attempt, now + retry_delay(attempt), row_id))
             return attempt
