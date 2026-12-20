@@ -207,18 +207,23 @@ inside it. Recreating the agent alone keeps the same volume.
 
 ## Quick start
 
-The published Fleet image runs as UID and GID `1000:1000` inside the
-container. Leave `HERMES_UID` and `HERMES_GID` unset in your shell and
-Compose `.env` file, even if your host account uses different IDs. These
-overrides can change the user that prepares the skills directory without
-changing the image's runtime user. In a fresh install with `1301:1302`,
-the skills helper failed before the agent started.
+The published Fleet image starts as root, like the Hermes image it is built
+on: Hermes prepares the state volume, then runs the agent and every service
+as the `hermes` user, UID and GID `1000:1000`. Leave `HERMES_UID` and
+`HERMES_GID` unset in your shell and Compose `.env` file, even if your host
+account uses different IDs: the starter is accepted with `1000:1000` only.
+Do not add a Compose `user:` line with other IDs; Hermes refuses to start as
+a user that is not `hermes`.
 
 If a skills helper fails with a permission error, check the resolved
 `user` for that service in `docker compose config`. Clear any overrides
-and compare the owners of the state and workspace volumes with the image
+and compare the owners of the state and workspace volumes with the agent
 user before retrying. Back up any existing work before correcting ownership.
-Keep the agent unprivileged.
+
+Commands you run in the agent's container yourself start as root unless you
+say otherwise. `hermes ...` drops to the agent user on its own; for anything
+else pass `--user 1000:1000` (as steps 7 and 8 below do), so nothing in the
+agent's volumes ends up owned by root.
 
 From a checkout of this repository:
 
@@ -274,7 +279,7 @@ docker compose -f compose.yaml -f compose.sidecars.yaml up -d
 #    render again inside the container, where the login and the voice
 #    sidecar are visible (both compose files, so it joins the agent's sidecar
 #    networks), and restart the agent. The image's own Python runs both scripts.
-docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --entrypoint python3 \
+docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --user 1000:1000 --entrypoint python3 \
   -v ./vendor/hermes-fleet:/opt/switchroom/fleet:ro \
   -v ./fleet-config:/opt/switchroom/fleet-config:ro \
   ops /opt/switchroom/fleet/scripts/render-overlay-config.py \
@@ -284,7 +289,7 @@ docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --
 docker compose -f compose.yaml -f compose.sidecars.yaml up -d --force-recreate ops
 
 # 8. Run the file checks as the agent, including a temporary workspace write.
-docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --entrypoint python3 \
+docker compose -f compose.yaml -f compose.sidecars.yaml run --rm --no-deps -T --user 1000:1000 --entrypoint python3 \
   -v ./vendor/hermes-fleet:/opt/switchroom/fleet:ro \
   -v "$SWITCHROOM_SOURCE/scripts/switchroom-doctor.py:/opt/switchroom/fleet/scripts/switchroom-doctor.py:ro" \
   ops /opt/switchroom/fleet/scripts/switchroom-doctor.py --config /etc/hermes/config.yaml --check-files

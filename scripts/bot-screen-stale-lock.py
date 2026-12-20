@@ -21,6 +21,10 @@ Record layout mirrors hermes-agent ``tools/browser_launcher.py`` / ``browser_lau
 ``sha256(realpath(profile))[:32]``, records ``<digest16>-<pid><ns_tag>.json`` with ``pid``, ``user_data_dir`` and
 ``ns`` (pid-namespace inode ``:`` boot id), leases ``<record stem>@<holder><ns_tag>.lease``, lock ``.holders.lock``.
 It never fails the boot: any error leaves the profile as it was.
+
+The image starts as root and cont-init.d runs as the user the container started as. The profile, the launcher's
+records and its lock directory all belong to the agent user, so a root start re-runs this script as that user
+(with its home, where the lock directory is resolved) and never cleans anything as root.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import socket
 import stat
 import sys
@@ -36,6 +41,8 @@ from pathlib import Path
 from typing import Iterator, Mapping, Optional
 
 SINGLETONS = ("SingletonLock", "SingletonCookie", "SingletonSocket")
+AGENT_USER = "hermes"
+DROP_TOOL = "/command/s6-setuidgid"
 
 
 def log(message: str) -> None:
@@ -192,6 +199,27 @@ def clear_profile(profile: Path, locks: Path) -> bool:
     return bool(removed)
 
 
+def agent_user_command(env: Mapping[str, str], script: str, python: str,
+                       home_of: Optional[str] = None) -> tuple[list[str], dict[str, str]]:
+    """The command and environment that run ``script`` as the agent user, as the supervised gateway runs: HOME is
+    that user's home (the lock directory is resolved from it) and s6's tools are on PATH for the drop."""
+    home = home_of if home_of is not None else pwd.getpwnam(AGENT_USER).pw_dir
+    path = env.get("PATH") or "/usr/bin:/bin"
+    if "/command" not in path.split(":"):
+        path = f"/command:{path}"
+    return [DROP_TOOL, AGENT_USER, python, script], {**env, "HOME": home, "PATH": path}
+
+
+def rerun_as_agent_user() -> int:
+    """Root start: replace this process with the same script running as the agent user. Returns only on failure."""
+    try:
+        argv, env = agent_user_command(os.environ, os.path.abspath(__file__), sys.executable)
+        os.execve(argv[0], argv, env)
+    except (KeyError, OSError) as exc:
+        log(f"skipped: cannot run as {AGENT_USER}: {exc}")
+    return 0
+
+
 def main(env: Optional[Mapping[str, str]] = None) -> int:
     env = os.environ if env is None else env
     try:
@@ -208,4 +236,4 @@ def main(env: Optional[Mapping[str, str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(rerun_as_agent_user() if os.geteuid() == 0 else main())

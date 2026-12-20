@@ -137,7 +137,8 @@ class PublicProductTests(unittest.TestCase):
         self.assertIn("scripts/verify-agent-image-ref.py /opt/hermes-fleet/bin/verify-agent-image-ref", text)
         self.assertNotRegex(text, r"(?m)^\s*(?:ENTRYPOINT|CMD)\b")
         self.assertIn("USER root", text)
-        self.assertRegex(text, r"(?m)^USER 1000:1000$")
+        # No other USER line: the image starts as root like the Agent image and its services drop to hermes.
+        self.assertNotRegex(text, r"(?m)^USER (?!root$)")
         # One reviewed apt layer only: the Bot Desktop, Chromium and Camoufox runtime (HF-773).
         self.assertEqual(text.count("apt-get -o Acquire::Retries=3 install"), 1)
         self.assertEqual(text.count("apt-get"), 2)

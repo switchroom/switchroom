@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Bake-time check that the runtime UID owns XDG_RUNTIME_DIR (HF-856).
 
-Runs inside the candidate image as its default user. The agent image bakes XDG_RUNTIME_DIR root-owned
-and fixes it in a root start hook, which never runs here because this image starts as UID 1000; an
-unowned directory makes every Bot Desktop start fail on its display-allocation lock, so Camoufox and
-Take over never come up. This proves, without the network or a display:
+Runs inside the candidate image as 1000:1000, the hermes user. The agent image bakes XDG_RUNTIME_DIR
+root-owned and fixes it in its root start hook. This image starts as root too, so the hook does that on
+a default start; but a deployment may pin the container to the hermes user (Compose `user: "1000:1000"`),
+where the hook cannot chown, and an unowned directory makes every Bot Desktop start fail on its
+display-allocation lock, so Camoufox and Take over never come up. The image therefore bakes the
+directory for that user. This proves, without the network or a display:
 
 * XDG_RUNTIME_DIR is /tmp/hermes-runtime, a real directory (not a symlink), owned 1000:1000, mode 0700,
   with no stale dbus-1 state;

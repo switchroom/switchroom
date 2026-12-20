@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Fail unless the child image kept Agent entrypoint/cmd and UID 1000."""
+"""Fail unless the child image kept the Agent entrypoint/cmd and starts as root like it.
+
+The Agent image starts as root: its stage2 hook does the root-only setup, then every service drops
+to hermes. The child must not set another start user (a deployment may still pin one in Compose).
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,10 @@ def inspect(image: str, field: str):
     return json.loads(output)
 
 
+# How Docker records a root start: unset, or root by name or number.
+ROOT_START_USERS = ("", "root", "0", "0:0", "root:root")
+
+
 def main() -> int:
     agent = os.environ.get("AGENT_IMAGE", "")
     child = os.environ.get("TEST_IMAGE", "")
@@ -27,8 +35,8 @@ def main() -> int:
         current = inspect(child, field)
         print(f"{field}: parent={parent!r} child={current!r}", flush=True)
         if field == ".Config.User":
-            if current != "1000:1000":
-                raise SystemExit("child runtime user must be 1000:1000")
+            if (current or "") not in ROOT_START_USERS:
+                raise SystemExit(f"child image must start as root like the Agent image, not as {current!r}")
             continue
         if parent != current:
             raise SystemExit(f"inherited {field} mismatch")

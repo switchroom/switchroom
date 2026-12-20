@@ -308,7 +308,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/verify-inherited-runtime-config.py
-          docker run --rm \
+          # The in-image checks below run as the agent user (the image itself starts as root).
+          docker run --rm --user 1000:1000 \
             --env EXPECTED_REVISION \
             --env EXPECTED_TREE \
             --env EXPECTED_IMAGE_IDENTITY \
@@ -395,7 +396,7 @@ jobs:
           assert not pathlib.Path("/var/run/docker.sock").exists()
           assert pathlib.Path("/opt/hermes-fleet/contracts/image.json").is_file()
           '
-          docker run --rm --network none --env EXPECTED_CLAUDE_CODE_VERSION \
+          docker run --rm --network none --user 1000:1000 --env EXPECTED_CLAUDE_CODE_VERSION \
             --mount "type=bind,src=${GITHUB_WORKSPACE}/plugins/model-providers/claude-acp,dst=/opt/hermes/plugins/model-providers/claude-acp,readonly" \
             --entrypoint python3 "$TEST_IMAGE" -c '
           import importlib.util, os
@@ -406,8 +407,8 @@ jobs:
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
           assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
-          docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
-          docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
+          python3 scripts/verify-container-start.py
+          docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
           docker run --rm --entrypoint hermes "$TEST_IMAGE" --version
 
       - name: Headed Camoufox smoke (UID 1000, fleet seccomp, no-new-privileges)
@@ -944,7 +945,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/verify-inherited-runtime-config.py
-          docker run --rm \
+          # The in-image checks below run as the agent user (the image itself starts as root).
+          docker run --rm --user 1000:1000 \
             --env EXPECTED_REVISION \
             --env EXPECTED_TREE \
             --env EXPECTED_IMAGE_IDENTITY \
@@ -1030,7 +1032,7 @@ jobs:
           assert shutil.which("opencode")
           assert not pathlib.Path("/var/run/docker.sock").exists()
           '
-          docker run --rm --network none --env EXPECTED_CLAUDE_CODE_VERSION \
+          docker run --rm --network none --user 1000:1000 --env EXPECTED_CLAUDE_CODE_VERSION \
             --mount "type=bind,src=${GITHUB_WORKSPACE}/plugins/model-providers/claude-acp,dst=/opt/hermes/plugins/model-providers/claude-acp,readonly" \
             --entrypoint python3 "$TEST_IMAGE" -c '
           import importlib.util, os
@@ -1041,8 +1043,8 @@ jobs:
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
           assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
-          docker run --rm --network none "$TEST_IMAGE" python3 -c 'import os; assert os.getuid() != 0'
-          docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
+          python3 scripts/verify-container-start.py
+          docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
           docker run --rm --entrypoint hermes "$TEST_IMAGE" --version
 
       - name: Headed Camoufox smoke (UID 1000, fleet seccomp, no-new-privileges)

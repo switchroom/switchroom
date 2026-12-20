@@ -1,9 +1,11 @@
-"""scripts/nonroot-boot-setup.sh: the stage2 boot steps a non-root start skips.
+"""scripts/nonroot-boot-setup.sh: the stage2 boot steps a start pinned to the hermes user skips.
 
-The Fleet image starts as 1000:1000, so the Agent stage2 hook's root-only `drop_to_hermes` fails
-for config migration, dependency refresh and the default-plugin preflight. The cont-init script
-re-runs them as the current user: migration by default, the other two only on opt-in. Each case
-runs the real script against a stub install tree and a stub stage2 hook.
+The Fleet image starts as root and the Agent stage2 hook then runs every step itself, so on that
+start the script does nothing. A deployment may pin the container to the hermes user (Compose
+`user: "1000:1000"`); there the hook's root-only `drop_to_hermes` fails for config migration,
+dependency refresh and the default-plugin preflight, and the cont-init script re-runs them as the
+current user: migration by default, the other two only on opt-in. Each case runs the real script
+against a stub install tree and a stub stage2 hook.
 """
 from __future__ import annotations
 
@@ -161,9 +163,9 @@ class NonrootBootSetupTests(unittest.TestCase):
         self.assertIn("COPY --chmod=0755 scripts/nonroot-boot-setup.sh /etc/cont-init.d/016-nonroot-boot-setup",
                       DOCKERFILE)
         # cont-init.d runs in lexicographic order.
-        order = sorted(["01-hermes-setup", "015-supervise-perms", "016-nonroot-boot-setup",
-                        "017-bot-screen-stale-lock", "02-reconcile-profiles"])
-        self.assertEqual(order.index("016-nonroot-boot-setup"), 2)
+        order = sorted(["01-hermes-setup", "014-keep-container-groups", "015-supervise-perms",
+                        "016-nonroot-boot-setup", "017-bot-screen-stale-lock", "02-reconcile-profiles"])
+        self.assertEqual(order.index("016-nonroot-boot-setup"), 3)
         self.assertEqual(order[0], "01-hermes-setup")
         self.assertEqual(order[-1], "02-reconcile-profiles")
         self.assertTrue(SCRIPT.read_text(encoding="utf-8").startswith("#!/command/with-contenv /bin/sh\n"))

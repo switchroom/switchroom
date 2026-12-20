@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +167,47 @@ class StaleLockTests(unittest.TestCase):
         self.assertEqual(self.m.lock_dir({'XDG_STATE_HOME': '/s', 'HOME': '/h'}), Path('/s/hermes/gateway-locks'))
         self.assertEqual(self.m.lock_dir({'XDG_STATE_HOME': 'rel', 'HOME': '/h'}),
                          Path('/h/.local/state/hermes/gateway-locks'))
+
+
+class RootStartTests(unittest.TestCase):
+    """The image starts as root: the cleanup re-runs as the agent user and never works as root."""
+
+    def setUp(self):
+        self.m = _load()
+
+    def test_root_start_reruns_as_the_agent_user_with_its_home(self):
+        argv, env = self.m.agent_user_command({'PATH': '/usr/bin:/bin', 'HOME': '/root', 'HERMES_HOME': '/opt/data'},
+                                              '/etc/cont-init.d/017-bot-screen-stale-lock', '/venv/python3',
+                                              home_of='/opt/data')
+        self.assertEqual(argv, ['/command/s6-setuidgid', 'hermes', '/venv/python3',
+                                '/etc/cont-init.d/017-bot-screen-stale-lock'])
+        # The gateway resolves its lock directory from the agent's home, not root's.
+        self.assertEqual(env['HOME'], '/opt/data')
+        self.assertEqual(self.m.lock_dir(env), Path('/opt/data/.local/state/hermes/gateway-locks'))
+        self.assertEqual(env['PATH'], '/command:/usr/bin:/bin')
+        self.assertEqual(env['HERMES_HOME'], '/opt/data')
+
+    def test_path_that_already_has_the_s6_tools_is_kept(self):
+        _, env = self.m.agent_user_command({'PATH': '/command:/usr/bin'}, 's', 'p', home_of='/h')
+        self.assertEqual(env['PATH'], '/command:/usr/bin')
+
+    def test_a_failed_drop_skips_the_cleanup_and_never_fails_the_boot(self):
+        with mock.patch.object(self.m.os, 'execve', side_effect=OSError('no s6 here')), \
+                mock.patch.object(self.m.pwd, 'getpwnam', return_value=mock.Mock(pw_dir='/opt/data')), \
+                mock.patch.object(self.m, 'main') as cleanup, mock.patch('builtins.print') as out:
+            self.assertEqual(self.m.rerun_as_agent_user(), 0)
+        cleanup.assert_not_called()
+        self.assertIn('cannot run as hermes', out.call_args.args[0])
+
+    def test_a_missing_agent_user_skips_the_cleanup(self):
+        with mock.patch.object(self.m.pwd, 'getpwnam', side_effect=KeyError('hermes')), \
+                mock.patch.object(self.m.os, 'execve') as execve, mock.patch('builtins.print'):
+            self.assertEqual(self.m.rerun_as_agent_user(), 0)
+        execve.assert_not_called()
+
+    def test_entry_point_never_cleans_as_root(self):
+        text = SCRIPT.read_text(encoding='utf-8')
+        self.assertIn('sys.exit(rerun_as_agent_user() if os.geteuid() == 0 else main())', text)
 
 
 if __name__ == '__main__':
