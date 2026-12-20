@@ -132,11 +132,12 @@ class HeartbeatNoteStoreTests(unittest.TestCase):
 
 
 class WorkerTemplateTests(unittest.TestCase):
-    def test_workers_are_told_to_show_progress_between_milestones(self):
+    def test_workers_are_not_asked_to_keep_a_plan_between_milestones(self):
+        # 2026-12-20: one issue per piece of work; progress is published from the native task.
         for phrase in ("Status line says what is happening now", "indented sub-steps",
                        "only when a checklist item changes"):
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase, TASK_BODY)
+                self.assertNotIn(phrase, TASK_BODY)
 
     def test_workers_are_not_asked_for_timed_resends_or_per_step_heartbeats(self):
         # HF-917: each plan resend is a description write plus its issue read; a timed resend or a
@@ -154,7 +155,7 @@ class WorkerTemplateTests(unittest.TestCase):
     def test_workers_are_told_to_wait_without_sleep_loops(self):
         for phrase in ("Wait without sleep loops", "CI gate: <PR URL or OWNER/REPO@SHA>", "kanban_schedule",
                        "Delivery gate: <plugin>/<file> contains <exact text>", "Waits on: <KEY>",
-                       "end the run", "--auto --match-head-commit",
+                       "end the run",
                        "process_manage wait", "cronjob"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, TASK_BODY)

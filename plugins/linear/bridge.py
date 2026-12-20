@@ -211,14 +211,14 @@ REPORTING_CONTRACT = """How to work this task:
    with kind needs_input and say exactly what you need. Use kanban_block only for a real human
    question or a missing capability.
 5. For a code change, open the PR and call kanban_request_review with the repo, PR URL, exact head SHA
-   and acceptance criteria. A fresh reviewer run on this same task merges it once the required checks
-   pass on that head. Never create a separate review task.
+   and acceptance criteria. A fresh reviewer run on this same task merges it once the
+   required checks pass on that head. Never create a separate review task.
 6. Finish with kanban_complete. Its summary is the closing note in Linear, in Linear Markdown:
    **Delivered** (what changed), **Evidence** (PR, merged commit, CI, deploy or findings links) and
    **Remaining** (what is left, or "Nothing"). A run without evidence is reported as unfinished.
    Do not post a separate closing comment.
 7. Name Linear issues and projects as linked text, [HF-123 Short title](https://linear.app/...),
-   never a bare key or URL.
+   never a bare key or URL. Keep task ids, board names and run numbers out of Linear.
 8. Wait without sleep loops or watch calls: call kanban_schedule with a reason line
    "CI gate: <PR URL or OWNER/REPO@SHA>", "Delivery gate: <plugin>/<file> contains <exact text>" or
    "Waits on: <KEY>, <KEY>" (optionally "within 90m"; default 3 hours), then end the run. The task
