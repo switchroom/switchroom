@@ -668,7 +668,7 @@ class FinalDeliveryAdmissionScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_repaired_approval_preserves_exact_selected_command_without_relocking_core(self):
         from tools import approval
         self.adapter.set_authorization_check(lambda user_id, *_a, **_k: user_id == self.USER)
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         identity = self.legacy_response()
         await self.start_live_for_delivery()
         remote = self.observe_delivery()
