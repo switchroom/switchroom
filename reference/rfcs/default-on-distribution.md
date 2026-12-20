@@ -46,7 +46,7 @@ No default may add a model or paid path the principal did not grant. [`no-off-pl
 | Honcho memory | Honcho endpoint | built-in memory, reported |
 | Web search, with Perplexity when a key exists | optional operator key | default web backend, reported |
 | Camoufox browser on the Bot Desktop (in-image service, official `camofox` plugin, `camoufox-desktop`), Chromium `browser_exec` as backup | per-container local key, created on first start | Chromium only, reported |
-| Quota, session-reset-policy, security-guidance, disk-cleanup (report-only) | none | always on |
+| Quota, session-reset-policy, security-guidance | none | always on |
 | Shared skill pack | none | always on |
 
 ### Opt-in, not default
@@ -60,6 +60,8 @@ Follow-on (HF-773, same decision): with Take over on the agent's own Bot Desktop
 Amendment 2026-11-29 ([HF-866](https://linear.app/switchroom-ai/issue/HF-866/model-plans-nous-portal-as-a-4th-default-plan-opt-in-coding-plans), decided by the principal): Perplexity web search moves from the starter to an opt-in config recipe (`recipes/perplexity-search/`), because its key bills a separate account the principal chooses; the `web-search` row above is now `opt_in` in `contracts/plugins.json`. Coding plans (Kimi Code, GLM Coding Plan, Alibaba Coding Plan) and OpenRouter are opt-in config recipes too, never starter plans; OpenRouter bills per token, so it is never a fallback. Nous Portal joins Claude, ChatGPT and SuperGrok as a starter subscription plan, on the agent's own Nous login, for models only: the starter keeps the Nous Tool Gateway unreachable. Gemini and GitHub Copilot are not offered.
 
 Amendment 2026-12-06 ([HF-914](https://linear.app/switchroom-ai/issue/HF-914/restart-and-resume-align-with-native-hermes-force-rollouts-by-default), decided by the principal): the starter keeps cron, single-query and unattended runs on `deny`. Letting cron jobs and single-query runs (which Kanban workers use) approve flagged commands is an opt-in config recipe, `recipes/trusted-unattended-work/`, which adds the `trusted-unattended-approvals` default, because it runs commands nobody reviews and only the principal can judge that trust. It never changes `approvals.unattended_mode`. The doctrine default now means smart approvals with unattended turns denied; [Unattended approvals](../../docs/unattended-approvals.md) explains each setting.
+
+Amendment 2026-12-20 (decided by the principal: run as close to native Hermes as possible, no whole-file overrides of upstream code): disk-cleanup leaves the default set. The Fleet copy existed only to add a report-only mode and to refuse the deleting slash commands; Hermes' own bundled `disk-cleanup` has neither, and in report-only mode the plugin deleted nothing while costing a hook on every tool call. Hermes ships it opt-in, so the starter leaves it off, as Hermes does; an operator who wants automatic cleanup enables Hermes' bundled plugin unmodified. In the same change the Fleet's search-only Perplexity copy is retired in favour of the Perplexity provider Hermes now bundles; the `web-search` default and its recipe are otherwise unchanged.
 
 ### Honest status
 

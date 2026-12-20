@@ -31,16 +31,14 @@ RECEIVER_PORTS = ["127.0.0.1:${LINEAR_RECEIVER_PORT:-8646}:8646"]
 RECEIVER_NETWORK = "linear-receiver-ingress"
 AGENTS = {"ops", "worker"}
 # Plugins the Fleet image itself ships, so the overlay need not mount them.
-IN_IMAGE = {"security-guidance"}
+IN_IMAGE = {"security-guidance", "web-perplexity"}
 # Plugin key -> where compose must mount it read-only.
 PLUGIN_TARGETS = {
     "linear": "/opt/hermes/plugins/linear",
     "kokoro-voice": "/opt/hermes/plugins/kokoro-voice",
-    "web-perplexity": "/opt/hermes/plugins/web/perplexity",
     "claude-acp-provider": "/opt/hermes/plugins/model-providers/claude-acp",
     "claude-subscription-directsdk-experimental": "/opt/hermes/plugins/model-providers/claude-subscription-directsdk",
     "claude-account-connectors": "/opt/hermes/plugins/claude-account-connectors",
-    "disk-cleanup": "/opt/hermes/plugins/disk-cleanup",
     "quota": "/opt/data/plugins/quota",
     "hermes-session-reset-policy": "/opt/data/plugins/hermes-session-reset-policy",
 }

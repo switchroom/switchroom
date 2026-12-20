@@ -1178,7 +1178,6 @@ class PinReuseTests(unittest.TestCase):
         self.assertFalse(plan['runtime'])
         self.assertEqual(plan['tests'], selected['tests'])
         self.assertEqual(plan['runtime_proof'], '50/1')
-        self.assertIn('tests/test_disk_cleanup_plugin.py', plan['tests'])
         self.assertIn('tests/test_image_release.py', plan['tests'])
         ok = {'selection': {'result': 'success'}, 'source-tests': {'result': 'success'}, 'runtime': {'result': 'skipped'}}
         self.assertTrue(self.module.gate(plan, ok))

@@ -9,7 +9,6 @@
       "license": "MIT",
       "provides": [
         "shared-skill-pack",
-        "disk-cleanup",
         "linear",
         "voice",
         "web-search",

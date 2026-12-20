@@ -233,14 +233,15 @@ RUN rm -rf /opt/hermes/plugins/linear-agent \
     /opt/hermes/plugins/model-providers/claude-acp \
     /opt/hermes/plugins/kokoro-voice \
     /opt/hermes/plugins/browser-handoff \
-    /opt/hermes/plugins/readonly-source \
-    /opt/hermes/plugins/web/perplexity
+    /opt/hermes/plugins/readonly-source
 RUN test ! -e /opt/hermes/plugins/linear-agent
 RUN test ! -e /opt/hermes/plugins/model-providers/claude-acp
 RUN test ! -e /opt/hermes/plugins/kokoro-voice
 RUN test ! -e /opt/hermes/plugins/browser-handoff
 RUN test ! -e /opt/hermes/plugins/readonly-source
-RUN test ! -e /opt/hermes/plugins/web/perplexity
+# Hermes' own bundled Perplexity web provider stays in the image; deployments
+# no longer mount a Fleet copy over it.
+RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # The coding CLIs change most often, so they sit LAST among the heavy layers:
 # a CLI-only change (package.json/package-lock.json or the version ARGs) rebuilds just this layer and
 # the cheap provenance tail, and the apt desktop/Chromium, Camoufox, camofox-browser and Honcho

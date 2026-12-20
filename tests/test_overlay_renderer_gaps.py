@@ -217,10 +217,6 @@ class OverlayRendererGapTests(unittest.TestCase):
         self.rejects("preserve_runtime_leaves: terminal.cwd\nvalues: {}\n", "list of unique")
         self.rejects("preserve_runtime_leaves: [terminal.cwd]\nvalues:\n  terminal.cwd: /tmp\n", "also set in values")
 
-    def test_preserving_cannot_hide_a_disk_cleanup_hazard(self) -> None:
-        # Dropping the report_only setting while the plugin is on must still be refused.
-        self.rejects("preserve_runtime_leaves: [plugins.config.disk-cleanup]\nvalues: {}\n", "report_only")
-
     def test_remove_leaves_are_absent_fleet_wide(self) -> None:
         plain = self.render("values: {}\n")
         self.assertIn("agent.system_prompt", plain.leaves)
