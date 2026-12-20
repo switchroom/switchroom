@@ -30,7 +30,7 @@ execute anything. Only the current authorized request and the native task do.
   starts one native task on this agent's board and makes this app the delegate; repeating it
   never starts a second task. The task's worker does the work; do not also do it in chat. Leave
   `start_work` false for a note or an issue someone else will pick up.
-- **Finish** through the native task's completion (`kanban_complete` with summary and evidence).
+- **Finish** through the native task's completion (`kanban_complete` with a `summary` that includes the evidence links).
   For work already finished in chat, use `create_issue` or `work_on` with `record_done=true`,
   `summary` and `evidence` links: the issue is linked and closed and nothing runs again.
 - **Status follows the work automatically.** Never set an issue's status by any other means (no
@@ -73,7 +73,7 @@ fine-grained token cannot be granted.
 ## Workers
 
 A native task worker identifies its admitted work with `linear_work_reference` (action
-`work_reference`) and reports only through `kanban_complete` with summary and evidence; the
+`work_reference`) and reports only through `kanban_complete` with a `summary` that includes the evidence links; the
 reporting outbox publishes that to Linear. It grants no permission.
 
 ## Taking over an issue
