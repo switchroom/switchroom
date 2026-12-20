@@ -84,6 +84,7 @@ class FakeGh:
         self.on_previous_arm = lambda: None
         self.on_previous_view = lambda: None
         self.comparison = "ahead"
+        self.comparisons: dict[str, str] = {}  # per compare base, over ``comparison``
         self.main_manifest = main_manifest
         self.branch_manifest = branch_manifest
         self.branch_present = branch_present
@@ -132,7 +133,8 @@ class FakeGh:
             start = (int(path.split("=")[-1]) - 1) * 100
             return json.dumps(self.previous_pins[start:start + 100])
         if path.startswith(f"repos/{mod.AGENT_SOURCE_REPO}/compare/") and path.endswith(f"...{SHA}?per_page=1"):
-            return json.dumps({"status": self.comparison})
+            base = path.split("/compare/", 1)[1].split("...", 1)[0]
+            return json.dumps({"status": self.comparisons.get(base, self.comparison)})
         if path == f"repos/{REPO}/git/ref/heads/main":
             return json.dumps({"object": {"sha": MAIN_SHA}})
         if path == f"repos/{REPO}/git/ref/heads/{BRANCH}":
@@ -184,13 +186,15 @@ class FakeGh:
         ]
 
 
-def run_main(gh: FakeGh, *, dry_run: bool = False, data: dict[str, Any] | None = None, expected: str = SHA) -> tuple[int, dict[str, Any] | None, str]:
+def run_main(gh: FakeGh, *, dry_run: bool = False, data: dict[str, Any] | None = None, expected: str = SHA,
+             extra: list[str] | None = None) -> tuple[int, dict[str, Any] | None, str]:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "agent-image-manifest.json"
         path.write_text(json.dumps(data if data is not None else manifest()), encoding="utf-8")
         argv = ["--manifest", str(path), "--expected-revision", expected, "--source-run-url", RUN_URL, "--fleet-repo", REPO]
         if dry_run:
             argv.append("--dry-run")
+        argv += extra or []
         import contextlib
         import io
 
@@ -244,79 +248,12 @@ def pin_row(name: str = "release/pin-agent-bbbbbbbb", repo: str = REPO) -> dict[
     return {"number": 76, "head": {"ref": name, "repo": {"full_name": repo}}}
 
 
-class PreviousPinTests(unittest.TestCase):
-    def test_waits_for_predecessor_before_reading_main_and_creating_branch(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row("other")] * 100 + [pin_row()]
-        sleeps = []
-
-        def merged(seconds):
-            self.assertFalse(gh.writes())
-            self.assertFalse(any("git/ref/heads/main" in args[1] for args, _ in gh.calls))
-            sleeps.append(seconds)
-            gh.main_manifest = manifest(revision=OTHER_SHA)
-            gh.previous_pins.clear()
-
-        result = mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=merged), manifest(),
-                                   source_run_url=RUN_URL, dry_run=False)
-        self.assertEqual(result["merge"], "merged")
-        self.assertEqual(sleeps, [mod.PREVIOUS_PIN_SECONDS])
-        put = next(body for args, body in gh.calls if "PUT" in args)
-        self.assertIn("sha", json.loads(put))
-
-    def test_older_run_cannot_undo_the_pin_that_just_merged(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-
-        def newer_merged(seconds):
-            gh.previous_pins.clear()
-            gh.main_manifest = manifest(revision=OTHER_SHA)
-            gh.comparison = "behind"
-
-        result = mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=newer_merged), manifest(),
-                                   source_run_url=RUN_URL, dry_run=False)
-        self.assertEqual(result["status"], "superseded")
-        self.assertEqual(gh.writes(), [])
-
-    def test_unrelated_branches_forks_and_own_retry_do_not_block(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row("work"), pin_row(repo="other/fork"), pin_row(BRANCH)]
-        self.assertIsNone(mod.GitHub(REPO, gh).competing_pin(BRANCH))
-
-    def test_timeout_and_dry_run_never_write_or_touch_the_predecessor(self):
-        for dry_run in (True, False):
-            gh = FakeGh(main_manifest=None)
-            gh.previous_pins = [pin_row()]
-            sleeps = []
-            with self.assertRaisesRegex(mod.HandoffError, "pin #76"):
-                mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=sleeps.append), manifest(),
-                                  source_run_url=RUN_URL, dry_run=dry_run)
-            self.assertEqual(len(sleeps), 0 if dry_run else mod.PREVIOUS_PIN_POLLS)
-            self.assertEqual(gh.writes(), [])
-
-    def test_dry_run_reports_a_stranded_predecessor_without_arming_or_closing_it(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-        gh.previous_view = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "CLEAN"}
-        with self.assertRaisesRegex(mod.HandoffError, "pin #76"):
-            mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=lambda _: None), manifest(),
-                              source_run_url=RUN_URL, dry_run=True)
-        self.assertEqual(gh.writes(), [])
-
-    def test_unproven_ancestry_fails_before_any_write(self):
-        for status in ("diverged", "unknown"):
-            gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA))
-            gh.comparison = status
-            code, _, err = run_main(gh)
-            self.assertEqual(code, 1)
-            self.assertIn("ancestry", err)
-            self.assertEqual(gh.writes(), [])
-
-
 STRANDED = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "CLEAN"}
 ARMED = {"enabledAt": "then"}
+ARMED_RUNNING = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}
 RED = [{"__typename": "CheckRun", "name": "source-checks", "status": "COMPLETED", "conclusion": "FAILURE"},
        {"__typename": "CheckRun", "name": "history-root", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+RUNNING = [{"__typename": "CheckRun", "name": "source-checks", "status": "IN_PROGRESS", "conclusion": None}]
 
 
 def previous_arms(gh: FakeGh) -> list[list[str]]:
@@ -327,45 +264,284 @@ def previous_closes(gh: FakeGh) -> list[list[str]]:
     return [args for args, _ in gh.calls if args[:3] == ["pr", "close", "76"]]
 
 
-class StrandedPinTests(unittest.TestCase):
-    """An older pin nothing will merge must not hold back every later Agent release."""
+def no_sleep(test: unittest.TestCase):
+    def sleep(seconds: float) -> None:
+        test.fail(f"the handoff slept {seconds}s behind an older pin it contains")
+    return sleep
 
-    def handoff(self, gh: FakeGh, sleep) -> dict[str, Any]:
-        return mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=sleep), manifest(), source_run_url=RUN_URL, dry_run=False)
 
-    def test_twentieth_of_december_a_pin_the_queue_dropped_is_armed_again_and_the_release_goes_out(self):
-        # The older pin is in the merge queue when this handoff starts, the queue drops it when its
-        # queue run fails (GitHub leaves it open, green and unarmed), and nothing else would merge it.
+class PreviousPinTests(unittest.TestCase):
+    """Another open Agent pin is settled at once; only a queued or held pin is waited for."""
+
+    def handoff(self, gh: FakeGh, sleep, *, dry_run: bool = False) -> dict[str, Any]:
+        return mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=sleep), manifest(), source_run_url=RUN_URL, dry_run=dry_run)
+
+    def older_pin(self, view: dict[str, Any] | None = None, **changes: Any) -> FakeGh:
         gh = FakeGh(main_manifest=manifest(revision="8" * 40))
         gh.previous_pins = [pin_row()]
-        gh.previous_view = dict(STRANDED)
-        gh.previous_queued = True
+        gh.previous_view = dict(view or ARMED_RUNNING)
+        gh.previous_rollup = list(RUNNING)
+        for key, value in changes.items():
+            setattr(gh, key, value)
+        return gh
+
+    def test_twenty_first_of_december_a_newer_release_closes_the_older_pin_and_opens_its_own_at_once(self):
+        # #684 (Agent f79f003f) was armed with its checks running; Agent 06239640 contains it.
+        gh = self.older_pin()
+        result = self.handoff(gh, no_sleep(self))
+        self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
+        close = previous_closes(gh)
+        self.assertEqual(len(close), 1)
+        self.assertNotIn("--delete-branch", close[0])
+        comment = close[0][close[0].index("--comment") + 1]
+        for needle in (SHA, BRANCH, OTHER_SHA, "Superseded", "merge queue"):
+            self.assertIn(needle, comment)
+        # The queue is read again right before the close, and the close comes before this pin's base.
+        before_close = [args for args, _ in gh.calls[:next(i for i, (a, _) in enumerate(gh.calls) if a[:2] == ["pr", "close"])]]
+        self.assertTrue(is_queue_read(before_close[-1]) and "number:76)" in before_close[-1][3])
+        order = [args[:2] for args, _ in gh.calls if args[:2] in (["pr", "close"], ["pr", "create"])]
+        self.assertEqual(order, [["pr", "close"], ["pr", "create"]])
+        self.assertLess(next(i for i, (a, _) in enumerate(gh.calls) if a[:2] == ["pr", "close"]),
+                        next(i for i, (a, _) in enumerate(gh.calls) if "git/ref/heads/main" in a[1]))
+        body = next(text for args, text in gh.calls if args[:2] == ["pr", "create"])
+        self.assertIn("Supersedes #76", body)
+        self.assertEqual(previous_arms(gh), [])
+        # The ancestry proof is the compare API on the Agent repository, older pin first.
+        self.assertIn(["api", f"repos/{mod.AGENT_SOURCE_REPO}/compare/{OTHER_SHA}...{SHA}?per_page=1", "-X", "GET"],
+                      [args for args, _ in gh.calls])
+
+    def test_every_older_descendant_pin_outside_the_queue_is_superseded_without_waiting(self):
+        cases = {
+            "armed, checks running": (ARMED_RUNNING, RUNNING, "not yet in the merge queue"),
+            "armed, in conflict": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "DIRTY"}, [],
+                                   "not yet in the merge queue"),
+            "armed, failed checks": (ARMED_RUNNING, RED, "not yet in the merge queue"),
+            "dropped by the queue, green": (STRANDED, [], "merge queue dropped it"),
+            "disarmed, failed checks settled": ({"state": "OPEN", "autoMergeRequest": None,
+                                                 "mergeStateStatus": "BLOCKED"}, RED, "failed checks"),
+        }
+        for label, (view, rollup, reason) in cases.items():
+            with self.subTest(label):
+                gh = self.older_pin(view, previous_rollup=rollup,
+                                    previous_files=[mod.FLEET_MANIFEST_PATH, UPSTREAM_PATH])
+                result = self.handoff(gh, no_sleep(self))
+                self.assertEqual(result["status"], "pr-created")
+                self.assertEqual(len(previous_closes(gh)), 1)
+                self.assertIn(reason, previous_closes(gh)[0][-1])
+                self.assertEqual(previous_arms(gh), [])
+
+    def test_a_pin_that_is_not_an_ancestor_is_never_superseded(self):
+        # The open pin already carries this revision or a newer one: this (late) release opens nothing.
+        for relation in ("behind", "identical"):
+            with self.subTest(relation):
+                gh = self.older_pin(comparison=relation)
+                result = self.handoff(gh, no_sleep(self))
+                self.assertEqual(result, {"status": "newer-pin-open", "pr_url": None, "newer_pin": 76})
+                self.assertEqual(gh.writes(), [])
+                self.assertFalse(any("git/ref/heads/main" in args[1] for args, _ in gh.calls))
+        # Unrelated history: refuse at once, write nothing, open no second pin beside it.
+        for relation in ("diverged", "unknown"):
+            with self.subTest(relation):
+                gh = self.older_pin(comparison=relation)
+                with self.assertRaisesRegex(mod.HandoffError, "pin #76 .*not an ancestor"):
+                    self.handoff(gh, no_sleep(self))
+                self.assertEqual(gh.writes(), [])
+
+    def test_a_newer_pin_the_queue_dropped_is_armed_again_instead_of_waiting_behind_it(self):
+        gh = self.older_pin(STRANDED, comparison="behind")
+        result = self.handoff(gh, no_sleep(self))
+        self.assertEqual(result["status"], "newer-pin-open")
+        self.assertEqual(previous_arms(gh), [["pr", "merge", "--auto", "--squash", "-R", REPO, "76"]])
+        self.assertEqual(previous_closes(gh), [])
+
+    def test_a_pin_in_the_merge_queue_is_never_closed_and_is_waited_for(self):
+        for view in (ARMED_RUNNING, STRANDED):  # the queue can clear autoMergeRequest
+            with self.subTest(view=view):
+                gh = self.older_pin(view, previous_queued=True)
+                sleeps: list[float] = []
+
+                def landed(seconds, gh=gh, sleeps=sleeps):
+                    self.assertEqual(gh.writes(), [])
+                    sleeps.append(seconds)
+                    if len(sleeps) == 2:
+                        gh.previous_pins.clear()
+                        gh.main_manifest = manifest(revision=OTHER_SHA)
+
+                result = self.handoff(gh, landed)
+                self.assertEqual(sleeps, [mod.PREVIOUS_PIN_SECONDS] * 2)
+                self.assertEqual(previous_closes(gh), [])
+                self.assertEqual(previous_arms(gh), [])
+                self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
+                self.assertNotIn("Supersedes", next(text for args, text in gh.calls if args[:2] == ["pr", "create"]))
+
+    def test_a_pin_that_enters_the_queue_while_being_superseded_is_left_to_land(self):
+        gh = self.older_pin()
+        reads = []
+
+        def queue_moves(args: list[str], input_text: str | None = None) -> str:
+            if is_queue_read(args) and "number:76)" in args[3]:
+                reads.append(1)
+                gh.previous_queued = len(reads) >= 2  # the judgement saw it outside, the close re-check inside
+            return gh(args, input_text)
+
+        def landed(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = mod.ensure_pin_pr(mod.GitHub(REPO, queue_moves, sleep=landed), manifest(),
+                                   source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual(previous_closes(gh), [])
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_a_queued_pin_that_never_lands_fails_after_the_wait_without_writing(self):
+        gh = self.older_pin(previous_queued=True)
         sleeps: list[float] = []
+        with self.assertRaisesRegex(mod.HandoffError, r"pin #76 is still open \(is in the merge queue\)"):
+            self.handoff(gh, sleeps.append)
+        self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
+        self.assertEqual(gh.writes(), [])
 
-        def queued_again():
-            gh.previous_queued = True
+    def test_a_held_or_unreadable_pin_is_waited_for_and_never_closed(self):
+        cases = {
+            "draft": dict(previous_view={**ARMED_RUNNING, "isDraft": True}),
+            "draft by merge state": dict(previous_view={"state": "OPEN", "autoMergeRequest": None,
+                                                        "mergeStateStatus": "DRAFT"}),
+            "disarmed while checks run": dict(previous_view={"state": "OPEN", "autoMergeRequest": None,
+                                                             "mergeStateStatus": "BLOCKED"}),
+            "disarmed in conflict": dict(previous_view={"state": "OPEN", "autoMergeRequest": None,
+                                                        "mergeStateStatus": "DIRTY"}),
+            "a hand-made change rides on it": dict(previous_files=[mod.FLEET_MANIFEST_PATH, "plugins/x/plugin.py"]),
+            "it does not touch the manifest": dict(previous_files=[UPSTREAM_PATH]),
+            "its manifest is missing": dict(previous_manifest=None),
+            "its manifest is unreadable": dict(previous_manifest={"revision": "main"}),
+        }
+        for label, changes in cases.items():
+            with self.subTest(label):
+                gh = self.older_pin(**changes)
+                sleeps: list[float] = []
+                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+                    self.handoff(gh, sleeps.append)
+                self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
+                self.assertEqual(gh.writes(), [])
 
-        gh.on_previous_arm = queued_again
+    def test_a_green_pin_carrying_other_files_is_armed_once_while_waiting(self):
+        gh = self.older_pin(STRANDED, previous_files=[mod.FLEET_MANIFEST_PATH, "plugins/x/plugin.py"])
+        sleeps: list[float] = []
 
         def clock(seconds):
             sleeps.append(seconds)
-            if len(sleeps) == 1:
-                gh.previous_queued = False  # dropped from the queue
-            if len(sleeps) == 4:
-                self.assertTrue(gh.previous_queued, "the pin was never put back in the queue")
-                gh.previous_pins.clear()  # the second queue run passed and it merged
+            if len(sleeps) == 3:
+                gh.previous_pins.clear()
                 gh.main_manifest = manifest(revision=OTHER_SHA)
 
         result = self.handoff(gh, clock)
-        self.assertEqual(previous_arms(gh), [["pr", "merge", "--auto", "--squash", "-R", REPO, "76"]])
+        self.assertEqual(len(previous_arms(gh)), 1)
         self.assertEqual(previous_closes(gh), [])
-        self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
-        self.assertEqual(sleeps[:4], [mod.PREVIOUS_PIN_SECONDS] * 4)
-        # Armed only after the drop was seen, and before this release wrote anything of its own.
-        arm = next(i for i, (args, _) in enumerate(gh.calls) if args[:2] == ["pr", "merge"])
-        first_write = next(i for i, (args, _) in enumerate(gh.calls) if args[0] == "api" and args[3] in {"POST", "PUT"})
-        self.assertLess(arm, first_write)
+        self.assertEqual(result["status"], "pr-created")
 
+    def test_an_unreadable_pin_does_not_fail_a_handoff_that_only_has_to_wait(self):
+        gh = self.older_pin()
+
+        def flaky(args: list[str], input_text: str | None = None) -> str:
+            if args[:3] == ["pr", "view", "76"]:
+                raise mod.GhError(args, 1, "", "GraphQL: Could not resolve to a PullRequest")
+            return gh(args, input_text)
+
+        def merged(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = mod.ensure_pin_pr(mod.GitHub(REPO, flaky, sleep=merged), manifest(),
+                                   source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual(result["status"], "pr-created")
+        self.assertEqual(previous_closes(gh), [])
+
+    def test_waits_past_a_long_listing_before_reading_main_or_writing(self):
+        gh = self.older_pin(previous_queued=True)
+        gh.previous_pins = [pin_row("other")] * 100 + [pin_row()]
+
+        def merged(seconds):
+            self.assertFalse(gh.writes())
+            self.assertFalse(any("git/ref/heads/main" in args[1] for args, _ in gh.calls))
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = self.handoff(gh, merged)
+        self.assertEqual(result["merge"], "merged")
+
+    def test_older_run_cannot_undo_the_pin_that_just_merged(self):
+        gh = self.older_pin(previous_queued=True)
+
+        def newer_merged(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+            gh.comparison = "behind"
+
+        result = self.handoff(gh, newer_merged)
+        self.assertEqual(result["status"], "superseded")
+        self.assertEqual(gh.writes(), [])
+
+    def test_a_failed_close_fails_the_handoff_before_it_writes_its_own_pin(self):
+        gh = self.older_pin()
+
+        def refuse(args: list[str], input_text: str | None = None) -> str:
+            if args[:2] == ["pr", "close"]:
+                gh.calls.append((list(args), input_text))
+                raise mod.GhError(args, 1, "", "HTTP 403: Resource not accessible by integration")
+            return gh(args, input_text)
+
+        with self.assertRaisesRegex(mod.HandoffError, "pr close 76"):
+            mod.ensure_pin_pr(mod.GitHub(REPO, refuse, sleep=no_sleep(self)), manifest(),
+                              source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual([w[:2] for w in gh.writes()], [["pr", "close"]])
+
+    def test_dry_run_reports_the_supersede_and_the_new_pin_without_writing(self):
+        gh = self.older_pin()
+        import contextlib
+        import io
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.handoff(gh, no_sleep(self), dry_run=True)
+        self.assertEqual(result, {"status": "pr-created", "pr_url": None, "dry_run": True})
+        self.assertIn("[dry-run] would close Fleet pin #76", err.getvalue())
+        self.assertEqual(gh.writes(), [])
+
+    def test_dry_run_reports_a_pin_it_would_wait_for_without_waiting(self):
+        for changes in (dict(previous_queued=True), dict(previous_view=STRANDED,
+                                                         previous_files=[mod.FLEET_MANIFEST_PATH, "x"])):
+            with self.subTest(changes=changes):
+                gh = self.older_pin(**changes)
+                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+                    self.handoff(gh, no_sleep(self), dry_run=True)
+                self.assertEqual(gh.writes(), [])
+
+    def test_unrelated_branches_forks_and_own_retry_do_not_block(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row("work"), pin_row(repo="other/fork"), pin_row(BRANCH)]
+        self.assertIsNone(mod.GitHub(REPO, gh).competing_pin(BRANCH))
+
+    def test_unproven_ancestry_fails_before_any_write(self):
+        for status in ("diverged", "unknown"):
+            gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA))
+            gh.comparison = status
+            code, _, err = run_main(gh)
+            self.assertEqual(code, 1)
+            self.assertIn("ancestry", err)
+            self.assertEqual(gh.writes(), [])
+
+    def test_check_rollup_reading(self):
+        done = {"__typename": "CheckRun", "status": "COMPLETED"}
+        self.assertTrue(mod.checks_settled_red([{**done, "conclusion": "TIMED_OUT"}]))
+        self.assertTrue(mod.checks_settled_red([{"__typename": "StatusContext", "state": "ERROR"}]))
+        for rollup in (None, [], "x", [None], [{**done, "conclusion": "SUCCESS"}], [{**done, "conclusion": "SKIPPED"}],
+                       [{**done, "conclusion": "FAILURE"}, {"__typename": "CheckRun", "status": "QUEUED"}],
+                       [{**done, "conclusion": "FAILURE"}, {"__typename": "StatusContext", "state": "EXPECTED"}]):
+            with self.subTest(rollup=rollup):
+                self.assertFalse(mod.checks_settled_red(rollup))
+
+
+class RebuildTests(unittest.TestCase):
     def test_twentieth_of_december_a_rebuild_of_the_pinned_revision_opens_no_second_pin(self):
         # Main pinned this revision nine minutes earlier; only the rebuilt image digest differs.
         gh = FakeGh(main_manifest=manifest(digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"))
@@ -384,183 +560,71 @@ class StrandedPinTests(unittest.TestCase):
         self.assertEqual((code, result["status"]), (0, "rebuild-not-pinned"))
         self.assertEqual(gh.writes(), [])
 
-    def test_a_healthy_draft_or_red_predecessor_is_never_armed(self):
-        cases = {
-            "armed, checks running": {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"},
-            "in the merge queue": dict(STRANDED),
-            "draft": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "DRAFT"},
-            "disarmed while red": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "BLOCKED"},
-            "not computed yet": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"},
-            "conflicting and disarmed": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "DIRTY"},
-        }
-        for label, view in cases.items():
-            with self.subTest(label):
-                gh = FakeGh(main_manifest=None)
-                gh.previous_pins = [pin_row()]
-                gh.previous_view = view
-                gh.previous_queued = label == "in the merge queue"
-                gh.previous_rollup = [{"__typename": "CheckRun", "name": "source-checks", "status": "IN_PROGRESS"}]
-                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
-                    self.handoff(gh, lambda _: None)
+
+class PhaseTests(unittest.TestCase):
+    """--phase open leaves the one-writer group at once; --phase watch waits for the merge."""
+
+    def test_open_phase_arms_the_pin_and_returns_without_waiting_for_the_merge(self):
+        gh = FakeGh(main_manifest=None)
+        code, result, err = run_main(gh, extra=["--phase", "open"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result, {"status": "pr-created", "pr_url": PR_URL, "auto_merge": "auto-merge enabled"})
+        self.assertEqual(gh.pr_view_calls, 1)  # the arming read only; no merge polling
+        self.assertEqual([w[:2] for w in gh.writes()][-1], ["pr", "merge"])
+
+    def test_open_phase_opens_nothing_beside_a_newer_pin(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+        gh.comparison = "behind"
+        code, result, _ = run_main(gh, extra=["--phase", "open"])
+        self.assertEqual((code, result["pr_url"], result["status"]), (0, None, "newer-pin-open"))
+        self.assertEqual(gh.writes(), [])
+
+    def test_watch_phase_waits_for_the_merge_without_writing_a_pin(self):
+        gh = FakeGh(main_manifest=None, branch_present=True, branch_manifest=manifest(),
+                    pr_view={"state": "OPEN", "autoMergeRequest": ARMED})
+        sleeps: list[float] = []
+        result = mod.watch_pin_pr(mod.GitHub(REPO, gh, sleep=sleeps.append), manifest(), PR_URL)
+        self.assertEqual(result, {"status": "watched", "pr_url": PR_URL, "merge": "merged"})
+        self.assertEqual(sleeps, [mod.WAIT_SECONDS])
+        self.assertFalse(any(args[:2] in (["pr", "create"], ["pr", "close"]) for args, _ in gh.calls))
+        self.assertFalse(any(args[0] == "api" and args[3] in {"POST", "PUT"} for args, _ in gh.calls))
+
+    def test_watch_phase_succeeds_when_a_newer_release_superseded_the_pin(self):
+        # Fleet main pins a descendant, or a newer open pin carries one.
+        for where in ("main", "open pin"):
+            with self.subTest(where):
+                gh = FakeGh(main_manifest=manifest(revision="8" * 40), branch_present=True,
+                            branch_manifest=manifest(), pr_view={"state": "CLOSED", "autoMergeRequest": None})
+                if where == "main":
+                    gh.main_manifest = manifest(revision=OTHER_SHA)
+                    gh.comparison = "behind"
+                else:
+                    gh.previous_pins = [pin_row()]
+                    gh.comparisons = {"8" * 40: "ahead", OTHER_SHA: "behind"}
+                code, result, err = run_main(gh, extra=["--phase", "watch", "--pr-url", PR_URL])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(result["status"], "superseded")
                 self.assertEqual(gh.writes(), [])
 
-    def test_the_pin_is_armed_once_and_closed_as_superseded_when_the_queue_drops_it_again(self):
-        gh = FakeGh(main_manifest=manifest(revision="8" * 40))
-        gh.previous_pins = [pin_row()]
-        gh.previous_view = dict(STRANDED)  # every re-arm is followed by another drop
-        sleeps: list[float] = []
-        result = self.handoff(gh, sleeps.append)
-        self.assertEqual(len(previous_arms(gh)), 1)
-        self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
-        close = previous_closes(gh)
-        self.assertEqual(len(close), 1)
-        self.assertNotIn("--delete-branch", close[0])
-        comment = close[0][close[0].index("--comment") + 1]
-        for needle in (SHA, BRANCH, OTHER_SHA, "dropped it again"):
-            self.assertIn(needle, comment)
-        # Closed before this release chose its base, and the new pin says what it replaced.
-        order = [args[:2] for args, _ in gh.calls if args[:2] in (["pr", "close"], ["pr", "create"])]
-        self.assertEqual(order, [["pr", "close"], ["pr", "create"]])
-        body = next(text for args, text in gh.calls if args[:2] == ["pr", "create"])
-        self.assertIn("Supersedes #76", body)
-        self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
+    def test_watch_phase_fails_when_the_pin_was_closed_and_nothing_newer_carries_it(self):
+        gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA), branch_present=True, branch_manifest=manifest(),
+                    pr_view={"state": "CLOSED", "autoMergeRequest": None})
+        gh.comparison = "ahead"
+        code, _, err = run_main(gh, extra=["--phase", "watch", "--pr-url", PR_URL])
+        self.assertEqual(code, 1)
+        self.assertIn("CLOSED", err)
 
-    def test_a_pin_armed_in_the_last_pass_is_not_judged_dropped(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-        gh.previous_view = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"}
-        sleeps: list[float] = []
-
-        def clock(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) == mod.PREVIOUS_PIN_POLLS:
-                gh.previous_view = dict(STRANDED)  # turns green right at the end; the queue read still lags
-
-        with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
-            self.handoff(gh, clock)
-        self.assertEqual([w[:2] for w in gh.writes()], [["pr", "merge"]])
-
-    def test_an_armed_pin_with_failed_checks_or_a_conflict_is_superseded_when_the_wait_ends(self):
-        cases = {
-            "failed checks": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}, RED,
-                              "failed checks"),
-            "conflict": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "DIRTY"}, [],
-                         "conflicts with main"),
-        }
-        for label, (view, rollup, reason) in cases.items():
-            with self.subTest(label):
+    def test_phase_arguments_are_checked_before_touching_github(self):
+        for extra in (["--phase", "watch"], ["--phase", "watch", "--pr-url", PR_URL, "--dry-run"],
+                      ["--phase", "watch", "--pr-url", "https://github.com/other/repo/pull/77"],
+                      ["--phase", "open", "--pr-url", PR_URL]):
+            with self.subTest(extra=extra):
                 gh = FakeGh(main_manifest=None)
-                gh.previous_pins = [pin_row()]
-                gh.previous_view = view
-                gh.previous_rollup = rollup
-                gh.previous_files = [mod.FLEET_MANIFEST_PATH, UPSTREAM_PATH]
-                sleeps: list[float] = []
-                result = self.handoff(gh, sleeps.append)
-                self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
-                self.assertEqual(previous_arms(gh), [])
-                self.assertEqual(len(previous_closes(gh)), 1)
-                self.assertIn(reason, previous_closes(gh)[0][-1])
-                self.assertEqual(result["status"], "pr-created")
-
-    def test_a_pin_that_could_still_merge_or_is_not_contained_is_left_and_the_handoff_fails(self):
-        armed_red = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}
-        running = RED + [{"__typename": "CheckRun", "name": "preflight", "status": "IN_PROGRESS", "conclusion": None}]
-        pending_status = RED + [{"__typename": "StatusContext", "context": "ci", "state": "PENDING"}]
-
-        def setup(**changes):
-            gh = FakeGh(main_manifest=None)
-            gh.previous_pins = [pin_row()]
-            gh.previous_view = armed_red
-            gh.previous_rollup = list(RED)
-            for key, value in changes.items():
-                setattr(gh, key, value)
-            return gh
-
-        cases = {
-            "a check is still running": setup(previous_rollup=running),
-            "a status is still pending": setup(previous_rollup=pending_status),
-            "no check reported": setup(previous_rollup=[]),
-            "every check passed": setup(previous_rollup=RED[1:]),
-            "in the merge queue": setup(previous_queued=True),
-            "a hand-made change rides on it": setup(previous_files=[mod.FLEET_MANIFEST_PATH, "plugins/x/plugin.py"]),
-            "it does not touch the manifest": setup(previous_files=[UPSTREAM_PATH]),
-            "its manifest is missing": setup(previous_manifest=None),
-            "its manifest is unreadable": setup(previous_manifest={"revision": "main"}),
-            "this release does not contain it": setup(comparison="behind"),
-            "the histories diverged": setup(comparison="diverged"),
-        }
-        for label, gh in cases.items():
-            with self.subTest(label):
-                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
-                    self.handoff(gh, lambda _: None)
-                self.assertEqual(gh.writes(), [])
-
-    def test_a_failed_close_leaves_the_handoff_failing_as_before(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-        gh.previous_view = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}
-        gh.previous_rollup = list(RED)
-
-        def refuse(args: list[str], input_text: str | None = None) -> str:
-            if args[:2] == ["pr", "close"]:
-                gh.calls.append((list(args), input_text))
-                raise mod.GhError(args, 1, "", "HTTP 403: Resource not accessible by integration")
-            return gh(args, input_text)
-
-        with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
-            mod.ensure_pin_pr(mod.GitHub(REPO, refuse, sleep=lambda _: None), manifest(),
-                              source_run_url=RUN_URL, dry_run=False)
-        self.assertEqual([w[:2] for w in gh.writes()], [["pr", "close"]])
-
-    def test_a_pin_that_merges_as_the_wait_ends_is_not_closed(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-        sleeps: list[float] = []
-
-        def clock(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) == mod.PREVIOUS_PIN_POLLS:
-                gh.previous_view = {"state": "MERGED", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"}
-                views = []
-
-                def listing_catches_up():
-                    views.append(1)
-                    if len(views) == 2:  # the second read is the one that decides whether to supersede
-                        gh.previous_pins.clear()
-                        gh.main_manifest = manifest(revision=OTHER_SHA)
-
-                gh.on_previous_view = listing_catches_up
-
-        result = self.handoff(gh, clock)
-        self.assertEqual(previous_closes(gh), [])
-        self.assertEqual(result["status"], "pr-created")
-
-    def test_an_unreadable_predecessor_does_not_fail_a_handoff_that_only_has_to_wait(self):
-        gh = FakeGh(main_manifest=None)
-        gh.previous_pins = [pin_row()]
-
-        def flaky(args: list[str], input_text: str | None = None) -> str:
-            if args[:3] == ["pr", "view", "76"]:
-                raise mod.GhError(args, 1, "", "GraphQL: Could not resolve to a PullRequest")
-            return gh(args, input_text)
-
-        def merged(seconds):
-            gh.previous_pins.clear()
-            gh.main_manifest = manifest(revision=OTHER_SHA)
-
-        result = mod.ensure_pin_pr(mod.GitHub(REPO, flaky, sleep=merged), manifest(),
-                                   source_run_url=RUN_URL, dry_run=False)
-        self.assertEqual(result["status"], "pr-created")
-
-    def test_check_rollup_reading(self):
-        done = {"__typename": "CheckRun", "status": "COMPLETED"}
-        self.assertTrue(mod.checks_settled_red([{**done, "conclusion": "TIMED_OUT"}]))
-        self.assertTrue(mod.checks_settled_red([{"__typename": "StatusContext", "state": "ERROR"}]))
-        for rollup in (None, [], "x", [None], [{**done, "conclusion": "SUCCESS"}], [{**done, "conclusion": "SKIPPED"}],
-                       [{**done, "conclusion": "FAILURE"}, {"__typename": "CheckRun", "status": "QUEUED"}],
-                       [{**done, "conclusion": "FAILURE"}, {"__typename": "StatusContext", "state": "EXPECTED"}]):
-            with self.subTest(rollup=rollup):
-                self.assertFalse(mod.checks_settled_red(rollup))
+                code, _, err = run_main(gh, extra=extra)
+                self.assertEqual(code, 1)
+                self.assertIn("::error::", err)
+                self.assertEqual(gh.calls, [])
 
 
 class PinPrTests(unittest.TestCase):
