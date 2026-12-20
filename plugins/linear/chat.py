@@ -80,10 +80,11 @@ SCHEMA = {
         "Write for the human reading Linear: lead with current outcome/status, remaining work and next action. "
         "Use actual newlines, short headings, bullets and acceptance checklists where useful, not a long single paragraph. "
         "Short one-sentence updates are fine. Setup or monitoring verified is not an unresolved outcome completed. "
-        "Add an issue comment only when the stage changes (plan validated, PR open, merged, live, blocked or needs "
-        "someone, done): a bold stage title, then What happened, Why (one sentence, only for a real decision, failed "
-        "approach or change of plan) and Next (who it waits on), about 40 to 100 words, with no logs, commands or "
-        "commit SHAs. Current plan and checklist belong in the description, not in repeated comments. "
+        "One issue per piece of work: no child issues or separate tasks for its stages; use parent only when part "
+        "of the work is handed to a different agent or person. The bridge posts the start, checkpoints and the "
+        "result: never set status yourself or add your own start or finish comments. Use add_comment only for a "
+        "real milestone a person would act on, or a blocker. Trust a successful write; do not read the issue back "
+        "unless a reply was lost. "
         "Replies carry markdown_link for each issue and project: name issues and projects with that linked text "
         "in every channel (Linear, Telegram, Slack, Desktop), never a bare key or bare URL. "
         "Formatting tips are advisory: preserve authored content, code and links; never silently rewrite it."),
@@ -140,7 +141,7 @@ WORK_SCHEMA = {
     "name": "linear_work_reference",
     "description": (
         "Identify this native Kanban worker's current work with work_reference (action only). "
-        "Execute and report through native Kanban using kanban_complete summary and evidence; "
+        "Execute and report through native Kanban: kanban_complete with a summary that includes the evidence links; "
         "include metadata.issue_comment when the specialist assessment contract requires it. "
         "The existing gateway reporting outbox publishes the native completion report. "
         "A coordinator with a native chat session verifies remote issue and project publication. "
