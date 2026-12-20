@@ -1,23 +1,19 @@
-"""HF-775: Agent Session steps read as plain words, and a worker's own note is not overwritten.
+"""HF-775: Agent Session steps read as plain words.
 
 Linear shows an action activity as "<action> <parameter>". Every live step's action is "Working",
 and Core's status phrase ("is running…") is written to follow a bot's name, so sessions read
 "Working is running…". Steps now name only the kind of tool in plain words, still never an
-argument preview. A worker's kanban_heartbeat note stays visible for a while before a generic
-tool step may replace it. The worker template asks for that progress and for same-card review.
+argument preview. The worker template asks for same-card review.
 """
 from __future__ import annotations
 
 import unittest
-from contextlib import nullcontext
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import test_linear_native_bridge_scenarios as native  # puts the pinned Agent (HERMES_AGENT_SRC) on the path
 from linear_fake_api import load_plugin
 
 load_plugin()
-from hermes_fleet_linear_plugin import native_input, worker_progress  # noqa: E402
+from hermes_fleet_linear_plugin import native_input  # noqa: E402
 from hermes_fleet_linear_plugin.bridge import TASK_BODY, Bridge  # noqa: E402
 
 
@@ -75,60 +71,6 @@ class StepPhraseTests(unittest.TestCase):
                         {"type": "action", "action": "Deleting", "parameter": "in the terminal"}):
             with self.subTest(content=content):
                 self.assertFalse(Bridge._conversation_step_safe({"content": content}))
-
-
-class WorkerNoteHoldTests(unittest.TestCase):
-    """worker_progress.queue leaves a fresh heartbeat note showing; a stale one may be replaced."""
-
-    def run_queue(self, last, now=10_000.0):
-        enqueued = []
-        task = SimpleNamespace(id="t_1", status="running", current_run_id=3, claim_lock="lock")
-        store = SimpleNamespace(
-            backoff_ready=lambda key, at: True, effect_admitted=lambda issue: True,
-            latest_session_action=lambda issue, session: last,
-            unsettled_worker_action=lambda issue, session: False,
-            enqueue=lambda kind, payload, at: enqueued.append((kind, payload)))
-        bridge = SimpleNamespace(
-            store=store, clock=lambda: now, api=SimpleNamespace(optional_work=nullcontext),
-            _native_effect_task=lambda issue: task, _alert_route=lambda row: {},
-            _progress_activity=lambda row, route, action, parameter, ephemeral=False: (
-                "activity", {"content": {"type": "action", "action": action, "parameter": parameter}}))
-        row = {"issue_id": "issue-1", "owner_ref": "session-1", "task_id": "t_1"}
-        adapter = SimpleNamespace(get=lambda task_id: task)
-        step = {"worker_session_id": "w", "execution_generation": 1, "admission_id": "a", "run_id": 3,
-                "phrase": "in the terminal"}
-        with patch.object(worker_progress, "current", lambda adapter, task: step):
-            worker_progress.queue(bridge, row, adapter)
-        return enqueued
-
-    def test_a_fresh_heartbeat_note_is_not_replaced_by_a_tool_step(self):
-        note = {"heartbeat_note": True, "enqueued_at": 10_000.0 - 300, "_presentation_current": True}
-        self.assertEqual(self.run_queue(note), [])
-
-    def test_an_old_heartbeat_note_gives_way_to_the_current_step(self):
-        note = {"heartbeat_note": True, "enqueued_at": 10_000.0 - worker_progress.NOTE_HOLD_SECONDS - 1,
-                "_presentation_current": True}
-        queued = self.run_queue(note)
-        self.assertEqual([payload["content"]["parameter"] for _, payload in queued], ["in the terminal"])
-
-    def test_an_earlier_tool_step_is_still_replaced_after_a_minute(self):
-        step = {"enqueued_at": 10_000.0 - 120, "_presentation_current": True, "worker_step": {"phrase": "on a file"}}
-        self.assertEqual(len(self.run_queue(step)), 1)
-
-
-class HeartbeatNoteStoreTests(unittest.TestCase):
-    def test_the_note_marker_survives_the_real_outbox(self):
-        import tempfile
-        from pathlib import Path
-        from hermes_fleet_linear_plugin.store import Store
-        with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / "linear.db")
-            note = {"issue_id": "issue-1", "session_id": "session-1", "ephemeral": True, "heartbeat_note": True,
-                    "content": {"type": "action", "action": "Working", "parameter": "checking the rollout plan"}}
-            self.assertTrue(store.enqueue_many([("activity", note)], at=500.0))
-            latest = store.latest_session_action("issue-1", "session-1")
-            self.assertIs(latest["heartbeat_note"], True)
-            self.assertEqual(latest["enqueued_at"], 500.0)
 
 
 class WorkerTemplateTests(unittest.TestCase):

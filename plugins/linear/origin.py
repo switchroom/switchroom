@@ -1,7 +1,7 @@
 """Read-only native owner receipts for one current admission. References confer no permission.
 
-Shared by the worker's ``work_reference`` (work.py) and live worker steps (worker_progress.py):
-it discovers the existing gateway owner (never launches one), reads the session's one current
+Used by the worker's ``work_reference`` (work.py): it discovers the existing gateway owner
+(never launches one), reads the session's one current
 admission and checks the owner's ``prompt.receipt`` for it.
 """
 from __future__ import annotations

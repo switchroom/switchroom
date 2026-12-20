@@ -142,7 +142,17 @@ class LinearPluginUnitTests(unittest.TestCase):
     def test_production_file_inventory(self) -> None:
         self.assertEqual(sorted(p.name for p in PLUGIN.iterdir() if p.is_file()),
                          ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "diag.py", "native_input.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
-                          "store.py", "takeover.py", "transport.py", "waits.py", "work.py", "worker_progress.py"])
+                          "store.py", "takeover.py", "transport.py", "waits.py", "work.py"])
+
+    def test_public_plugins_read_no_fork_only_session_fields(self) -> None:
+        # The delegated worker's live "Working" step is retired: the chat progress bubble is the one
+        # live status. It read an execution projection that stock Hermes' session reply does not
+        # have, so no public plugin may name that projection or the fork-only delivery handle call.
+        for path in sorted(p for p in (ROOT / "plugins").rglob("*") if p.suffix in (".py", ".js", ".sh")):
+            source = path.read_text(encoding="utf-8")
+            for name in ("execution_progress", "execution_only", "delivery_handle"):
+                with self.subTest(path=str(path.relative_to(ROOT)), name=name):
+                    self.assertNotIn(name, source)
 
     def test_duplicate_create_matches_only_the_live_conflict_shape(self) -> None:
         cid = "0b8f5a7e-3c1d-4e2f-9a6b-7c8d9e0f1a2b"

@@ -26,55 +26,57 @@ class NativeStoreTests(unittest.TestCase):
     def bind(self, issue="issue-1", task="task-1"):
         return self.store.bind_native(issue, task, "alpha", "default", at=100)
 
-    def test_worker_and_foreground_share_durable_atomic_action_cap(self):
+    def test_session_actions_share_durable_atomic_action_cap(self):
         self.bind()
-        def step(at, worker=False, store=None):
+        def step(at, store=None):
             return (store or self.store).enqueue("activity", {
                 "issue_id": "issue-1", "session_id": "session-1", "task_id": "task-1",
                 "ephemeral": True, "write_started": False,
-                "content": {"type": "action", "action": "Working", "parameter": "Working on your request."},
-                **({"worker_step": {"run_id": 1}} if worker else {})}, at=at)
+                "content": {"type": "action", "action": "Working", "parameter": "Working on your request."}}, at=at)
         first = step(100)
         self.assertTrue(first)
         replacement = Store(self.path)
-        self.assertEqual(step(159, True, replacement), "")
+        self.assertEqual(step(159, replacement), "")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda worker: step(160, worker, Store(self.path)), (True, False)))
+            results = list(pool.map(lambda _: step(160, Store(self.path)), range(2)))
         self.assertEqual(sum(bool(row) for row in results), 1)
         winner = next(row for row in results if row)
         # A failed attempt still reserves the cap; replacement cannot storm Linear.
         self.store.mark(winner, "failed")
         self.assertEqual(step(161), "")
-        self.assertTrue(step(220, True))
+        self.assertTrue(step(220))
 
-    def test_expired_worker_step_retires_only_its_unattempted_content(self):
+    def test_opening_settles_a_retired_live_worker_step_unsent(self):
+        """An older build's delegated-worker step, or the repair one caused, is never sent, reread or waited for."""
         self.bind()
-        content = {"type": "action", "action": "Working", "parameter": "Working on your request."}
-        row = self.store.enqueue("activity", {"issue_id": "issue-1", "session_id": "session-1",
-            "task_id": "task-1", "worker_step": {"run_id": 1}, "write_started": False,
-            "ephemeral": True, "content": content}, at=100)
-        self.assertFalse(self.store.retire_unattempted_action(row, {**content, "parameter": "different"}))
-        self.assertTrue(self.store.retire_unattempted_action(row, content))
-        self.assertEqual(self.store.outbox_row(row)["state"], "sent")
-        self.assertFalse(self.store.outbox_row(row)["payload"]["applied"])
-
-    def test_uncertain_worker_receipt_fences_only_its_session_and_survives_old_retirement(self):
-        self.bind()
-        content = {"type": "action", "action": "Working", "parameter": "Working on your request."}
-        identity = self.store.enqueue('activity', {'issue_id': 'issue-1', 'session_id': 'session-1',
-            'task_id': 'task-1', 'worker_step': {'run_id': 1}, 'write_started': True,
-            'ephemeral': True, 'content': content}, at=100)
-        self.store.retire_advisory(identity, 101)
-        self.assertEqual(self.store.outbox_row(identity)['state'], 'pending')
-        self.assertTrue(self.store.unsettled_worker_action('issue-1', 'session-1'))
-        self.assertFalse(self.store.unsettled_worker_action('issue-1', 'another-session'))
-        self.assertFalse(self.store.unsettled_worker_action('another-issue', 'session-1'))
-        # Recover the precise old-version disposable retirement for readback only.
-        with self.store._tx() as db:
-            db.execute("UPDATE outbox SET state='failed' WHERE id=?", (identity,))
-        self.assertTrue(any(row['id'] == identity for row in Store(self.path).due(200)))
-        self.store.mark_sent(identity, True)
-        self.assertFalse(self.store.unsettled_worker_action('issue-1', 'session-1'))
+        content = {"type": "action", "action": "Working", "parameter": "in the terminal"}
+        def insert(row_id, state="pending", hold=None, **fields):
+            payload = {"issue_id": "issue-1", "session_id": "session-1", "task_id": "task-1", "ephemeral": True,
+                       "content": content, "enqueued_at": 100, **fields}
+            with self.store._tx() as db:
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state, hold_reason) VALUES (?,?,?,?,?,?)",
+                           (row_id, "activity", json.dumps(payload), 100, state, hold))
+        insert("queued", worker_step={"run_id": 1}, write_started=False)
+        insert("uncertain", worker_step={"run_id": 1}, write_started=True)
+        insert("timed-out", state="failed", worker_step={"run_id": 1}, write_started=True)
+        insert("repair", worker_step_repair=True, lifecycle_repair_of="uncertain", write_started=False,
+               content={"type": "elicitation", "body": "Choose a color."})
+        insert("held", hold="Retained for explicit reconciliation", worker_step={"run_id": 1}, write_started=True)
+        insert("shown", state="sent", worker_step={"run_id": 1}, applied=1)
+        insert("note", write_started=False, native_progress=True)  # a worker's own heartbeat note
+        before = {name: self.store.outbox_row(name) for name in ("held", "shown", "note")}
+        reopened = Store(self.path)
+        for name in ("queued", "uncertain", "timed-out", "repair"):
+            with self.subTest(row=name):
+                row = reopened.outbox_row(name)
+                self.assertEqual((row["state"], row["payload"]["applied"]), ("sent", 0))
+                self.assertEqual(row["payload"]["outcome_reason"], "retired_live_step")
+        self.assertEqual({name: reopened.outbox_row(name) for name in before}, before)
+        self.assertEqual([row["id"] for row in reopened.due(200)], ["note"])
+        # Settled once: a second open changes nothing.
+        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")]
+        again = Store(self.path)
+        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")], settled)
 
     def test_project_merge_retains_original_activity_and_legacy_evidence_per_member(self):
         self.bind("issue-1", "task-1")

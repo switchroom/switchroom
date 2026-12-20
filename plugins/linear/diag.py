@@ -537,8 +537,7 @@ def native_event(kind: Any, **fields: Any) -> None:
 #   the answer) and how many HTTP requests went out;
 # - wait: time blocked on a lock another thread or process held (a per-issue bridge lock, the
 #   reporting store's write lock), which is neither Linear nor this tick's own work;
-# - external: time waiting on another service that is not Linear: the native runtime's RPC for a
-#   worker's live step, and the GitHub CLI for CI and PR reads;
+# - external: time waiting on another service that is not Linear: the GitHub CLI for CI and PR reads;
 # - local: the rest, the tick's own work. local_cpu is the part of it this thread spent running
 #   (thread CPU time outside api, wait and external); local_offcpu, local minus local_cpu, is time
 #   it was runnable or reading but not running: the interpreter lock held by other threads, or disk.

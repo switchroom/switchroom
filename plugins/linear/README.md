@@ -277,11 +277,13 @@ the native reason stay in native history. Each checkpoint and milestone appears 
 only its regular issue comment, with no repeated session thought. With a session, a milestone
 Linear shows as a thread reply (an elicitation such as "Waiting on you", a response or an error)
 is only that activity, which keeps the comment's phase recheck; a session-only thought milestone
-(review, wait, dependency) is only the issue comment. The session keeps live steps, heartbeats,
-questions and lifecycle updates. A live step reads as plain words after Linear's "Working"
-(for example "Working in the terminal"); it names only the kind of tool, never an argument or a
-custom tool name. A worker's own `kanban_heartbeat` note stays on the session for ten minutes
-before a generic tool step may replace it. Workers are not asked for one per sub-step, and
+(review, wait, dependency) is only the issue comment. The session keeps Started, heartbeat notes,
+questions and lifecycle updates. Delegated work shows no live tool step there: the chat progress
+bubble is the one live status, and Linear carries the start, real milestones, blockers and the
+result. The only "Working" lines left for delegated work are a worker's own `kanban_heartbeat`
+note, in the worker's words, and the keepalive ("Still on this; nothing is needed from you")
+when a session has shown nothing for most of Linear's stale window. Workers are not asked for a
+note per sub-step, and
 resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
 another comment or activity. A checkpoint captured before
@@ -663,7 +665,7 @@ many finished bindings a profile has. A done or archived binding closes on the f
 closeout sent and nothing pending for its issue; bindings from before this change start open and close
 the same way. One range read per board of the events newer than the last one seen opens a closed binding
 again when its task gets a newer event, and a new or changed reporting row for its issue opens it in the
-same transaction. A closed binding's live steps (sent or failed ephemeral actions and thoughts) are
+same transaction. A closed binding's ephemeral steps (sent or failed ephemeral actions and thoughts) are
 deleted after a week; its statuses, comments and responses stay. A delegation or chat request on an
 issue whose bound task was deleted from its board (`hermes kanban gc`) starts new work.
 
@@ -803,7 +805,7 @@ by another thread or process, `max_tick_local_ms` the most of its own work,
 `max_tick_local_cpu_ms` the most of that own work the thread was actually running and
 `max_tick_local_offcpu_ms` the most of it off-CPU (waiting for the interpreter lock other
 gateway threads hold, or for disk), `max_tick_external_ms` the most it spent waiting on a
-service other than Linear (the native runtime's RPC for a worker's live step, the GitHub CLI), and
+service other than Linear (the GitHub CLI), and
 `max_tick_api_calls` / `n_api_calls` the most HTTP requests in one tick and the total. Chat-tool
 requests on other threads are not counted. A WARNING repeats at most once per 15 minutes per issue and reason, and the next one
 carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per hour. Each
@@ -1046,25 +1048,12 @@ no other pending clarification or approval. Expired clarifications retain a dura
 repair that verifies their owning turn before restoring working or completed state. Streaming and
 tool-progress flags are unchanged; no editable-message or streaming capability is advertised.
 
-Delegated issues also report the tool running in their actual Kanban worker, in the
-same Linear Agent Session. The bridge verifies the current task attempt against
-its saved owner admission and reads Core's optional `session.info` execution-only
-projection. It reads no event replay, arguments or tool output, and attaches no
-viewer or executor. Older Core simply omits this optional detail. Foreground and
-worker actions share the one-minute session cap in the existing durable outbox;
-an unchanged worker phrase waits ten minutes while that action remains current.
-A question or reply that replaces it allows resumed work to show the same phrase
-again after the one-minute cap. Queued worker steps expire after a
-minute and verify the same run, generation and open tool before publication.
-Completion, Stop and pending Core questions suppress these steps; the ordinary
-completion projection retains its readable outcome and evidence.
-If an action's HTTP reply is lost, the existing outbox retains its immutable
-activity identity for readback only, even after expiry or Stop. A later receipt
-restores a genuine pending question when needed. Native completion and issue
-status still proceed; only that session's closing response waits for the
-uncertain action to settle, so the existing closeout remains the sole final
-response and readable issue comment. A definite provider rejection creates no
-such uncertainty fence.
+Delegated issues do not report the tool running in their Kanban worker. The plugin
+reads no execution state from the native runtime for status: it makes no
+`session.info` request and needs no field beyond the stock reply. A worker's
+heartbeat notes, the keepalive and a foreground turn's steps share the one-minute
+session cap in the existing durable outbox. A live worker step that an older build
+left queued is settled unsent when the store opens.
 
 Creator-null assignment acknowledgment requires a verified durable admission or
 known original supersession from the existing native dispatcher. Held scope and

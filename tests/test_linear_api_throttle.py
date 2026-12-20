@@ -488,61 +488,9 @@ class BridgeLoopTests(unittest.TestCase):
             self.assertGreater(len(authority.requests) - before, 0)
             self.assertLess(len(authority.requests) - before, 12)  # 15 s doubling to 1 h, not every tick
 
-    def test_running_worker_without_current_tool_does_not_poll_linear(self):
-        """A running native task with no current owner tool cannot spend a provider read per tick."""
-        from hermes_fleet_linear_plugin import worker_progress
-        with tempfile.TemporaryDirectory() as directory:
-            clock = Clock()
-            bridge, authority, store, kanban = self.bridge(directory, clock)
-            issue = authority.issues[ISSUE]
-            task = kanban.create(title="OPS-1", body=f"Linear issue {ISSUE}: {issue['url']}")
-            task.status, task.current_run_id = "running", 1
-            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
-            before = len(authority.requests)
-            with patch.object(worker_progress, "current", return_value=None), \
-                    patch.object(bridge, "_native_effect_task", wraps=bridge._native_effect_task) as scope_read:
-                for _ in range(1800):
-                    worker_progress.queue(bridge, store.get(ISSUE), kanban)
-                    clock.now += 2
-            self.assertEqual(scope_read.call_count, 0)
-            self.assertEqual(len(authority.requests) - before, 0)
-            self.assertFalse(any(row['payload'].get('worker_step') for row in store.pending()))
-
-    def test_running_worker_without_current_tool_is_asked_again_after_a_minute(self):
-        """No tool in flight: the owner lookup and its gateway RPCs are not repeated every 2 s tick for that run."""
-        from hermes_fleet_linear_plugin import worker_progress
-        with tempfile.TemporaryDirectory() as directory:
-            clock = Clock()
-            bridge, authority, store, kanban = self.bridge(directory, clock)
-            issue = authority.issues[ISSUE]
-            task = kanban.create(title="OPS-1", body=f"Linear issue {issue['identifier']}: {issue['url']}")
-            task.status, task.current_run_id = "running", 1
-            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
-            tool = [None]
-            def steps():
-                return [row["payload"]["worker_step"] for row in store.pending() if row["payload"].get("worker_step")]
-            with patch.object(worker_progress, "current", side_effect=lambda adapter, task: tool[0] and {
-                    **tool[0], "run_id": task.current_run_id}) as current:
-                for _ in range(30):  # one minute of 2 s ticks
-                    worker_progress.queue(bridge, store.get(ISSUE), kanban)
-                    clock.now += 2
-                self.assertLessEqual(current.call_count, 2)  # was 30
-                task.current_run_id = 2  # a new run is asked at once
-                worker_progress.queue(bridge, store.get(ISSUE), kanban)
-                self.assertEqual(current.call_count, 2)
-                tool[0] = dict(worker_session_id="actual-worker", execution_generation=1,
-                               admission_id="worker-admission", phrase="Running a command")
-                clock.now += 30
-                worker_progress.queue(bridge, store.get(ISSUE), kanban)
-                self.assertEqual(steps(), [])  # the same run, asked 30 s ago
-                clock.now += 30
-                worker_progress.queue(bridge, store.get(ISSUE), kanban)
-            self.assertEqual([step["run_id"] for step in steps()], [2])  # shown within the minute
-
     def test_events_that_write_nothing_read_no_issue(self):
         """Core records a note-less heartbeat about once a minute per worker. Consuming one only moves the
         cursor: it costs no Linear read (was 2 per event on marked tasks), and a write is still verified."""
-        from hermes_fleet_linear_plugin import worker_progress
         with tempfile.TemporaryDirectory() as directory:
             clock = Clock()
             bridge, authority, store, kanban = self.bridge(directory, clock)
@@ -555,49 +503,17 @@ class BridgeLoopTests(unittest.TestCase):
                                          for n in range(1, 31)]
             def issue_reads():
                 return sum("query Issue(" in query for query in authority.requests)
-            with patch.object(worker_progress, "current", return_value=None):
-                bridge.pump_kanban()
-                self.assertEqual(store.get(ISSUE)["last_event_id"], 30)
-                self.assertEqual(issue_reads(), 0)  # was 60
-                self.assertEqual(store.pending(), [])
-                kanban.histories[task.id].append(SimpleNamespace(id=31, kind="heartbeat", created_at=0, run_id=1,
-                                                                 payload={"note": "checking the failing build"}))
-                bridge.pump_kanban()
+            bridge.pump_kanban()
+            self.assertEqual(store.get(ISSUE)["last_event_id"], 30)
+            self.assertEqual(issue_reads(), 0)  # was 60
+            self.assertEqual(store.pending(), [])
+            kanban.histories[task.id].append(SimpleNamespace(id=31, kind="heartbeat", created_at=0, run_id=1,
+                                                             payload={"note": "checking the failing build"}))
+            bridge.pump_kanban()
             self.assertEqual(store.get(ISSUE)["last_event_id"], 31)
             self.assertEqual(issue_reads(), 1)  # the note's capture proves the task's scope first
             self.assertEqual([row["payload"]["content"]["parameter"] for row in store.pending()],
                              ["checking the failing build"])
-
-    def test_running_current_tool_keeps_status_backoff_across_reporter_replacement(self):
-        """A valid worker waits on the existing reporting pause before any scope/provider read."""
-        from hermes_fleet_linear_plugin import worker_progress
-        with tempfile.TemporaryDirectory() as directory:
-            clock = Clock()
-            bridge, authority, store, kanban = self.bridge(directory, clock)
-            issue = authority.issues[ISSUE]
-            task = kanban.create(title="OPS-1", body=f"Linear issue {issue['identifier']}: {issue['url']}")
-            task.status, task.current_run_id = "running", 1
-            store.bind_native(ISSUE, task.id, "synthetic", "default", owner_ref=SESSION, at=0)
-            step = dict(worker_session_id='actual-worker', execution_generation=1,
-                        admission_id='worker-admission', run_id=1, phrase='Running a command')
-            until = store.backoff_fail(f"_reconcile_status:{ISSUE}", clock())
-            before = len(authority.requests)
-            with patch.object(worker_progress, "current", return_value=step) as current, \
-                    patch.object(bridge, "_native_effect_task", wraps=bridge._native_effect_task) as scope_read:
-                for _ in range(5):
-                    worker_progress.queue(bridge, bridge.store.get(ISSUE), kanban)
-                    clock.now += 2
-                bridge.store = Store(store.path)
-                clock.now = until - 1
-                worker_progress.queue(bridge, bridge.store.get(ISSUE), kanban)
-                self.assertEqual(current.call_count, 0)
-                self.assertEqual(scope_read.call_count, 0)
-                self.assertEqual(len(authority.requests) - before, 0)
-                clock.now = until + 1
-                worker_progress.queue(bridge, bridge.store.get(ISSUE), kanban)
-                self.assertEqual(current.call_count, 1)
-                self.assertEqual(scope_read.call_count, 1)
-            self.assertEqual(len([row for row in bridge.store.pending() if row['payload'].get('worker_step')]), 1)
 
     def test_spent_budget_defers_reads_but_queued_writes_still_go_out(self):
         with tempfile.TemporaryDirectory() as directory:

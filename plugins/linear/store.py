@@ -110,8 +110,6 @@ CREATE INDEX IF NOT EXISTS outbox_payload_task ON outbox(json_extract(payload, '
 """
 # Final replies keep normal delivery even when projected as thoughts. Unattempted one-try
 # notes can retire, but an attempted native message retains readback and lifecycle repair.
-# Worker actions stay optional/nonblocking in this classification; their uncertain
-# send marker is protected separately by retire_advisory for readback-only recovery.
 ADVISORY = ("(kind = 'activity' AND ((json_extract(payload, '$.content.type') IN ('thought', 'action') AND "
             "json_extract(payload, '$.native_reply_version') IS NULL) OR "
             "(COALESCE(json_extract(payload, '$.one_try'), 0) = 1 AND NOT "
@@ -184,6 +182,23 @@ class Store:
             db.executescript(REOPEN_TRIGGERS)
             db.commit()
             self._drop_retired_tables(db)
+            self._retire_worker_steps(db)
+    @staticmethod
+    def _retire_worker_steps(db: sqlite3.Connection) -> None:
+        """Settle, unsent, a delegated worker's live step (or the repair one caused) that an older build left queued.
+
+        That step is retired and nothing sends, rereads or waits for these rows any more. A store with none
+        is only read. A held row is left for its operator; a failure here never blocks the store opening."""
+        left = ("kind='activity' AND state IN ('pending','failed') AND hold_reason IS NULL "
+                "AND json_type(payload,'$.applied') IS NULL AND (json_type(payload,'$.worker_step')='object' "
+                "OR json_extract(payload,'$.worker_step_repair')=1)")
+        try:
+            if db.execute("SELECT 1 FROM outbox WHERE " + left + " LIMIT 1").fetchone():
+                db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
+                           "'$.outcome_reason','retired_live_step') WHERE " + left)
+                db.commit()
+        except sqlite3.Error:
+            db.rollback()
     @staticmethod
     def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
         """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
@@ -694,9 +709,6 @@ class Store:
                 return False
             if require_unattempted and payload.get("write_started") is not False:
                 return False  # Another sender started after this caller read the fresh row.
-            if (row['kind'] == 'activity' and payload.get('content', {}).get('type') in ('response', 'error') and
-                    self.unsettled_worker_action(payload['issue_id'], payload['session_id'])):
-                return False  # Same transaction as the closing publication's send marker.
             if (payload.get("native_history") is True or payload.get("native_progress") is True) and payload.get("requires_status_id"):
                 dependency = self.outbox_row(payload["requires_status_id"])
                 if not self.history_status_settled(dependency):
@@ -1477,7 +1489,7 @@ class Store:
                                   "AND last_event_id < ?", (task_id, event_id)).rowcount
                        for task_id, event_id in newest.items())
     def prune_closed(self, before: float) -> int:
-        """Delete closed bindings' live steps (sent or failed ephemeral actions and thoughts, never held) enqueued
+        """Delete closed bindings' ephemeral steps (sent or failed ephemeral actions and thoughts, never held) enqueued
         before ``before``. Nothing reads them once their work is finished; statuses, comments and responses stay."""
         with self._tx() as db:
             return db.execute(
@@ -1688,17 +1700,16 @@ class Store:
             # Older versions retired one-try native messages even after an uncertain send.
             # Recover only that undecided state for readback; explicit refusals remain failed.
             db.execute("UPDATE outbox SET state='pending' WHERE state='failed' AND kind='activity' "
-                "AND hold_reason IS NULL AND ((json_extract(payload,'$.native_reply_version')=1 "
-                "AND json_extract(payload,'$.one_try')=1) OR json_type(payload,'$.worker_step')='object') "
+                "AND hold_reason IS NULL AND json_extract(payload,'$.native_reply_version')=1 "
+                "AND json_extract(payload,'$.one_try')=1 "
                 "AND json_extract(payload,'$.write_started')=1 "
                 "AND json_type(payload,'$.failure_kind') IS NULL AND json_type(payload,'$.applied') IS NULL")
             rows = db.execute(
                 "SELECT o.* FROM outbox o WHERE o.state = 'pending' AND " + eligible("o") +
                 " AND (" + ADVISORY + " OR (o.kind='activity' AND (json_extract(o.payload, '$.native_reply_version')=1 "
                 "OR json_extract(o.payload,'$.native_outcome_pointer')=1)) OR o.rowid = ("  # thoughts never wait for, or hold, issue writes
-                # A worker-derived question repair keeps its optional reserve and cannot hold issue-state writes.
                 " SELECT MIN(p.rowid) FROM outbox p WHERE p.state = 'pending' AND " + eligible("p") +
-                " AND NOT " + ADVISORY + " AND COALESCE(json_extract(p.payload,'$.worker_step_repair'),0)!=1 "
+                " AND NOT " + ADVISORY + " "
                 "AND COALESCE(json_extract(p.payload,'$.native_outcome_pointer'),0)!=1 "
                 "AND NOT (p.kind='activity' AND COALESCE(json_extract(p.payload,'$.native_reply_version'),0)=1) "
                 "AND json_extract(p.payload, '$.issue_id') IS json_extract(o.payload, '$.issue_id')"
@@ -1719,18 +1730,13 @@ class Store:
                              (issue_id, session_id)).fetchone()
         return float(row[0] or 0)
     def latest_session_action(self, issue_id: str, session_id: str) -> dict | None:
-        """The latest optional action reservation, across foreground and worker producers."""
+        """The latest optional action reservation, across foreground and reporting producers."""
         with self._tx() as db:
-            row = db.execute("SELECT rowid, payload FROM outbox WHERE kind='activity' AND "
+            row = db.execute("SELECT payload FROM outbox WHERE kind='activity' AND "
                 "json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.session_id')=? AND "
                 "json_extract(payload, '$.ephemeral')=1 AND json_extract(payload, '$.content.type')='action' "
                 "ORDER BY rowid DESC LIMIT 1", (issue_id, session_id)).fetchone()
-            if row is None:
-                return None
-            replaced = db.execute("SELECT 1 FROM outbox WHERE rowid>? AND kind='activity' AND state='sent' AND "
-                "COALESCE(json_extract(payload,'$.applied'),1)=1 AND json_extract(payload,'$.issue_id')=? AND "
-                "json_extract(payload,'$.session_id')=? LIMIT 1", (row[0], issue_id, session_id)).fetchone()
-        return {**json.loads(row[1]), "_presentation_current": replaced is None}
+        return json.loads(row[0]) if row else None
     def unreported_failed(self) -> list[dict[str, Any]]:
         with self._tx() as db:
             rows = db.execute("SELECT * FROM outbox WHERE state = 'failed' AND hold_reason IS NULL AND NOT " + ADVISORY + " AND "
@@ -1740,8 +1746,7 @@ class Store:
         """Retire a due, unsent thought; one a quota pause deferred keeps its place. It changes no issue: no fence applies."""
         with self._tx() as db:
             db.execute("UPDATE outbox SET state = 'failed' WHERE id = ? AND state = 'pending' AND hold_reason IS NULL AND next_at <= ? AND "
-                       + ADVISORY + " AND NOT (COALESCE(json_type(payload,'$.worker_step')='object',0) AND "
-                       "COALESCE(json_extract(payload,'$.write_started'),0)=1)", (row_id, now))
+                       + ADVISORY, (row_id, now))
 
     def outcome_comment_applied(self, payload: dict) -> bool:
         """Closing publication depends on this completion's exact regular issue comment."""
@@ -1785,14 +1790,6 @@ class Store:
                     return True  # Possible late effects and retryable history retain their exact identity.
             return False
 
-    def unsettled_worker_action(self, issue_id: str, session_id: str) -> bool:
-        """Only this session's closing publication waits for its in-flight step or derived question repair."""
-        with self._tx() as db:
-            return db.execute("SELECT 1 FROM outbox WHERE kind='activity' AND state IN ('pending','failed') AND "
-                "(json_type(payload,'$.worker_step')='object' OR json_extract(payload,'$.worker_step_repair')=1) "
-                "AND json_extract(payload,'$.write_started')=1 AND "
-                "json_type(payload,'$.applied') IS NULL AND json_extract(payload,'$.issue_id')=? AND "
-                "json_extract(payload,'$.session_id')=? LIMIT 1", (issue_id, session_id)).fetchone() is not None
     def mark(self, row_id: str, state: str, error: str | None = None) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return
@@ -1814,7 +1811,7 @@ class Store:
             if not row or row["state"] != "pending" or row["hold_reason"] is not None:
                 return False
             payload = json.loads(row["payload"])
-            if (not (self.conversation_reply(row["kind"], payload) or payload.get("worker_step")) or
+            if (not self.conversation_reply(row["kind"], payload) or
                     payload.get("write_started") is not False or payload.get("ephemeral") is not True or
                     payload.get("content") != content or content.get("type") != "action"):
                 return False
