@@ -741,8 +741,6 @@ def register(ctx: Any) -> None:
     for event in ("on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
                   "on_kanban_task_updated", "on_kanban_dispatch_tick"):
         ctx.register_hook(event, native_hint)
-    # Kanban chat pings name a tracked task as its linked Linear issue (Core kanban_task_link).
-    chat.register_task_link(ctx, lambda: paths()[0])
     # A worker's CI / issue / delivery wait this bridge resumes is quiet board state (Core kanban_wait_claim).
     waits.register_wait_claim(ctx)
 

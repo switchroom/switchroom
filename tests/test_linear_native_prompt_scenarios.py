@@ -159,7 +159,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     def request_approval(self, session_key, command="rm -rf build/"):
         """Core renders and pauses typing, then waits for a Linear reply to resolve it."""
-        from tools.approval_gateway_wait import _await_gateway_decision
+        from approval.gateway_wait import _await_gateway_decision
         return _await_gateway_decision(session_key, lambda data: self.render_approval(session_key, data), {
             "command": command, "description": "recursive delete", "pattern_key": "recursive delete"})
 
@@ -1222,7 +1222,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
     async def pending_approvals(self, *, display_sibling=True):
         """Real core FIFO entries, with no blocking command threads to leak on failure."""
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         turn = await self.start_turn()
         key = self.session_key(turn)
         entries = [_ApprovalEntry({"command": command}) for command in ("first", "second")]
@@ -1441,7 +1441,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_card_preserves_offered_approval_capabilities(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         entry = _ApprovalEntry({"command": "bounded-command"})
         with approval._lock:
@@ -1465,7 +1465,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_core_renderer_preserves_ambiguous_exact_card_without_text_fallback(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         entry = _ApprovalEntry({"command": "bounded-command"})
         with approval._lock:
@@ -1481,7 +1481,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_core_renderer_failed_card_cannot_fall_back_to_broad_consent(self):
         from gateway.platforms.base import SendResult
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         entry = _ApprovalEntry({"command": "bounded-command"})
         with approval._lock:
@@ -1497,7 +1497,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def old_first_delivery(self, kind):
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         old = self.delivery("old-unseen-answer", "approve" if kind == "approval" else "staging")
         self.assertEqual(len(self.messages), 1)
@@ -1552,7 +1552,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_approval_keeps_the_operation_context_that_core_rendered(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         description = "Cancel task t_12345678 only after its logs are saved."
         entry = _ApprovalEntry({"command": "rm -rf build/", "description": description})
@@ -1619,7 +1619,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_approval_option_cannot_impersonate_new_request_text_consent(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         key = self.session_key(await self.start_turn())
         first, second = [_ApprovalEntry({"command": command}) for command in ("old-command", "new-command")]
         with approval._lock:
@@ -1648,7 +1648,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def answer_marks_every_presentation(self, *, legacy=False):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         from hermes_fleet_linear_plugin.bridge import stable_uuid4
         key = self.session_key(await self.start_turn())
         entry = _ApprovalEntry({"command": "bounded-command"})
@@ -1705,7 +1705,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_late_consumed_redisplay_cannot_impersonate_text_consent_to_a_new_request(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         from hermes_fleet_linear_plugin.bridge import stable_uuid4
         key = self.session_key(await self.start_turn())
         first, second = [_ApprovalEntry({"command": command}) for command in ("old-command", "new-command")]

@@ -24,7 +24,7 @@ GUARDED_ROOT = os.environ.get("HERMES_LINEAR_INPUT_TEST_ROOT")
 class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
     async def show_approval(self, key, entry=None):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         if entry is None:
             entry = _ApprovalEntry({"command": "bounded-command"})
             with approval._lock:
@@ -41,7 +41,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def check_question_read_failure_after_admission(self, kind):
         from tools import clarify_gateway as clarify, approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         from hermes_fleet_linear_plugin.api import LinearError
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
@@ -1340,7 +1340,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         from gateway.session_authority import SessionAuthority
         from gateway.session_results import execution_result
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         first_started, first_release, second_started, second_release = [asyncio.Event() for _ in range(4)]
         async def model(event):
             started, release = ((first_started, first_release) if event.message_id == "first"
@@ -1429,7 +1429,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         from gateway.session_authority import SessionAuthority
         from gateway.session_results import execution_result
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         started, release = asyncio.Event(), asyncio.Event()
         async def model(event):
             started.set()
@@ -1507,7 +1507,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         """Real authority receipts must win over later prompt interception, including reconnect."""
         from gateway.config import PlatformConfig
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         text = "approve" if kind == "approval" else "staging"
         original = self.event("ordinary-before-question", text)
         await self.deliver_raw("ordinary-before-question", original)
@@ -1644,7 +1644,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def inflight_ordinary_replacement(self, kind):
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Do the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
@@ -1956,7 +1956,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def late_uncertain_question_cannot_answer_successor(self, old_kind, current_kind, *, exhausted=False):
         from tools import clarify_gateway as clarify, approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
@@ -2028,7 +2028,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_withdrawn_approval_cannot_publish_during_mutation_admission(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
@@ -2057,7 +2057,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def displayed_approval_selection(self, selected_index):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
@@ -2091,7 +2091,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_approve_cannot_choose_between_two_displayed_commands(self):
         from tools import approval
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
@@ -2161,7 +2161,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_bound_approval_selection_cannot_answer_a_displayed_clarification(self):
         from tools import approval, clarify_gateway as clarify
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         await self.deliver("initial", "Inspect the bounded task.")
         await self.until(lambda: self.receipts and self.inbox_row("initial")[2] == "imported")
         key = self.fixture.store._generate_session_key(self.receipts[0][0].source)
