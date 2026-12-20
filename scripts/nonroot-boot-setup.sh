@@ -47,7 +47,7 @@ hook_skipped() {
     if grep -qxF -e "$2" "$CORE_HOOK"; then
         return 0
     fi
-    log "the stage2 hook changed how it runs the $1; leaving that step to it"
+    log "WARNING: the stage2 hook changed how it runs the $1; leaving that step to it (check this script is still needed)"
     return 1
 }
 # shellcheck disable=SC2016  # the hook's own text, not expanded here

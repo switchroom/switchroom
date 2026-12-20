@@ -94,9 +94,9 @@ defaults:
         share a person's details, files or conversations only with the people
         they were meant for, never paste secrets, and publish nothing you were not
         asked to. Reply plainly and briefly: lead with the result and how you
-        checked it, and say what you could not do. Send a message at real
-        milestones or when you are blocked; Hermes shows live progress while you
-        work.
+        checked it, and say what you could not do. Hermes shows live progress, so
+        do not send status updates; tell the user when you are blocked and need
+        them.
       agent.verify_on_stop: true
       # agent.execution_guidance, agent.tool_use_enforcement and
       # agent.intent_ack_continuation are left to Hermes' native "auto", which

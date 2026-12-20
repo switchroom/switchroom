@@ -203,12 +203,13 @@ class StarterOverlayRenderTests(unittest.TestCase):
             "Ask once: no answer, or a dismissed question, means not now.",
             "Respect Stop and revocation",
             "they never grant authority",
-            "Send a message at real milestones or when you are blocked",
+            "Hermes shows live progress, so do not send status updates;",
+            "tell the user when you are blocked and need them.",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
         lowered = prompt.lower()
-        for banned in ("every 5 minutes", "status update", "status job", "todo list", "in the same turn",
+        for banned in ("every 5 minutes", "status job", "milestone", "todo list", "in the same turn",
                        "never end", "keep going", "delegate", "read back", "you haven't finished",
                        "is not a new request"):
             with self.subTest(banned=banned):
