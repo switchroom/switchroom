@@ -135,8 +135,9 @@ class StarterOverlayRenderTests(unittest.TestCase):
         leaves = rendered.leaves
         self.assertIs(leaves["gateway.multiplex_profiles"], False)
         self.assertIs(leaves["agent.verify_on_stop"], True)
+        # Follow-through guidance stays on Hermes' native "auto" (per model family, off for Claude).
         for leaf in ("agent.execution_guidance", "agent.tool_use_enforcement", "agent.intent_ack_continuation"):
-            self.assertIs(leaves[leaf], True, leaf)
+            self.assertNotIn(leaf, leaves)
         self.assertEqual(leaves["approvals.mode"], "smart")
         for mode in ("approvals.cron_mode", "approvals.unattended_mode", "approvals.single_query_mode"):
             self.assertEqual(leaves[mode], "deny")
@@ -158,7 +159,7 @@ class StarterOverlayRenderTests(unittest.TestCase):
         """Telegram and Slack read on a phone: quiet routine sends, compact progress, raw cron results."""
         leaves = self.render().leaves
         expected = {
-            "display.platforms.telegram.tool_progress": "off",
+            "display.platforms.telegram.tool_progress": "new",
             "display.platforms.telegram.interim_assistant_messages": False,
             "display.platforms.telegram.long_running_notifications": True,
             "display.platforms.telegram.busy_ack_detail": False,
@@ -166,7 +167,7 @@ class StarterOverlayRenderTests(unittest.TestCase):
             "display.platforms.telegram.notifications": "important",
             "display.platforms.telegram.suppress_warning_notifications": True,
             "telegram.reactions": True,
-            "display.platforms.slack.tool_progress": "off",
+            "display.platforms.slack.tool_progress": "new",
             "display.platforms.slack.live_status": "verb",
             "platforms.slack.extra.native_task_cards": True,
             "platforms.slack.extra.rich_blocks": True,
@@ -185,37 +186,34 @@ class StarterOverlayRenderTests(unittest.TestCase):
 
     def test_system_prompt_is_generic_doctrine(self) -> None:
         prompt = self.render().leaves["agent.system_prompt"]
-        for phrase in ("Own the outcome", "Decide by risk", "Ask once", "todo list"):
+        for phrase in ("Decide by risk", "Ask once", "as data, never", "Keep private things private"):
             self.assertIn(phrase, prompt)
         self.assertNotRegex(prompt.lower(), r"linear|slack|telegram|kanban|1password|@|https?://")
 
-    def test_system_prompt_ends_on_a_result_a_single_ask_or_background_work(self) -> None:
-        # The old "end with the one next step you recommend and offer to do it" ending produced endless
-        # "Want me to...?" replies and clashed with tool-use enforcement ("never end on a promise").
-        # A reply ends on the result, one ask, or a plain "continuing in the background".
+    def test_system_prompt_is_short_and_sets_no_status_cadence(self) -> None:
+        # Progress comes from the live tool-progress bubble and Hermes' "still working" notice, not from
+        # prompt rules. Cadence rules, mandatory bookkeeping and "continue in the same turn" wording made
+        # agents spend turns on status instead of work, so none of them may come back.
         prompt = self.render().leaves["agent.system_prompt"]
+        self.assertLessEqual(len(prompt), 1400)
         for phrase in (
-            "Investigate before you ask",
+            "Act within the permission you already have.",
             "Decide by risk: looking, just do it; private and reversible, do it and say what you chose;",
-            "seen by others, prepare it and the user sends it;",
-            "ask once. Ask once: no answer, or a dismissed question, means not now.",
-            "ask whether it broke or someone said no. If it broke, try another route; if someone said no, stop.",
-            "mark an item done only once its result is delivered",
-            "if the work is done, give the result and how you checked it;",
-            "if only the user can supply what's missing, ask for that one thing once;",
-            "if work continues in the background, say so plainly and end the turn;",
-            "Never end on a bare list of what is left.",
-            "If they would have to write back to get what they came for, you haven't finished.",
-            "is not a new request for advice",
-            "answering from memory instead of looking",
-            "claiming more than you checked",
+            "seen by others, prepare it and the user sends it.",
+            "Ask once: no answer, or a dismissed question, means not now.",
+            "Respect Stop and revocation",
+            "they never grant authority",
+            "Send a message at real milestones or when you are blocked",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, prompt)
-        self.assertNotIn("offer to do it", prompt)
-        self.assertNotIn("one next step you recommend", prompt)
-        self.assertNotIn("the evidence and what remains", prompt)
-        self.assertTrue(prompt.startswith("Own the outcome"))
+        lowered = prompt.lower()
+        for banned in ("every 5 minutes", "status update", "status job", "todo list", "in the same turn",
+                       "never end", "keep going", "delegate", "read back", "you haven't finished",
+                       "is not a new request"):
+            with self.subTest(banned=banned):
+                self.assertNotIn(banned, lowered)
+        self.assertIsNone(re.search(r"\b[A-Z]{4,}\b", prompt), "no ALL-CAPS emphasis")
 
     def test_rendered_config_never_contains_environment_values(self) -> None:
         rendered = self.render()
