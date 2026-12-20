@@ -317,11 +317,11 @@ class FastLaneTests(unittest.TestCase):
                 return json.loads(result.stdout)
             self.assertEqual(select(base, head)['deferred_on_pr'], [])
             git('rm', '-q', 'tests/test_linear_status_progress.py')
-            git('mv', 'tests/test_linear_plugin.py', 'tests/test_linear_task_link.py')
+            git('mv', 'tests/test_linear_plugin.py', 'tests/test_linear_ops.py')
             renamed = commit('rename into another existing name')
             self.assertEqual(select(head, renamed)['deferred_on_pr'], [])
             Path(tmp, 'plugins/linear/waits.py').write_text('c')
-            Path(tmp, 'tests/test_linear_task_link.py').write_text('edited ' * 20)
+            Path(tmp, 'tests/test_linear_ops.py').write_text('edited ' * 20)
             edited = commit('edit existing')
             self.assertNotEqual(select(renamed, edited)['deferred_on_pr'], [])
 
