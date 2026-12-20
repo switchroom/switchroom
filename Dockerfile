@@ -290,6 +290,10 @@ RUN test -s /etc/profile.d/hermes-cli-path.sh \
 # Clears a Bot Screen browser lock left on the volume by an unclean stop. cont-init.d runs before s6
 # starts any service; the Bot Screen itself only starts on demand, after this.
 COPY --chmod=0755 scripts/bot-screen-stale-lock.py /etc/cont-init.d/017-bot-screen-stale-lock
+# The Agent's stage2 hook runs config migration (and the opt-in dependency refresh and default-plugin
+# preflight) through a root-only privilege drop, which fails because this image starts as 1000. This
+# runs those steps after it, as the user the hook would have dropped to (scripts/nonroot-boot-setup.sh).
+COPY --chmod=0755 scripts/nonroot-boot-setup.sh /etc/cont-init.d/016-nonroot-boot-setup
 # Agents work in /opt/data/workspace on the profile volume; keep the conventional /workspace path.
 RUN rm -rf /workspace && ln -s /opt/data/workspace /workspace \
     && /opt/hermes/bin/hermes-tooling audit

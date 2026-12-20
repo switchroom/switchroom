@@ -43,7 +43,7 @@ also started and stayed healthy.
 
 | Default | Result | Evidence |
 | --- | --- | --- |
-| `doctrine-config` | **shipped** | The effective config has the 834-character system prompt (resolved through Hermes's prompt resolver), `approvals.mode: smart`, cron, unattended and single-query approvals `deny`, queue-first busy input, `verify_on_stop: true`, and `agent.execution_guidance`, `agent.tool_use_enforcement` and `agent.intent_ack_continuation` all `true`. |
+| `doctrine-config` | **shipped** | The effective config has the 834-character system prompt (resolved through Hermes's prompt resolver), `approvals.mode: smart`, cron, unattended and single-query approvals `deny`, queue-first busy input and `verify_on_stop: true`. Since 2026-12-20 the starter prompt is the shorter risk-ladder text (about 1,200 characters, no status-update rules) and `agent.execution_guidance`, `agent.tool_use_enforcement` and `agent.intent_ack_continuation` are no longer set, so Hermes' native `auto` applies; that change was not re-run in a real container. |
 | `gateway-per-agent` | **shipped** | `gateway.multiplex_profiles: false` in the effective config. Each container runs its own single default gateway under s6. |
 | `quota` | **shipped** | The pinned plugin (3.0.0, git source) is enabled. The gateway mounted its routes at `/api/plugins/quota/`. Agent tool override is denied (`capability=tools.override decision=deny`). |
 | `session-reset-policy` | **shipped** | The pinned plugin logged `session-reset-policy v0.3.0 armed (pre_gateway_dispatch)`. The effective `session_reset` is `{mode: idle, idle_minutes: 240}`. |
