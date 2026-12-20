@@ -164,7 +164,8 @@ class FleetImageReleaseTests(unittest.TestCase):
             self.assertIn(token, text)
         self.assertNotRegex(text, r"(?m)^\s*(?:ENTRYPOINT|CMD)\b")
         self.assertIn("USER root", text)
-        self.assertRegex(text, r"(?m)^USER 1000:1000$")
+        # No other USER line: the image starts as root like the Agent image and its services drop to hermes.
+        self.assertNotRegex(text, r"(?m)^USER (?!root$)")
 
     def test_tooling_versions_match_build_and_workflow_inputs(self) -> None:
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
@@ -422,7 +423,7 @@ class FleetImageReleaseTests(unittest.TestCase):
             "hermes-claude-acp-subscription",
             "docker.sock",
             "scripts/verify-inherited-runtime-config.py",
-            "os.getuid() != 0",
+            "python3 scripts/verify-container-start.py",
             "docker/login-action@",
         ):
             self.assertIn(token, text)

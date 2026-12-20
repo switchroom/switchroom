@@ -80,6 +80,8 @@ REVISION_LABEL = "org.opencontainers.image.revision"
 SOURCE_LABEL = "org.opencontainers.image.source"
 BASE_LABEL = "org.opencontainers.image.base.name"
 FLEET_SOURCE = "https://github.com/switchroom/switchroom"
+# The image starts as root like the Agent image (its services drop to hermes): how Docker records that.
+ROOT_START_USERS = ("", "root", "0", "0:0", "root:root")
 # Staged next to staged.json and bound by sha256: the bounded SBOM main attests, the PR's Trivy
 # report and its VEX evaluation (binary hash of the candidate's op).
 EVIDENCE_FILES = ("fleet-image.attestation.spdx.json", "trivy-image.json", "vex-evaluation.json")
@@ -469,8 +471,8 @@ def verify_stage(args: argparse.Namespace, *, inspect: Callable[[str, str], tupl
                    + [k for k, v in expected_env.items() if env.get(k) != v])
     if wrong:
         raise Refused(f"{ref} identity mismatch: {', '.join(wrong)}")
-    if config.get("User") != "1000:1000":
-        raise Refused(f"{ref} runtime user is {config.get('User')!r}, not 1000:1000")
+    if (config.get("User") or "") not in ROOT_START_USERS:
+        raise Refused(f"{ref} start user is {config.get('User')!r}, not root like the Agent image")
     print(f"verified staged {ref}: config {args.config_digest}, revision {args.image_revision}, tree {args.tree}", flush=True)
 
 

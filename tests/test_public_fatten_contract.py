@@ -70,7 +70,8 @@ class PublicFattenContractTests(unittest.TestCase):
         text = DOCKERFILE.read_text(encoding="utf-8")
         self.assertIn("usermod -u 1000 -g 1000 hermes", text)
         self.assertIn("groupmod -g 1000 hermes", text)
-        self.assertRegex(text, r"(?m)^USER 1000:1000$")
+        # The image starts as root like the Agent image; its services drop to hermes.
+        self.assertEqual(re.findall(r"(?m)^USER .*$", text), ["USER root"])
 
     def test_dockerfile_installs_pinned_honcho_without_workspace_ids(self) -> None:
         text = DOCKERFILE.read_text(encoding="utf-8")
@@ -187,12 +188,12 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertEqual(honcho[0]["covers"], [])
         self.assertEqual(honcho[0]["status"], "shipped")
 
-    def test_inherited_runtime_keeps_entrypoint_and_requires_uid_1000(self) -> None:
+    def test_inherited_runtime_keeps_entrypoint_and_requires_a_root_start(self) -> None:
         text = (ROOT / "scripts/verify-inherited-runtime-config.py").read_text(
             encoding="utf-8"
         )
         self.assertIn('if field == ".Config.User":', text)
-        self.assertIn('if current != "1000:1000":', text)
+        self.assertIn('if (current or "") not in ROOT_START_USERS:', text)
         self.assertIn(".Config.Entrypoint", text)
         self.assertIn(".Config.Cmd", text)
         self.assertIn("if parent != current:", text)
@@ -211,27 +212,7 @@ class InheritedRuntimeBehaviorTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_uid_1000_passes_when_entrypoint_and_cmd_match(self) -> None:
-        module = self._module()
-        values = {
-            ("agent", ".Config.User"): "root",
-            ("child", ".Config.User"): "1000:1000",
-            ("agent", ".Config.Entrypoint"): ["/opt/hermes/bin/hermes"],
-            ("child", ".Config.Entrypoint"): ["/opt/hermes/bin/hermes"],
-            ("agent", ".Config.Cmd"): None,
-            ("child", ".Config.Cmd"): None,
-        }
-
-        def inspect(image: str, field: str):
-            return values[(image, field)]
-
-        module.inspect = inspect  # type: ignore[method-assign]
-        with mock.patch.dict(
-            "os.environ", {"AGENT_IMAGE": "agent", "TEST_IMAGE": "child"}, clear=False
-        ):
-            self.assertEqual(module.main(), 0)
-
-    def test_parent_user_equality_is_not_required(self) -> None:
+    def test_root_start_passes_when_entrypoint_and_cmd_match(self) -> None:
         module = self._module()
         values = {
             ("agent", ".Config.User"): "root",
@@ -249,15 +230,43 @@ class InheritedRuntimeBehaviorTests(unittest.TestCase):
         with mock.patch.dict(
             "os.environ", {"AGENT_IMAGE": "agent", "TEST_IMAGE": "child"}, clear=False
         ):
+            self.assertEqual(module.main(), 0)
+
+    def test_a_child_that_sets_another_start_user_fails(self) -> None:
+        module = self._module()
+        values = {
+            ("agent", ".Config.User"): "root",
+            ("child", ".Config.User"): "1000:1000",
+            ("agent", ".Config.Entrypoint"): ["/opt/hermes/bin/hermes"],
+            ("child", ".Config.Entrypoint"): ["/opt/hermes/bin/hermes"],
+            ("agent", ".Config.Cmd"): None,
+            ("child", ".Config.Cmd"): None,
+        }
+
+        def inspect(image: str, field: str):
+            return values[(image, field)]
+
+        module.inspect = inspect  # type: ignore[method-assign]
+        with mock.patch.dict(
+            "os.environ", {"AGENT_IMAGE": "agent", "TEST_IMAGE": "child"}, clear=False
+        ):
             with self.assertRaises(SystemExit) as raised:
                 module.main()
+            self.assertIn("must start as root", str(raised.exception))
             self.assertIn("1000:1000", str(raised.exception))
+        # Docker records a root start as unset, or as root by name or number.
+        for user in ("", None, "0", "0:0", "root:root"):
+            values[("child", ".Config.User")] = user
+            with self.subTest(user=user), mock.patch.dict(
+                "os.environ", {"AGENT_IMAGE": "agent", "TEST_IMAGE": "child"}, clear=False
+            ):
+                self.assertEqual(module.main(), 0)
 
     def test_entrypoint_mismatch_still_fails(self) -> None:
         module = self._module()
         values = {
             ("agent", ".Config.User"): "root",
-            ("child", ".Config.User"): "1000:1000",
+            ("child", ".Config.User"): "root",
             ("agent", ".Config.Entrypoint"): ["/opt/hermes/bin/hermes"],
             ("child", ".Config.Entrypoint"): ["/bin/sh"],
             ("agent", ".Config.Cmd"): None,

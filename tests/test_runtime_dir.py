@@ -1,9 +1,10 @@
 """XDG_RUNTIME_DIR ownership in the Fleet image (HF-856).
 
 The agent image bakes /tmp/hermes-runtime root:root 0700 and chowns it in a root start hook. This image
-starts as UID 1000, so the hook cannot chown and the Bot Desktop fails on its allocation lock. These are
-source checks plus the verifier's own logic; scripts/verify-runtime-dir.py runs in the candidate image
-in both Fleet Image bake jobs.
+starts as root too, but a deployment may pin the container to the hermes user (Compose `user: "1000:1000"`);
+there the hook cannot chown and the Bot Desktop fails on its allocation lock, so the image bakes the
+directory for that user. These are source checks plus the verifier's own logic;
+scripts/verify-runtime-dir.py runs in the candidate image, as that user, in both Fleet Image bake jobs.
 """
 from __future__ import annotations
 
@@ -31,11 +32,12 @@ def load_verifier():
 
 
 class DockerfileTests(unittest.TestCase):
-    def test_runtime_dir_is_baked_for_the_runtime_uid_after_the_last_root_step(self):
-        final_user = DOCKERFILE.rindex("\nUSER 1000:1000")
-        self.assertEqual(DOCKERFILE.count("\nUSER "), DOCKERFILE.count("\nUSER root") + 1)
+    def test_runtime_dir_is_baked_for_the_runtime_uid_in_the_last_step(self):
+        # The image starts as root: no USER line after the first, so nothing later runs as another user.
+        self.assertEqual(DOCKERFILE.count("\nUSER "), DOCKERFILE.count("\nUSER root"))
         install = DOCKERFILE.index("install -d -o 1000 -g 1000 -m 0700 /tmp/hermes-runtime")
-        # No RUN after the fix and before the switch to UID 1000 can re-create it as root.
+        final_user = len(DOCKERFILE)
+        # No RUN after the fix can re-create it as root.
         self.assertNotIn("\nRUN ", DOCKERFILE[install:final_user])
         self.assertGreater(install, DOCKERFILE.rindex("\nUSER root"))
         block = DOCKERFILE[DOCKERFILE.rindex("\nRUN ", 0, install):final_user]
@@ -54,9 +56,9 @@ class DockerfileTests(unittest.TestCase):
     def test_verifier_is_baked_and_run_by_both_bake_jobs(self):
         self.assertIn("COPY --chmod=0755 scripts/verify-runtime-dir.py /opt/hermes-fleet/bin/verify-runtime-dir.py",
                       DOCKERFILE)
-        # Default image user (no --user override): the check is about what the gateway runs as.
+        # As the hermes user: the check is about what the gateway runs as, and the image itself starts as root.
         self.assertEqual(WORKFLOW.count(
-            'docker run --rm --network none --entrypoint python3 "$TEST_IMAGE" '
+            'docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" '
             '/opt/hermes-fleet/bin/verify-runtime-dir.py\n'), 2)
 
 

@@ -290,9 +290,13 @@ RUN test -s /etc/profile.d/hermes-cli-path.sh \
 # Clears a Bot Screen browser lock left on the volume by an unclean stop. cont-init.d runs before s6
 # starts any service; the Bot Screen itself only starts on demand, after this.
 COPY --chmod=0755 scripts/bot-screen-stale-lock.py /etc/cont-init.d/017-bot-screen-stale-lock
-# The Agent's stage2 hook runs config migration (and the opt-in dependency refresh and default-plugin
-# preflight) through a root-only privilege drop, which fails because this image starts as 1000. This
-# runs those steps after it, as the user the hook would have dropped to (scripts/nonroot-boot-setup.sh).
+# The image starts as root and each service drops to hermes, which rebuilds the supplementary groups
+# from /etc/group: this keeps the groups a deployment gave the container (Compose `group_add`).
+COPY --chmod=0755 scripts/keep-container-groups.sh /etc/cont-init.d/014-keep-container-groups
+# Only for a deployment that pins the container to the hermes user (Compose `user: "1000:1000"`): the
+# Agent's stage2 hook runs config migration (and the opt-in dependency refresh and default-plugin
+# preflight) through a root-only privilege drop, which fails on such a start. This runs those steps
+# after it, as that user (scripts/nonroot-boot-setup.sh). A root start leaves them to the hook.
 COPY --chmod=0755 scripts/nonroot-boot-setup.sh /etc/cont-init.d/016-nonroot-boot-setup
 # Agents work in /opt/data/workspace on the profile volume; keep the conventional /workspace path.
 RUN rm -rf /workspace && ln -s /opt/data/workspace /workspace \
@@ -324,11 +328,17 @@ LABEL org.opencontainers.image.source="https://github.com/switchroom/switchroom"
       hermes-fleet.source-tree="${FLEET_SOURCE_TREE}" \
       org.opencontainers.image.base.name="${AGENT_IMAGE}"
 RUN python3 -c 'import json, os, pathlib; marker = pathlib.Path("/etc/hermes-fleet/image-provenance.json"); marker.parent.mkdir(parents=True, exist_ok=True); marker.write_text(json.dumps({"schema": 1, "deployment_kind": "fleet_child_image", "image": os.environ["HERMES_FLEET_IMAGE_IDENTITY"], "revision": os.environ["HERMES_FLEET_GIT_SHA"], "tree": os.environ["HERMES_FLEET_SOURCE_TREE"], "parent_agent_image": os.environ["HERMES_FLEET_AGENT_IMAGE"], "onepassword_cli_image": os.environ["HERMES_FLEET_ONEPASSWORD_CLI_IMAGE"], "claude_code_version": os.environ["HERMES_FLEET_CLAUDE_CODE_VERSION"], "claude_agent_acp_version": os.environ["HERMES_FLEET_CLAUDE_AGENT_ACP_VERSION"], "codex_version": os.environ["HERMES_FLEET_CODEX_VERSION"], "grok_version": os.environ["HERMES_FLEET_GROK_VERSION"], "claude_acp_plugin_source": os.environ["HERMES_FLEET_CLAUDE_ACP_PLUGIN_SOURCE"], "claude_acp_plugin_revision": os.environ["HERMES_FLEET_CLAUDE_ACP_PLUGIN_REVISION"]}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8"); marker.chmod(0o444)'
-# XDG_RUNTIME_DIR (inherited from the agent image) holds the Bot Desktop display-allocation lock and
-# dbus state. The agent image bakes it root:root 0700 and fixes ownership in its root start hook, but
-# this image starts as 1000, so that chown cannot run: bake it 1000:1000 0700 here, after every root
-# step. It sits in world-writable /tmp under a predictable name, so refuse a symlink before and after,
-# and drop any dbus state a build step left in it.
+# The image starts as root, like the Agent image: the Agent's stage2 hook does its root-only setup
+# and every service then drops to hermes. hermes is rebound to 1000:1000, the UID and GID that
+# deployments' volumes use. /etc/hermes/build-uid keeps the Agent's value on purpose: every volume
+# this image has booted records "re-owned to 1000" in its .hermes-uid-remap marker, which the hook
+# honours without searching the volume; a changed build UID would make the hook drop that marker, and
+# an image rolled back afterwards would search the whole volume on its next boot.
+# A deployment may still pin the container to that user (Compose `user: "1000:1000"`). Nothing can
+# be chowned on such a start, so /run (s6 writes its service tree there) and XDG_RUNTIME_DIR (the Bot
+# Desktop display-allocation lock and dbus state; the agent image bakes it root:root 0700) are baked
+# hermes-owned here, after every other root step. XDG_RUNTIME_DIR sits in world-writable /tmp under a
+# predictable name, so refuse a symlink before and after, and drop any dbus state a build step left.
 RUN groupmod -g 1000 hermes \
     && usermod -u 1000 -g 1000 hermes \
     && mkdir -p /run \
@@ -339,4 +349,3 @@ RUN groupmod -g 1000 hermes \
     && rm -rf /tmp/hermes-runtime/dbus-1 \
     && test ! -L /tmp/hermes-runtime \
     && test "$(stat -c '%u:%g:%a' /tmp/hermes-runtime)" = 1000:1000:700
-USER 1000:1000

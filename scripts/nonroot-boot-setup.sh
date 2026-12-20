@@ -3,12 +3,15 @@
 # Installed as /etc/cont-init.d/016-nonroot-boot-setup. Runs after the Agent image's stage2 hook
 # (01-hermes-setup) and before 02-reconcile-profiles and every s6 service.
 #
-# This image starts as 1000:1000 (see the Dockerfile's last USER line). The stage2 hook runs its
-# config-backend probe, config migration, dependency refresh and default-plugin preflight through
-# `drop_to_hermes` (s6-setuidgid), which needs root: started non-root, each fails with
+# The image starts as root, like the Agent image, and the stage2 hook then runs every boot step
+# itself: on such a start this script exits at once. It exists only for a deployment that pins the
+# container to the hermes user (Compose `user: "1000:1000"`), which is how this image started by
+# default until it returned to the root start. There the stage2 hook runs its config-backend
+# probe, config migration, dependency refresh and default-plugin preflight through
+# `drop_to_hermes` (s6-setuidgid), which needs root: each fails with
 # "s6-applyuidgid: fatal: unable to set supplementary group list" and the hook logs a warning and
-# moves on. So none of those steps has ever run on a boot of this image. Here they run as the user
-# we already are, which is the hermes user the hook would have dropped to.
+# moves on. Here they run as the user we already are, which is the hermes user the hook would have
+# dropped to. Remove this script when no deployment pins the user any more.
 #
 #   config migration      on by default. A no-op when config.yaml is at the current schema; it
 #                         backs up config.yaml and .env first and restores them if a step fails.
@@ -36,7 +39,7 @@ PYTHON="$INSTALL_DIR/.venv/bin/python"
 log() { echo "[nonroot-boot-setup] $*"; }
 
 if [ "$(/usr/bin/id -u)" = 0 ]; then
-    exit 0  # a root start runs these steps in the stage2 hook itself
+    exit 0  # the image's default: a root start runs these steps in the stage2 hook itself
 fi
 if [ ! -r "$CORE_HOOK" ] || [ ! -x "$PYTHON" ]; then
     log "Agent stage2 hook or venv not found; nothing to do"

@@ -124,7 +124,7 @@ Image and plugin bundle are delivered as a pair: a Fleet image holds the runtime
 The child must keep:
 
 - Digest-pinned Agent parent
-- `USER 1000:1000` after rebinding `hermes`
+- A root start like the Agent image (no final `USER`), with `hermes` rebound to 1000:1000: the Agent's boot hook runs as root and every service drops to `hermes`. A start pinned by Compose `user: "1000:1000"` must keep booting (`scripts/verify-container-start.py` boots both).
 - Inherited Agent entrypoint and command
 - No Docker socket, no host network, no privileged mode
 

@@ -425,7 +425,7 @@ class VerifyStageTests(unittest.TestCase):
         self.env = {"HERMES_FLEET_GIT_SHA": HEAD, "HERMES_FLEET_SOURCE_TREE": TREE, "HERMES_FLEET_IMAGE_IDENTITY": IMAGE,
                     **{env: BUILD_ENV[arg] for arg, env in promote.ENV_FOR_BUILD_ARG.items()}}
         self.manifest = {"mediaType": "application/vnd.docker.distribution.manifest.v2+json", "config": {"digest": CONFIG}}
-        self.user = "1000:1000"
+        self.user = "root"
 
     def verify(self, ref: str = f"{IMAGE}@{DIGEST}") -> None:
         config = {"config": {"Labels": self.labels, "Env": [f"{k}={v}" for k, v in self.env.items()], "User": self.user}}
@@ -460,10 +460,13 @@ class VerifyStageTests(unittest.TestCase):
         with self.assertRaisesRegex(promote.Refused, "single-platform"):
             self.verify()
         self.manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"digest": CONFIG}}
-        self.user = "root"
-        with self.assertRaisesRegex(promote.Refused, "1000:1000"):
-            self.verify()
         self.user = "1000:1000"
+        with self.assertRaisesRegex(promote.Refused, "start user is '1000:1000', not root"):
+            self.verify()
+        for user in ("", None, "0", "0:0"):
+            self.user = user
+            self.verify()
+        self.user = "root"
         for ref in (f"{IMAGE}:sha-{MAIN}", f"ghcr.io/other/image@{DIGEST}"):
             with self.subTest(ref=ref), self.assertRaises(promote.Refused):
                 self.verify(ref)
