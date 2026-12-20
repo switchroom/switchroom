@@ -146,9 +146,15 @@ WORK_SCHEMA = {
         "The existing gateway reporting outbox publishes the native completion report. "
         "A coordinator with a native chat session verifies remote issue and project publication. "
         "Queued reporting is not confirmed publication and does not block completed local work. "
-        "This reference grants no permission; the original requester remains unknown."),
+        "This reference grants no permission; the original requester remains unknown. "
+        "checkpoint (body, id) tells the people following this card about a milestone they would act on: "
+        "a few plain sentences, no logs or commands, and a new UUID id that you reuse when retrying the same "
+        "checkpoint. It is a comment on this task, posted on its Linear issue when it has one and sent to "
+        "each Telegram and Slack chat following the card."),
     "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["work_reference"]}},
+        "action": {"type": "string", "enum": ["work_reference", "checkpoint"]},
+        "body": {"type": "string", "description": "checkpoint only: a few plain sentences for people."},
+        "id": {"type": "string", "description": "checkpoint only: a UUID, new per checkpoint, reused on retry."}},
         "required": ["action"], "additionalProperties": False},
 }
 

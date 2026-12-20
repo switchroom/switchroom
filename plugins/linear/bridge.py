@@ -24,6 +24,7 @@ from . import transport
 from . import diag
 from . import acceptance
 from . import waits
+from . import checkpoints
 log = logging.getLogger(diag.LOGGER_NAME)
 class ProjectUpdateDeferred(Exception):
     """The quiet period or another sender moved this batch before publication."""
@@ -205,8 +206,9 @@ REPORTING_CONTRACT = """How to work this task:
    Linear thread included here, and continue from there; never redo an external action that already happened.
 2. Status, progress and your result reach Linear automatically from this task. Do not set status,
    post start, progress or finish comments, or split this work into more issues or tasks.
-3. Comment on the issue only for a milestone a person would act on: kanban_comment with
-   human_checkpoint=true and a new request_id (reuse it on retry), a few plain sentences, no logs or commands.
+3. Send a checkpoint only for a milestone a person would act on: linear_work_reference with action
+   checkpoint, a new UUID id (reuse it on retry) and a body of a few plain sentences, no logs or commands.
+   It becomes the issue comment and reaches every chat following the task.
 4. For a human decision, use clarify when available and wait for the answer; otherwise kanban_block
    with kind needs_input and say exactly what you need. Use kanban_block only for a real human
    question or a missing capability.
@@ -1405,7 +1407,21 @@ class Kanban:
             # commented event: that row cannot be the one a commented event refers to (HF-833).
             claimed = {event.payload.get("comment_id") for event in self.history_rows(conn, task_id)
                        if event.kind == "checkpoint" and isinstance(event.payload, dict)}
+            # A checkpoint this plugin wrote (checkpoints.py) is named by its own row, not by text.
+            claimed |= set(checkpoints.marked(conn, task_id).values())
         return resolve_comment_body(comments, author, length, event_at=event_at, claimed=claimed)
+    def checkpoint_events(self, task_id: str) -> dict[int, int]:
+        """The task's checkpoints written by this plugin: stock commented event id -> comment id."""
+        with self.read_conn() as conn:
+            return checkpoints.marked(conn, task_id)
+    def checkpoint_text(self, task_id: str, event_id: int) -> str | None:
+        """The body of the checkpoint whose stock commented event is ``event_id``; None when it is not one."""
+        with self.read_conn() as conn:
+            comment = checkpoints.marked(conn, task_id).get(event_id)
+            if comment is None:
+                return None
+            found = conn.execute("SELECT body FROM task_comments WHERE id=? AND task_id=?", (comment, task_id)).fetchone()
+        return str(found["body"] or "") if found else ""
     def evidence_text(self, task) -> str:
         with self.read_conn() as conn:
             run = self.latest_run(conn, task.id)
@@ -4290,9 +4306,17 @@ class Bridge:
             if note:
                 writes = [self._progress_activity(row, route, "Working", note, ephemeral=True)]
         elif event.kind == "checkpoint":
+            # An older Core's own checkpoint event: Linear only (that Core sends it to chats itself).
             if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
                     and payload["request_id"] and (body := _readable(payload["body"]))):
                 # One record: the regular issue comment. A session thought would repeat it.
+                section = plan_section(body)
+                writes = [plan_note(section) if section else issue_note(body)]
+        elif event.kind == "commented" and (
+                checkpoint := self._binding_adapter(issue_id).checkpoint_text(row["task_id"], event.id)) is not None:
+            # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
+            # comment. Its chat lines go out from the chat outbox, linked or not.
+            if body := _readable(checkpoint):
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
         elif event.kind == "commented" and task_status != "archived":
@@ -5397,8 +5421,11 @@ class Bridge:
                 # cursor, not outbox row order, so capture after enqueue cannot skip a checkpoint.
                 adapter = self._binding_adapter(payload['issue_id'])
                 claim = self._current_claim(adapter, adapter.require_task(work['task_id']))
-                if claim and any(event.kind == 'checkpoint' for event in
-                       adapter.history(work['task_id'], max(work['last_event_id'], claim.id))):
+                history = adapter.history(work['task_id'], max(work['last_event_id'], claim.id)) if claim else []
+                # The plugin's own checkpoint marks are read only when a stock comment could be one.
+                marked = (adapter.checkpoint_events(work['task_id'])
+                          if any(event.kind == 'commented' for event in history) else {})
+                if any(checkpoints.is_checkpoint_event(event, marked) for event in history):
                     raise ProjectUpdateDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):
                 raise ProjectUpdateDeferred
@@ -6163,6 +6190,7 @@ class Bridge:
             failure = exc
         finally:
             self._ingress_path = None
+        checkpoints.deliver(self)  # chat lines of checkpoints on every card; never raises
         try:
             self.flush()
         finally:

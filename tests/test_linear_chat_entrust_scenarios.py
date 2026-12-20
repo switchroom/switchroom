@@ -251,17 +251,15 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.flush()
         self.assertEqual(self.authority.state(NEW_ISSUE), "In Progress")
 
-        # A checkpoint reaches the asking chat through the native notifier.
-        with self.board.conn() as conn:
-            if "human_checkpoint" in __import__("inspect").signature(kb.add_comment).parameters:
-                kb.add_comment(conn, task_id, "worker", "Proxy deployed to staging.",
-                               human_checkpoint=True, request_id=str(uuid.uuid4()))
-            else:
-                with kb.write_txn(conn):
-                    comment = kb.add_comment(conn, task_id, "worker", "Proxy deployed to staging.")
-                    kb._append_event(conn, task_id, "checkpoint", {"author": "worker", "body": "Proxy deployed to staging.",
-                                                                 "comment_id": comment, "request_id": str(uuid.uuid4())})
-        self.assertIn("checkpoint", self.chat_events(task_id))
+        # The worker's checkpoint (the plugin's own action) reaches the asking chat as one line.
+        from hermes_fleet_linear_plugin import checkpoints
+        run_id = self.board.get(task_id).current_run_id
+        checkpoints.write(self.board.board or "default", task_id, run_id, str(uuid.uuid4()), "Proxy deployed to staging.")
+        lines = []
+        with patch.object(checkpoints, "send_line", side_effect=lambda *line: lines.append(line)):
+            checkpoints.deliver(self.bridge)
+        self.assertEqual(lines, [("telegram", "chat-1", "thread-1", "Proxy deployed to staging.")])
+        self.assertEqual(self.chat_events(task_id), [])  # the stock comment wakes no chat by itself
 
         # The webhook from our own delegation is the same work: acknowledged, no second task or run.
         before = self.board.get(task_id)

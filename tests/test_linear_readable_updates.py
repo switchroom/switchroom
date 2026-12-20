@@ -214,9 +214,11 @@ class PlainBlockerTests(unittest.TestCase):
 
 class WorkerPromptTests(unittest.TestCase):
     def test_workers_are_told_to_publish_milestones_and_a_closing_summary(self):
-        self.assertIn("kanban_comment", TASK_BODY)
-        self.assertIn("human_checkpoint=true", TASK_BODY)
-        self.assertIn("request_id", TASK_BODY)
+        # Checkpoints are the plugin's own action, not the fork's kanban_comment human_checkpoint.
+        self.assertIn("linear_work_reference with action\n   checkpoint", TASK_BODY)
+        self.assertIn("new UUID id (reuse it on retry)", TASK_BODY)
+        self.assertNotIn("human_checkpoint", TASK_BODY)
+        self.assertNotIn("request_id", TASK_BODY)
         for section in ("**Delivered**", "**Evidence**", "**Remaining**"):
             self.assertIn(section, TASK_BODY)
         TASK_BODY.format(ident="ABC-1", url="https://linear.app/x/issue/ABC-1", context="")

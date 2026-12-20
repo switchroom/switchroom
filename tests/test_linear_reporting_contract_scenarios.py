@@ -41,7 +41,7 @@ class ReportingContractScenarios(unittest.TestCase):
         self.assertIn(REPORTING_CONTRACT, TASK_BODY)
         self.assertIn(REPORTING_MARKER, TASK_BODY)
         self.assertIn(REPORTING_CONTRACT, CONTRACT_COMMENT)
-        for needle in ("human_checkpoint=true", "**Delivered**", "**Evidence**", "**Remaining**"):
+        for needle in ("linear_work_reference with action\n   checkpoint", "**Delivered**", "**Evidence**", "**Remaining**"):
             self.assertIn(needle, CONTRACT_COMMENT)
         self.assertNotIn("## Plan and progress (agent)", CONTRACT_COMMENT)  # one issue, no per-stage plan section
         self.assertNotIn("{", REPORTING_CONTRACT)  # TASK_BODY.format must leave it untouched

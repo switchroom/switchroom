@@ -398,7 +398,9 @@ class OriginScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([d["function"]["name"] for d in registry.get_definitions(names)], ["linear"])
         entry = registry.get_entry("linear_work_reference", scope=str(self.home))
         self.assertEqual(entry.schema["parameters"], {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["work_reference"]}},
+            "action": {"type": "string", "enum": ["work_reference", "checkpoint"]},
+            "body": {"type": "string", "description": "checkpoint only: a few plain sentences for people."},
+            "id": {"type": "string", "description": "checkpoint only: a UUID, new per checkpoint, reused on retry."}},
             "required": ["action"], "additionalProperties": False})
         self.assertEqual(entry.description, entry.schema["description"])
         for guidance in ("metadata.issue_comment", "gateway reporting outbox", "coordinator", "unknown"):
