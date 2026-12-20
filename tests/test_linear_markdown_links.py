@@ -52,11 +52,13 @@ class MarkdownLinkTests(unittest.TestCase):
         self.assertEqual(json.loads(chat._reply(True, "ok", issue=ref))["issue"]["markdown_link"],
                          f"[HF-744 Linear plugin CPU fix]({ISSUE_URL})")
 
-    def test_tool_guidance_asks_for_linked_names_and_milestone_comments(self):
+    def test_tool_guidance_asks_for_linked_names_and_one_issue_per_work(self):
         description = chat.SCHEMA["description"]
         for phrase in ("markdown_link", "Telegram, Slack, Desktop", "never a bare key or bare URL",
-                       "only when the stage changes", "40 to 100 words"):
+                       "One issue per piece of work", "only for a real milestone", "Trust a successful write"):
             self.assertIn(phrase, description)
+        for retired in ("only when the stage changes", "40 to 100 words", "Current plan and checklist"):
+            self.assertNotIn(retired, description)
 
 
 class PlanSectionTests(unittest.TestCase):

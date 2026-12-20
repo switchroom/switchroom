@@ -213,7 +213,7 @@ class PlainBlockerTests(unittest.TestCase):
 
 
 class WorkerPromptTests(unittest.TestCase):
-    def test_workers_are_told_to_publish_checkpoints_and_a_closing_summary(self):
+    def test_workers_are_told_to_publish_milestones_and_a_closing_summary(self):
         self.assertIn("kanban_comment", TASK_BODY)
         self.assertIn("human_checkpoint=true", TASK_BODY)
         self.assertIn("request_id", TASK_BODY)
@@ -221,14 +221,19 @@ class WorkerPromptTests(unittest.TestCase):
             self.assertIn(section, TASK_BODY)
         TASK_BODY.format(ident="ABC-1", url="https://linear.app/x/issue/ABC-1", context="")
 
-    def test_workers_get_the_plan_section_milestone_shape_and_link_rules(self):
-        from hermes_fleet_linear_plugin.bridge import PLAN_HEADING
-        for phrase in (f'"{PLAN_HEADING}"', "WITHOUT human_checkpoint", "only when the stage changes",
-                       "**What happened:**", "**Why:**", "**Next:**", "40 to 100 words", "commit SHAs",
-                       "linked text", "How we got here"):
+    def test_workers_get_the_one_issue_reporting_shape_and_link_rules(self):
+        for phrase in ("reach Linear automatically", "only for a milestone", "linked text",
+                       "kanban_complete", "kanban_block", "kanban_schedule"):
             self.assertIn(phrase, TASK_BODY)
         self.assertNotIn("Started", TASK_BODY)
 
+    def test_workers_get_none_of_the_retired_per_stage_instructions(self):
+        from hermes_fleet_linear_plugin.bridge import PLAN_HEADING, REPORTING_CONTRACT
+        for retired in (PLAN_HEADING, "Plan and progress", "checklist", "plan current", "each time a stage",
+                        "when the stage changes", "WITHOUT human_checkpoint", "child issue", "child card",
+                        "read back", "readback", "read it back", "metadata.published_pr", "evidence="):
+            self.assertNotIn(retired.casefold(), REPORTING_CONTRACT.casefold(), retired)
+        self.assertLess(len(REPORTING_CONTRACT), 2500)  # sent with every worker task
 
 if __name__ == "__main__":
     unittest.main()

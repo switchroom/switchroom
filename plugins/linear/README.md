@@ -37,9 +37,10 @@ API is required. The plugin is off in the bare image; the starter overlay
 
 ### Reporting contract (HF-928)
 
-Every worker of a linked task gets the same reporting contract (a `## Plan and progress (agent)` section,
-stage-change milestone comments, a closing **Delivered** / **Evidence** / **Remaining** summary), however the
-work started. A task the plugin creates (assignment, `work_on`, `create_issue` with `start_work`, `take_over`)
+Every worker of a linked task gets the same short reporting contract, however the work started: one issue per
+piece of work, status and progress published automatically (no start, progress or finish comments, no extra
+issues or tasks per stage), a checkpoint comment only for a milestone a person would act on, `kanban_block` for a
+human question, and a closing **Delivered** / **Evidence** / **Remaining** summary through `kanban_complete`. A task the plugin creates (assignment, `work_on`, `create_issue` with `start_work`, `take_over`)
 carries it in its body. Any other linked task (`kanban_create` then `track`, a child card tracked to its own issue,
 an existing chat task found by an assignment) gets it once per binding as a native comment, posted on the next
 reporting pass while the task is runnable; a stopped task is left alone until it runs. The comment stays on the
@@ -252,13 +253,11 @@ Ordinary native comments and heartbeat notes stay internal. An explicit native h
 checkpoint with a stable request ID is always projected to a regular top-level issue comment,
 preserving its authored Markdown, including when an Agent Session is running. Workers explain
 what changed, what is next and any blocker or decision needed, using the same request ID and
-body on retry. Checkpoints are milestone comments posted only when the stage changes (plan
-validated, PR open, merged, live, blocked or needs someone, done): a bold stage title, then
-**What happened:**, **Why:** (only for a real decision, failed approach or change of plan) and
-**Next:**, about 40 to 100 words, with no logs, commands or commit SHAs. They are not periodic
-heartbeat messages.
+body on retry. Workers are told to send a checkpoint only for a milestone a person would act
+on, in a few plain sentences with no logs or commands. They are not periodic heartbeat messages.
 
-**Living plan.** The issue description ends with an agent-owned section headed
+**Living plan (legacy).** Workers are no longer told to keep a plan section; the bridge still honours one
+sent the old way. The issue description can end with an agent-owned section headed
 `## Plan and progress (agent)`: a one-line status and a checklist from the acceptance criteria.
 The worker sends the whole section as an ordinary native comment from its own profile (not a
 human checkpoint, so chat subscribers are not pinged) whose first line is that heading. The
@@ -270,7 +269,7 @@ replacement is refused, the bridge stops editing it for that issue and posts eac
 as a regular comment instead. A comment from anyone other than the task's own profile is never
 treated as a plan update.
 
-The issue thread has no fixed "Started" comment: In Progress and the plan section show the
+The issue thread has no fixed "Started" comment: In Progress shows the
 start, and a running Agent Session shows Started as a session step. It receives meaningful
 native review, wait and blocker milestones. A blocker has a bold title, who needs to do what
 and why in at most two plain sentences, and **Next:**; code, commands, paths and commit SHAs in

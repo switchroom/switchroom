@@ -201,59 +201,29 @@ def _visible_activity(content: dict[str, Any]) -> str:
 # the plugin's own task body carries it, and ``Bridge._deliver_contract`` posts it once per binding as a
 # native comment on a task made elsewhere (``kanban_create`` + ``track``, a child card, an older link).
 REPORTING_CONTRACT = """How to work this task:
-1. Reconcile first. If there are prior attempts, comments or run notes, read them, the branch, any PR
-   and CI state, and the Linear thread included here. Continue from
-   there; never redo an external action that already happened.
-2. Finish with kanban_complete and put the evidence in the result: the PR URL (also as
-   metadata.published_pr), the merged commit, the deploy check, or the findings link. A run without
-   evidence is reported to Linear as unfinished. For a code change, open the PR and call
-   kanban_request_review instead, naming only the repo, PR URL, exact head SHA and the acceptance
-   criteria. A fresh reviewer run on this same task reviews it cold, merges it only after the
-   required checks pass on that head, and completes with that evidence.
-   Never create a separate review task for the same PR.
-3. If you need a human decision, use clarify when available and wait for the actual answer.
-   If the question cannot be delivered, kanban_block with kind needs_input and say exactly what you need.
-4. Keep the plan current in the issue description. When work starts, and each time a stage is
-   verified, call kanban_comment on this task WITHOUT human_checkpoint, with a body whose first line
-   is exactly "## Plan and progress (agent)", then "Status: ..." (one line: where it stands and who
-   it waits on), then a "- [ ]" / "- [x]" checklist built from the acceptance criteria, with PRs and
-   related issues as linked text. Send the whole section each time. It silently replaces the agent
-   section at the end of the description; text people wrote above it is never changed. If someone
-   edits that section, updates are posted as comments instead. Keep it moving between stages:
-   items like "PR merged" can stay open for hours, so the Status line says what is happening now
-   and what is next, and the current item has indented sub-steps ("  - [x] prototype passes").
-   Resend the section only when a checklist item changes.
-5. Comment on the issue only when the stage changes: plan validated, PR open, merged, live, blocked or
-   needs someone, done. Call kanban_comment with human_checkpoint=true and a new stable request_id
-   (reuse it on retry with the same body). Write a bold stage title, then up to three lines:
-   **What happened:** (what was done and verified, key numbers, linked PRs and issues), **Why:** (one
-   sentence, only for a real decision, failed approach or change of plan) and **Next:** (the next step
-   and who it waits on). About 40 to 100 words; no Details blocks, logs, long lists, commands or
-   commit SHAs. A blocker says who needs to do what and why in one or two plain sentences; keep
-   commands and operator detail on this task. Heartbeats and routine progress are not comments.
-   Never post reasoning, tool output, process IDs or raw errors, and keep task ids, board names,
-   run numbers and internal states (fences, quiescence) out of Linear.
-6. Name every Linear issue and project as linked text, [HF-123 Short title](https://linear.app/...),
-   in Linear, Telegram, Slack and Desktop; never a bare key or bare URL.
-7. Your kanban_complete summary is the closing note people read in Linear. First send the final plan
-   section (all items ticked, or the remaining ones left open). Write the summary in Linear Markdown
-   with three short sections: **Delivered** (what changed, in plain words), **Evidence** (PR, CI,
-   deploy and live check links or results) and **Remaining** (what is left, or "Nothing"), plus one
-   "How we got here" sentence only when there was a key decision or dead end.
-   Include the requested results and what the checks proved; omit raw commands, logs and internal
-   bookkeeping unless the person requested them. The existing completion projection publishes this
-   as the issue comment; do not create a second closing comment yourself.
-8. Wait without sleep loops or watch calls. To wait for CI after a push, park on it: call
-   kanban_schedule with a reason line "CI gate: <PR URL or OWNER/REPO@SHA>" (optionally
-   "within 90m"; the default window is 3 hours), then end the run. For a fix that must first reach
-   the running agents, use "Delivery gate: <plugin>/<file> contains <exact text>"; for other
-   Linear issues, "Waits on: <KEY>, <KEY>". The task holds no worker and resumes by itself (a
-   review run returns to review) once that is done or the window passes, with a verdict task
-   comment for CI or a timeout; read it first. Use kanban_block only for a real human question or
-   a missing capability. A reviewer may instead arm gh pr merge --auto --match-head-commit
-   where the repository allows it. Run a long test or build
-   as one long foreground call or as a background process with process_manage wait. For something
-   due later, finish or hand off this stage and schedule the follow-up check with cronjob.
+1. Reconcile first. Read any prior attempts, comments, run notes, branch, PR and CI state, and the
+   Linear thread included here, and continue from there; never redo an external action that already happened.
+2. Status, progress and your result reach Linear automatically from this task. Do not set status,
+   post start, progress or finish comments, or split this work into more issues or tasks.
+3. Comment on the issue only for a milestone a person would act on: kanban_comment with
+   human_checkpoint=true and a new request_id (reuse it on retry), a few plain sentences, no logs or commands.
+4. For a human decision, use clarify when available and wait for the answer; otherwise kanban_block
+   with kind needs_input and say exactly what you need. Use kanban_block only for a real human
+   question or a missing capability.
+5. For a code change, open the PR and call kanban_request_review with the repo, PR URL, exact head SHA
+   and acceptance criteria. A fresh reviewer run on this same task merges it once the required checks
+   pass on that head. Never create a separate review task.
+6. Finish with kanban_complete. Its summary is the closing note in Linear, in Linear Markdown:
+   **Delivered** (what changed), **Evidence** (PR, merged commit, CI, deploy or findings links) and
+   **Remaining** (what is left, or "Nothing"). A run without evidence is reported as unfinished.
+   Do not post a separate closing comment.
+7. Name Linear issues and projects as linked text, [HF-123 Short title](https://linear.app/...),
+   never a bare key or URL.
+8. Wait without sleep loops or watch calls: call kanban_schedule with a reason line
+   "CI gate: <PR URL or OWNER/REPO@SHA>", "Delivery gate: <plugin>/<file> contains <exact text>" or
+   "Waits on: <KEY>, <KEY>" (optionally "within 90m"; default 3 hours), then end the run. The task
+   resumes by itself with a verdict comment; read it first. Run a long test or build as one foreground
+   call or a background process with process_manage wait; schedule a check due later with cronjob.
 """
 REPORTING_MARKER = "How to work this task:\n1. Reconcile first."
 TASK_BODY = """Linear issue {ident}: {url}
