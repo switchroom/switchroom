@@ -68,7 +68,6 @@ class CheckStartTests(unittest.TestCase):
             ({}, ROOT_BOOT + "s6-applyuidgid: fatal: unable to set supplementary group list\n", "s6-applyuidgid: fatal"),
             ({}, ROOT_BOOT + "[stage2] Warning: could not determine the config backend; skipping\n",
              "could not determine the config backend"),
-            ({}, ROOT_BOOT + "[nonroot-boot-setup] anything\n", "[nonroot-boot-setup]"),
             ({}, ROOT_BOOT.replace("[container-groups]", "[other]"), "container group being kept"),
             ({}, ROOT_BOOT.replace("uid=0 (root)", "uid=1000 (hermes)"), "default start is not root"),
         )

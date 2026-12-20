@@ -28,8 +28,8 @@ COMPONENTS = {
                  'test_chromium_sandbox_*.py'),
     'perplexity': ('test_perplexity_provider.py',),
     'tooling': ('test_tooling_policy_hook.py',),
-    'image_extras': ('test_bot_screen_stale_lock.py', 'test_nonroot_boot_setup.py',
-                     'test_keep_container_groups.py', 'test_container_start.py'),
+    'image_extras': ('test_bot_screen_stale_lock.py', 'test_keep_container_groups.py',
+                     'test_container_start.py'),
 }
 PREFIXES = {
     'plugins/linear/': 'linear',
@@ -46,7 +46,6 @@ EXACT = {'scripts/claude-acp-subscription': 'claude',
          'scripts/tooling-policy-hook': 'tooling',
          'scripts/hermes-tooling': 'tooling',
          'scripts/bot-screen-stale-lock.py': 'image_extras',
-         'scripts/nonroot-boot-setup.sh': 'image_extras',
          'scripts/keep-container-groups.sh': 'image_extras',
          'scripts/verify-container-start.py': 'image_extras',
          'scripts/sidecar_image_ref.py': 'sidecars'}

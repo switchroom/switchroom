@@ -48,7 +48,6 @@ IMAGE_INPUT_FILES: frozenset[str] = frozenset(
         "scripts/tooling-policy-hook",
         "scripts/hermes-tooling",
         "scripts/bot-screen-stale-lock.py",
-        "scripts/nonroot-boot-setup.sh",
         "scripts/keep-container-groups.sh",
         "scripts/compact-spdx-sbom.py",
         "scripts/emit-fleet-image-manifest.py",

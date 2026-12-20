@@ -299,11 +299,6 @@ COPY --chmod=0755 scripts/bot-screen-stale-lock.py /etc/cont-init.d/017-bot-scre
 # The image starts as root and each service drops to hermes, which rebuilds the supplementary groups
 # from /etc/group: this keeps the groups a deployment gave the container (Compose `group_add`).
 COPY --chmod=0755 scripts/keep-container-groups.sh /etc/cont-init.d/014-keep-container-groups
-# Only for a deployment that pins the container to the hermes user (Compose `user: "1000:1000"`): the
-# Agent's stage2 hook runs config migration (and the opt-in dependency refresh and default-plugin
-# preflight) through a root-only privilege drop, which fails on such a start. This runs those steps
-# after it, as that user (scripts/nonroot-boot-setup.sh). A root start leaves them to the hook.
-COPY --chmod=0755 scripts/nonroot-boot-setup.sh /etc/cont-init.d/016-nonroot-boot-setup
 # Agents work in /opt/data/workspace on the profile volume; keep the conventional /workspace path.
 RUN rm -rf /workspace && ln -s /opt/data/workspace /workspace \
     && /opt/hermes/bin/hermes-tooling audit
@@ -343,8 +338,11 @@ RUN python3 -c 'import json, os, pathlib; marker = pathlib.Path("/etc/hermes-fle
 # A deployment may still pin the container to that user (Compose `user: "1000:1000"`). Nothing can
 # be chowned on such a start, so /run (s6 writes its service tree there) and XDG_RUNTIME_DIR (the Bot
 # Desktop display-allocation lock and dbus state; the agent image bakes it root:root 0700) are baked
-# hermes-owned here, after every other root step. XDG_RUNTIME_DIR sits in world-writable /tmp under a
-# predictable name, so refuse a symlink before and after, and drop any dbus state a build step left.
+# hermes-owned here, after every other root step: the s6-overlay preinit stops a pinned start whose
+# /run it cannot write. On a root start the preinit hands /run back to root ("/run belongs to uid
+# 1000 instead of 0 - fixing it"); that line is expected. XDG_RUNTIME_DIR sits in world-writable /tmp
+# under a predictable name, so refuse a symlink before and after, and drop any dbus state a build
+# step left.
 RUN groupmod -g 1000 hermes \
     && usermod -u 1000 -g 1000 hermes \
     && mkdir -p /run \

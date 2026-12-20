@@ -138,7 +138,7 @@ class KeepContainerGroupsTests(unittest.TestCase):
                       DOCKERFILE)
         # cont-init.d runs in lexicographic order, all of it before s6 starts a service.
         order = sorted(["01-hermes-setup", "014-keep-container-groups", "015-supervise-perms",
-                        "016-nonroot-boot-setup", "017-bot-screen-stale-lock", "02-reconcile-profiles"])
+                        "017-bot-screen-stale-lock", "02-reconcile-profiles"])
         self.assertEqual(order[:2], ["01-hermes-setup", "014-keep-container-groups"])
         self.assertEqual(order[-1], "02-reconcile-profiles")
         text = SCRIPT.read_text(encoding="utf-8")
