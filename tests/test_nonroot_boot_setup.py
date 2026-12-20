@@ -141,6 +141,17 @@ class NonrootBootSetupTests(unittest.TestCase):
         for step in ("config backend probe", "config migration", "dependency refresh", "default plugins preflight"):
             self.assertIn(f"changed how it runs the {step}", result.stdout)
 
+    def test_a_hook_that_handles_non_root_starts_leaves_everything_to_it(self) -> None:
+        # The pinned Agent hook that runs these steps itself on a non-root start reads this
+        # opt-in; its call-site lines are unchanged, so the line match alone would repeat them.
+        self.write_hook([*HOOK_LINES, 'if [ "${HERMES_BOOT_DEPENDENCY_REFRESH:-}" != 1 ]; then :; fi'])
+        result, calls = self.run_setup(HERMES_FLEET_BOOT_DEPENDENCY_REFRESH="1",
+                                       HERMES_FLEET_BOOT_DEFAULT_PLUGINS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(result.stdout.splitlines(),
+                         ["[nonroot-boot-setup] the Agent stage2 hook handles non-root starts itself; nothing to do"])
+
     def test_missing_agent_tree_is_a_no_op(self) -> None:
         shutil.rmtree(self.install)
         result, calls = self.run_setup()
