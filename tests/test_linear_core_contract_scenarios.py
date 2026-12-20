@@ -377,6 +377,20 @@ class CoreContractScenarios(unittest.TestCase):
         problems = violations(self.uses)
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
 
+    def test_plugin_checkpoints_bind_to_stock_core_calls(self):
+        """Plugin-owned checkpoints (checkpoints.py) use only stock Core: the comment write and its
+        redaction, the board and subscription reads, and send_message for each chat line."""
+        own = [use for use in self.uses if use.site.startswith("plugins/linear/checkpoints.py:")]
+        used = {canonical(use.path) for use in own}
+        for needed in ("hermes_cli.kanban_db:add_comment", "hermes_cli.kanban_db:write_txn",
+                       "hermes_cli.kanban_db_connect:connect", "hermes_cli.kanban_db:list_boards",
+                       "hermes_cli.kanban_db:kanban_db_path", "hermes_cli.kanban_db_notify:list_notify_subs",
+                       "agent.redact:redact_sensitive_text", "gateway.outbound.send:send_message_tool"):
+            self.assertIn(needed, used)
+        self.assertEqual(violations(own), [])
+        add = next(use for use in own if canonical(use.path) == "hermes_cli.kanban_db:add_comment")
+        self.assertEqual((add.positional, add.keywords), (4, ()))  # conn, task_id, author, body: no fork keyword
+
     def test_ownership_and_stop_use_only_upstream_control_keywords(self):
         """Admission, Stop and wait resumes use upstream's Kanban signatures, so a pure-upstream core
         starts assignments instead of parking them. No fork-only control keyword is used."""

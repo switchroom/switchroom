@@ -185,6 +185,19 @@ def current(context: WorkContext, settings: dict) -> dict:
     return {"reference": result["reference"], "requester": result["requester"], "permission_granted": False}
 
 
+def checkpoint(context: WorkContext, settings: dict, body: Any, checkpoint_id: Any) -> dict:
+    """Write a human checkpoint on the exact current dispatcher work, once per id (checkpoints.py)."""
+    from . import checkpoints
+    ident, text = checkpoints.normalize_id(checkpoint_id), checkpoints.prepare_body(body)
+    work = _run(Path(context.home), context.profile, origin.scope(settings), context=context)["work"]
+    try:
+        return checkpoints.write(work["board"], work["task_id"], work["run_id"], ident, text)
+    except checkpoints.Refused:
+        raise
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise Unavailable("The checkpoint could not be written to this task; try again with the same id.") from exc
+
+
 def inspect(value: Any, settings: dict) -> dict:
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_active_profile_name

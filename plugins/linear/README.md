@@ -253,7 +253,26 @@ finishes or is archived, obsolete Started and heartbeat messages are omitted. Qu
 explicitly identified as native progress recheck the current phase immediately before
 publication. Native comments, current wait/review milestones, partial-stage summaries and
 uncertain sends remain intact; status reporting still preserves later human edits and ownership changes.
-Ordinary native comments and heartbeat notes stay internal. An explicit native human
+Ordinary native comments and heartbeat notes stay internal.
+
+**Checkpoints are the plugin's own.** A Kanban worker sends one with `linear_work_reference`
+action `checkpoint`, a `body` of a few plain sentences and a UUID `id` it reuses on retry. The
+plugin writes it as a stock Kanban comment on the worker's own running task, redacted with Core's
+redaction, with the author `linear-checkpoint:<id>`; a retry with the same id and text writes
+nothing, and a used id with different text is refused. The reporting service then posts it as the
+issue comment when the card is linked to Linear, and, for every card on the agent's boards, linked
+or not, sends it as one line to each Telegram and Slack chat subscribed to the card through Core's
+`send_message` (its egress check applies and the line lands in that chat's history). Each chat line
+is queued once per checkpoint and chat in a small chat outbox in the plugin's state database: the
+attempt is recorded before the send, so a send a restart cut short goes out again (at least once),
+on the reporting outbox's retry schedule (1 minute doubling to 1 hour, given up 24 hours after
+it was queued), and a chat's later line waits for its earlier one. A line usually arrives within one
+idle tick (15 s). Desktop sessions get no checkpoint lines. An older Core's own `checkpoint` event
+(`kanban_comment` with `human_checkpoint`) is still read for Linear below, and never sent to a chat
+from here: that Core sends it itself. A failed or given-up send logs `checkpoint.send` with
+`retry` or `gave_up`.
+
+An explicit native human
 checkpoint with a stable request ID is always projected to a regular top-level issue comment,
 preserving its authored Markdown, including when an Agent Session is running. Workers explain
 what changed, what is next and any blocker or decision needed, using the same request ID and

@@ -690,6 +690,17 @@ def register(ctx: Any) -> None:
                 from . import work
                 return chat._reply(True, "Current dispatcher work reference; original requester unknown, no permission granted.",
                                    **work.current(work.capture_context(), origin_settings()))
+            if args.get("action") == "checkpoint":
+                if not set(args) <= {"action", "body", "id"}:
+                    raise transport.Unavailable("checkpoint accepts only body and id.")
+                from . import checkpoints, work
+                try:
+                    written = work.checkpoint(work.capture_context(), origin_settings(), args.get("body"), args.get("id"))
+                except checkpoints.Refused as exc:
+                    return chat._reply(False, str(exc), code="request_refused")
+                return chat._reply(True, "Checkpoint already saved; nothing new was written." if written["repeated"] else
+                                   "Checkpoint saved. It reaches the Linear issue, if any, and the chats following this card shortly.",
+                                   **written)
             context = transport.capture_context(track=args.get("action") == "track", board=args.get("board"))
             bridge = running.get("bridge")
             if bridge is not None:
