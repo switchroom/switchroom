@@ -25,6 +25,7 @@ DIGEST = "sha256:" + "1" * 64
 OLD_DIGEST = "sha256:" + "0" * 64
 MAIN_SHA = "c" * 40
 BRANCH_SHA = "d" * 40
+PREVIOUS_HEAD = "9" * 40  # head of the older pin PR (#76, for OTHER_SHA) the fake can hold open
 BRANCH = f"release/pin-agent-{SHA[:8]}"
 PR_URL = "https://github.com/switchroom/switchroom/pull/77"
 RUN_URL = "https://github.com/switchroom/hermes-agent/actions/runs/123"
@@ -72,6 +73,16 @@ class FakeGh:
         self.branch_upstream: dict[str, bytes] = {}
         self.agent_dirs = dict(agent_dirs or {})
         self.previous_pins: list[dict[str, Any]] = []
+        # The older pin #76 as `gh pr view` shows it. Default: armed with checks still running,
+        # which is a healthy pin the handoff must only wait for.
+        self.previous_view: dict[str, Any] = {"state": "OPEN", "autoMergeRequest": {"enabledAt": "then"},
+                                              "mergeStateStatus": "BLOCKED"}
+        self.previous_queued = False
+        self.previous_files = [mod.FLEET_MANIFEST_PATH]
+        self.previous_rollup: list[dict[str, Any]] = []
+        self.previous_manifest: dict[str, Any] | None = manifest(revision=OTHER_SHA)
+        self.on_previous_arm = lambda: None
+        self.on_previous_view = lambda: None
         self.comparison = "ahead"
         self.main_manifest = main_manifest
         self.branch_manifest = branch_manifest
@@ -84,7 +95,22 @@ class FakeGh:
     def __call__(self, args: list[str], input_text: str | None = None) -> str:
         self.calls.append((list(args), input_text))
         if is_queue_read(args):
+            if "number:76)" in args[3]:
+                return queue_payload(self.previous_queued)
             return queue_payload(bool(self.pr_view.get("isInMergeQueue")))
+        if args[:3] == ["pr", "view", "76"]:
+            if args[-1] == "files,statusCheckRollup":
+                return json.dumps({"files": [{"path": f} for f in self.previous_files],
+                                   "statusCheckRollup": self.previous_rollup})
+            self.on_previous_view()
+            return json.dumps({"headRefOid": PREVIOUS_HEAD, "url": PR_URL[:-2] + "76", "number": 76, **self.previous_view})
+        if args[:2] == ["pr", "merge"] and args[-1] == "76":
+            self.on_previous_arm()
+            return ""
+        if args[:3] == ["pr", "close", "76"]:
+            self.previous_view = {**self.previous_view, "state": "CLOSED", "autoMergeRequest": None}
+            self.previous_pins.clear()
+            return ""
         if args[0] == "api":
             return self.api(args[1], args[3], input_text)
         if args[:2] == ["pr", "list"]:
@@ -105,7 +131,7 @@ class FakeGh:
         if path.startswith(f"repos/{REPO}/pulls?state=open&base=main&per_page=100&page="):
             start = (int(path.split("=")[-1]) - 1) * 100
             return json.dumps(self.previous_pins[start:start + 100])
-        if path == f"repos/{mod.AGENT_SOURCE_REPO}/compare/{OTHER_SHA}...{SHA}?per_page=1":
+        if path.startswith(f"repos/{mod.AGENT_SOURCE_REPO}/compare/") and path.endswith(f"...{SHA}?per_page=1"):
             return json.dumps({"status": self.comparison})
         if path == f"repos/{REPO}/git/ref/heads/main":
             return json.dumps({"object": {"sha": MAIN_SHA}})
@@ -117,6 +143,10 @@ class FakeGh:
             if self.main_manifest is None:
                 raise mod.GhError(["api", path], 1, "", "HTTP 404: Not Found")
             return json.dumps(contents_payload(mod.canonical_json(self.main_manifest).encode("utf-8")))
+        if path == f"repos/{REPO}/contents/{mod.FLEET_MANIFEST_PATH}?ref={PREVIOUS_HEAD}":
+            if self.previous_manifest is None:
+                raise mod.GhError(["api", path], 1, "", "HTTP 404: Not Found")
+            return json.dumps(contents_payload(mod.canonical_json(self.previous_manifest).encode("utf-8")))
         if path == f"repos/{REPO}/contents/{mod.FLEET_MANIFEST_PATH}?ref={BRANCH_SHA}":
             if self.branch_manifest is None:
                 raise mod.GhError(["api", path], 1, "", "HTTP 404: Not Found")
@@ -149,7 +179,8 @@ class FakeGh:
         return [
             args
             for args, _ in self.calls
-            if (args[0] == "api" and args[3] in {"POST", "PUT", "PATCH", "DELETE"}) or args[:2] in (["pr", "create"], ["pr", "merge"])
+            if (args[0] == "api" and args[3] in {"POST", "PUT", "PATCH", "DELETE"})
+            or args[:2] in (["pr", "create"], ["pr", "merge"], ["pr", "close"])
         ]
 
 
@@ -263,6 +294,15 @@ class PreviousPinTests(unittest.TestCase):
             self.assertEqual(len(sleeps), 0 if dry_run else mod.PREVIOUS_PIN_POLLS)
             self.assertEqual(gh.writes(), [])
 
+    def test_dry_run_reports_a_stranded_predecessor_without_arming_or_closing_it(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+        gh.previous_view = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "CLEAN"}
+        with self.assertRaisesRegex(mod.HandoffError, "pin #76"):
+            mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=lambda _: None), manifest(),
+                              source_run_url=RUN_URL, dry_run=True)
+        self.assertEqual(gh.writes(), [])
+
     def test_unproven_ancestry_fails_before_any_write(self):
         for status in ("diverged", "unknown"):
             gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA))
@@ -271,6 +311,256 @@ class PreviousPinTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("ancestry", err)
             self.assertEqual(gh.writes(), [])
+
+
+STRANDED = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "CLEAN"}
+ARMED = {"enabledAt": "then"}
+RED = [{"__typename": "CheckRun", "name": "source-checks", "status": "COMPLETED", "conclusion": "FAILURE"},
+       {"__typename": "CheckRun", "name": "history-root", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+
+
+def previous_arms(gh: FakeGh) -> list[list[str]]:
+    return [args for args, _ in gh.calls if args[:2] == ["pr", "merge"] and args[-1] == "76"]
+
+
+def previous_closes(gh: FakeGh) -> list[list[str]]:
+    return [args for args, _ in gh.calls if args[:3] == ["pr", "close", "76"]]
+
+
+class StrandedPinTests(unittest.TestCase):
+    """An older pin nothing will merge must not hold back every later Agent release."""
+
+    def handoff(self, gh: FakeGh, sleep) -> dict[str, Any]:
+        return mod.ensure_pin_pr(mod.GitHub(REPO, gh, sleep=sleep), manifest(), source_run_url=RUN_URL, dry_run=False)
+
+    def test_twentieth_of_december_a_pin_the_queue_dropped_is_armed_again_and_the_release_goes_out(self):
+        # The older pin is in the merge queue when this handoff starts, the queue drops it when its
+        # queue run fails (GitHub leaves it open, green and unarmed), and nothing else would merge it.
+        gh = FakeGh(main_manifest=manifest(revision="8" * 40))
+        gh.previous_pins = [pin_row()]
+        gh.previous_view = dict(STRANDED)
+        gh.previous_queued = True
+        sleeps: list[float] = []
+
+        def queued_again():
+            gh.previous_queued = True
+
+        gh.on_previous_arm = queued_again
+
+        def clock(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 1:
+                gh.previous_queued = False  # dropped from the queue
+            if len(sleeps) == 4:
+                self.assertTrue(gh.previous_queued, "the pin was never put back in the queue")
+                gh.previous_pins.clear()  # the second queue run passed and it merged
+                gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = self.handoff(gh, clock)
+        self.assertEqual(previous_arms(gh), [["pr", "merge", "--auto", "--squash", "-R", REPO, "76"]])
+        self.assertEqual(previous_closes(gh), [])
+        self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
+        self.assertEqual(sleeps[:4], [mod.PREVIOUS_PIN_SECONDS] * 4)
+        # Armed only after the drop was seen, and before this release wrote anything of its own.
+        arm = next(i for i, (args, _) in enumerate(gh.calls) if args[:2] == ["pr", "merge"])
+        first_write = next(i for i, (args, _) in enumerate(gh.calls) if args[0] == "api" and args[3] in {"POST", "PUT"})
+        self.assertLess(arm, first_write)
+
+    def test_twentieth_of_december_a_rebuild_of_the_pinned_revision_opens_no_second_pin(self):
+        # Main pinned this revision nine minutes earlier; only the rebuilt image digest differs.
+        gh = FakeGh(main_manifest=manifest(digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"))
+        code, result, err = run_main(gh)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result, {"status": "rebuild-not-pinned", "pr_url": None})
+        self.assertEqual(gh.writes(), [])
+        self.assertIn("::notice::", err)
+        self.assertIn(DIGEST, err)
+        self.assertFalse(any(args[:2] == ["api", f"repos/{REPO}/git/ref/heads/{BRANCH}"] for args, _ in gh.calls))
+
+    def test_a_rebuild_is_not_pinned_even_when_its_old_branch_is_still_there(self):
+        gh = FakeGh(main_manifest=manifest(digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"),
+                    branch_present=True, branch_manifest=manifest())
+        code, result, _ = run_main(gh)
+        self.assertEqual((code, result["status"]), (0, "rebuild-not-pinned"))
+        self.assertEqual(gh.writes(), [])
+
+    def test_a_healthy_draft_or_red_predecessor_is_never_armed(self):
+        cases = {
+            "armed, checks running": {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"},
+            "in the merge queue": dict(STRANDED),
+            "draft": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "DRAFT"},
+            "disarmed while red": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "BLOCKED"},
+            "not computed yet": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"},
+            "conflicting and disarmed": {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "DIRTY"},
+        }
+        for label, view in cases.items():
+            with self.subTest(label):
+                gh = FakeGh(main_manifest=None)
+                gh.previous_pins = [pin_row()]
+                gh.previous_view = view
+                gh.previous_queued = label == "in the merge queue"
+                gh.previous_rollup = [{"__typename": "CheckRun", "name": "source-checks", "status": "IN_PROGRESS"}]
+                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+                    self.handoff(gh, lambda _: None)
+                self.assertEqual(gh.writes(), [])
+
+    def test_the_pin_is_armed_once_and_closed_as_superseded_when_the_queue_drops_it_again(self):
+        gh = FakeGh(main_manifest=manifest(revision="8" * 40))
+        gh.previous_pins = [pin_row()]
+        gh.previous_view = dict(STRANDED)  # every re-arm is followed by another drop
+        sleeps: list[float] = []
+        result = self.handoff(gh, sleeps.append)
+        self.assertEqual(len(previous_arms(gh)), 1)
+        self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
+        close = previous_closes(gh)
+        self.assertEqual(len(close), 1)
+        self.assertNotIn("--delete-branch", close[0])
+        comment = close[0][close[0].index("--comment") + 1]
+        for needle in (SHA, BRANCH, OTHER_SHA, "dropped it again"):
+            self.assertIn(needle, comment)
+        # Closed before this release chose its base, and the new pin says what it replaced.
+        order = [args[:2] for args, _ in gh.calls if args[:2] in (["pr", "close"], ["pr", "create"])]
+        self.assertEqual(order, [["pr", "close"], ["pr", "create"]])
+        body = next(text for args, text in gh.calls if args[:2] == ["pr", "create"])
+        self.assertIn("Supersedes #76", body)
+        self.assertEqual((result["status"], result["merge"]), ("pr-created", "merged"))
+
+    def test_a_pin_armed_in_the_last_pass_is_not_judged_dropped(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+        gh.previous_view = {"state": "OPEN", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"}
+        sleeps: list[float] = []
+
+        def clock(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == mod.PREVIOUS_PIN_POLLS:
+                gh.previous_view = dict(STRANDED)  # turns green right at the end; the queue read still lags
+
+        with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+            self.handoff(gh, clock)
+        self.assertEqual([w[:2] for w in gh.writes()], [["pr", "merge"]])
+
+    def test_an_armed_pin_with_failed_checks_or_a_conflict_is_superseded_when_the_wait_ends(self):
+        cases = {
+            "failed checks": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}, RED,
+                              "failed checks"),
+            "conflict": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "DIRTY"}, [],
+                         "conflicts with main"),
+        }
+        for label, (view, rollup, reason) in cases.items():
+            with self.subTest(label):
+                gh = FakeGh(main_manifest=None)
+                gh.previous_pins = [pin_row()]
+                gh.previous_view = view
+                gh.previous_rollup = rollup
+                gh.previous_files = [mod.FLEET_MANIFEST_PATH, UPSTREAM_PATH]
+                sleeps: list[float] = []
+                result = self.handoff(gh, sleeps.append)
+                self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
+                self.assertEqual(previous_arms(gh), [])
+                self.assertEqual(len(previous_closes(gh)), 1)
+                self.assertIn(reason, previous_closes(gh)[0][-1])
+                self.assertEqual(result["status"], "pr-created")
+
+    def test_a_pin_that_could_still_merge_or_is_not_contained_is_left_and_the_handoff_fails(self):
+        armed_red = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}
+        running = RED + [{"__typename": "CheckRun", "name": "preflight", "status": "IN_PROGRESS", "conclusion": None}]
+        pending_status = RED + [{"__typename": "StatusContext", "context": "ci", "state": "PENDING"}]
+
+        def setup(**changes):
+            gh = FakeGh(main_manifest=None)
+            gh.previous_pins = [pin_row()]
+            gh.previous_view = armed_red
+            gh.previous_rollup = list(RED)
+            for key, value in changes.items():
+                setattr(gh, key, value)
+            return gh
+
+        cases = {
+            "a check is still running": setup(previous_rollup=running),
+            "a status is still pending": setup(previous_rollup=pending_status),
+            "no check reported": setup(previous_rollup=[]),
+            "every check passed": setup(previous_rollup=RED[1:]),
+            "in the merge queue": setup(previous_queued=True),
+            "a hand-made change rides on it": setup(previous_files=[mod.FLEET_MANIFEST_PATH, "plugins/x/plugin.py"]),
+            "it does not touch the manifest": setup(previous_files=[UPSTREAM_PATH]),
+            "its manifest is missing": setup(previous_manifest=None),
+            "its manifest is unreadable": setup(previous_manifest={"revision": "main"}),
+            "this release does not contain it": setup(comparison="behind"),
+            "the histories diverged": setup(comparison="diverged"),
+        }
+        for label, gh in cases.items():
+            with self.subTest(label):
+                with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+                    self.handoff(gh, lambda _: None)
+                self.assertEqual(gh.writes(), [])
+
+    def test_a_failed_close_leaves_the_handoff_failing_as_before(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+        gh.previous_view = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "BLOCKED"}
+        gh.previous_rollup = list(RED)
+
+        def refuse(args: list[str], input_text: str | None = None) -> str:
+            if args[:2] == ["pr", "close"]:
+                gh.calls.append((list(args), input_text))
+                raise mod.GhError(args, 1, "", "HTTP 403: Resource not accessible by integration")
+            return gh(args, input_text)
+
+        with self.assertRaisesRegex(mod.HandoffError, "pin #76 is still open"):
+            mod.ensure_pin_pr(mod.GitHub(REPO, refuse, sleep=lambda _: None), manifest(),
+                              source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual([w[:2] for w in gh.writes()], [["pr", "close"]])
+
+    def test_a_pin_that_merges_as_the_wait_ends_is_not_closed(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+        sleeps: list[float] = []
+
+        def clock(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == mod.PREVIOUS_PIN_POLLS:
+                gh.previous_view = {"state": "MERGED", "autoMergeRequest": None, "mergeStateStatus": "UNKNOWN"}
+                views = []
+
+                def listing_catches_up():
+                    views.append(1)
+                    if len(views) == 2:  # the second read is the one that decides whether to supersede
+                        gh.previous_pins.clear()
+                        gh.main_manifest = manifest(revision=OTHER_SHA)
+
+                gh.on_previous_view = listing_catches_up
+
+        result = self.handoff(gh, clock)
+        self.assertEqual(previous_closes(gh), [])
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_an_unreadable_predecessor_does_not_fail_a_handoff_that_only_has_to_wait(self):
+        gh = FakeGh(main_manifest=None)
+        gh.previous_pins = [pin_row()]
+
+        def flaky(args: list[str], input_text: str | None = None) -> str:
+            if args[:3] == ["pr", "view", "76"]:
+                raise mod.GhError(args, 1, "", "GraphQL: Could not resolve to a PullRequest")
+            return gh(args, input_text)
+
+        def merged(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = mod.ensure_pin_pr(mod.GitHub(REPO, flaky, sleep=merged), manifest(),
+                                   source_run_url=RUN_URL, dry_run=False)
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_check_rollup_reading(self):
+        done = {"__typename": "CheckRun", "status": "COMPLETED"}
+        self.assertTrue(mod.checks_settled_red([{**done, "conclusion": "TIMED_OUT"}]))
+        self.assertTrue(mod.checks_settled_red([{"__typename": "StatusContext", "state": "ERROR"}]))
+        for rollup in (None, [], "x", [None], [{**done, "conclusion": "SUCCESS"}], [{**done, "conclusion": "SKIPPED"}],
+                       [{**done, "conclusion": "FAILURE"}, {"__typename": "CheckRun", "status": "QUEUED"}],
+                       [{**done, "conclusion": "FAILURE"}, {"__typename": "StatusContext", "state": "EXPECTED"}]):
+            with self.subTest(rollup=rollup):
+                self.assertFalse(mod.checks_settled_red(rollup))
 
 
 class PinPrTests(unittest.TestCase):
@@ -325,7 +615,7 @@ class PinPrTests(unittest.TestCase):
 
     def test_reuses_existing_branch_and_open_pr_with_matching_content(self) -> None:
         gh = FakeGh(
-            main_manifest=manifest(digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"),
+            main_manifest=manifest(revision=OTHER_SHA, digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"),
             branch_present=True,
             branch_manifest=manifest(),
             open_pr={"url": PR_URL, "number": 77, "headRefOid": BRANCH_SHA},
@@ -710,7 +1000,8 @@ class ProvenanceTests(unittest.TestCase):
                     if args[0] == "api" and args[1] == f"repos/{REPO}/contents/{UPSTREAM_PATH}" and args[3] == "PUT")
 
     def test_unchanged_vendored_tree_moves_commit_in_the_same_branch_before_the_pr(self) -> None:
-        gh = FakeGh(main_manifest=manifest(digest=OLD_DIGEST, immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"),
+        gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA, digest=OLD_DIGEST,
+                                           immutable_ref=f"{mod.AGENT_REPOSITORY}@{OLD_DIGEST}"),
                     upstream={UPSTREAM_PATH: upstream_record()}, agent_dirs={"disk-cleanup": "7" * 40})
         code, _, err = run_main(gh)
         self.assertEqual(code, 0, err)
