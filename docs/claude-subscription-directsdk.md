@@ -8,3 +8,11 @@ Upstream code and manifest are preserved except for one recorded patch, `scrub-m
 The plugin's bundled README and upstream tests document its controls and limitations.
 
 Packaging tests verify provenance, license presence, absence of household literals, and optional/non-image status. See the upstream plugin's `tests/` and `evals/` for its offline suite and loopback compatibility checks; no paid inference is part of those checks.
+
+## Prompt cache on this route
+
+Claude Code, not Hermes, places the cache markers and picks how long the cache lives: one hour for a main conversation on a subscription within plan usage, five minutes for a delegated child (the plugin asks for that) or once the account draws usage credits. `prompt_caching.cache_ttl` therefore changes nothing here.
+
+The profile declares `prompt_cache_spec = 'anthropic_spec'`, as upstream ships it, so Core's prompt-cache clock follows Anthropic's rules on this route: a read restarts the five-minute or one-hour lifetime the reply proved, and the window ends when that lifetime runs out. Without the declaration Core files the route as an automatic cache renewed for 30 minutes by every read, on a `process://` address it takes for a local server whose cache never expires. With it, `/context` and the Desktop cache indicator show the real end, Core trims old tool output before re-sending a conversation whose cache has expired (the originals stay on disk), and next-prompt suggestions work in the CLI, TUI and Desktop as on any hosted route. Core must have `prompt_caching.declared_cache_spec`; `tests/test_plugin_core_imports.py` checks the pinned Agent does.
+
+Hermes' cache keep-alive does not run on this route. It sends a refresh only when it can price the refresh against the rewrite it prevents, Core has no price table for this provider, and so it stops with `prompt cache warming stopped: cache economics unavailable`. That needs a pricing seam in Core and is not patched here.

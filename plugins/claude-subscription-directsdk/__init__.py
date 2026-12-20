@@ -325,9 +325,7 @@ profile.serves_cli_logins = ("claude_code",)
 # spec they follow puts the process:// route on core's Anthropic clock (a read restarts the tier, the window ends)
 # instead of an assumed OpenAI 30-minute renewal on a local host that never ends (hermes-agent#163323). A plain
 # attribute like those above: a core that predates it ignores it.
-# hermes-fleet patch: defer-prompt-cache-spec (core lacks hermes-agent#163323)
-# profile.prompt_cache_spec = 'anthropic_spec'
-# end hermes-fleet patch: defer-prompt-cache-spec
+profile.prompt_cache_spec = 'anthropic_spec'
 register_provider(profile)
 
 # The provider stays registered when Claude Code is missing so `hermes model` can show the

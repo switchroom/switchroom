@@ -189,5 +189,84 @@ class PluginCoreImportTests(unittest.TestCase):
         self.assertNotIn("fine.py", text)
 
 
+DIRECTSDK_PROFILE = ROOT / "plugins" / "claude-subscription-directsdk" / "__init__.py"
+
+
+def declared_cache_spec_value(plugin_init: Path) -> str | None:
+    """The value of the plugin's ``profile.prompt_cache_spec = '<spec>'`` assignment, or None when it has none."""
+    for node in ast.walk(ast.parse(plugin_init.read_text(encoding="utf-8-sig"))):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(target := node.targets[0], ast.Attribute) and target.attr == "prompt_cache_spec"
+                and isinstance(target.value, ast.Name) and target.value.id == "profile"
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+            return node.value.value
+    return None
+
+
+def cache_spec_seam_problems(core: Path, spec: str) -> list[str]:
+    """Why Core would ignore a provider profile's ``prompt_cache_spec = spec``; empty when Core reads it.
+
+    The declaration is a plain attribute, so a Core without the seam drops it silently: the route then stays on the
+    OpenAI-spec clock (a read renews an assumed 30 minutes) and its ``process://`` URL reads as a local host whose
+    cache never goes cold. That silence is why the pin is checked here instead of at run time.
+    """
+    problems: list[str] = []
+    base = core / "providers" / "base.py"
+    fields = {node.target.id for node in ast.walk(ast.parse(base.read_text(encoding="utf-8-sig")))
+              if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)} if base.is_file() else set()
+    if "prompt_cache_spec" not in fields:
+        problems.append("providers/base.py: ProviderProfile has no prompt_cache_spec field")
+    caching = module_file(core, "agent.prompt_caching")
+    tree = ast.parse(caching.read_text(encoding="utf-8-sig")) if caching else ast.Module(body=[], type_ignores=[])
+    if not any(isinstance(node, ast.FunctionDef) and node.name == "declared_cache_spec" for node in tree.body):
+        problems.append("agent.prompt_caching has no declared_cache_spec")
+    accepted = next((node.value for node in tree.body if isinstance(node, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "_CACHE_SPECS" for t in node.targets)), None)
+    values = {e.value for e in getattr(accepted, "elts", []) if isinstance(e, ast.Constant)}
+    if spec not in values:
+        problems.append(f"agent.prompt_caching._CACHE_SPECS does not accept {spec!r}")
+    clock = module_file(core, "agent.prompt_cache_clock")
+    reads = clock is not None and any(
+        isinstance(node, ast.ImportFrom) and node.module == "agent.prompt_caching"
+        and any(alias.name == "declared_cache_spec" for alias in node.names)
+        for node in ast.walk(ast.parse(clock.read_text(encoding="utf-8-sig"))))
+    if not reads:
+        problems.append("agent.prompt_cache_clock does not read declared_cache_spec")
+    return problems
+
+
+class DeclaredCacheSpecTests(unittest.TestCase):
+    """The DirectSDK profile declares the cache rules its route follows, and the pinned Core reads the declaration."""
+
+    def test_the_vendored_profile_declares_the_anthropic_spec(self):
+        self.assertEqual(declared_cache_spec_value(DIRECTSDK_PROFILE), "anthropic_spec")
+
+    @unittest.skipUnless(SOURCE, "real Agent source is supplied by the integration lane")
+    def test_the_pinned_core_reads_the_declaration(self):
+        self.assertEqual(cache_spec_seam_problems(Path(SOURCE), declared_cache_spec_value(DIRECTSDK_PROFILE)), [])
+
+    def test_guard_catches_a_core_without_the_seam(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp)
+            for package in ("providers", "agent"):
+                (core / package).mkdir()
+            (core / "providers" / "base.py").write_text("class ProviderProfile:\n    prompt_cache_max_ttl: str | None = None\n")
+            (core / "agent" / "prompt_caching.py").write_text("_CACHE_SPECS = ('openai_spec',)\n")
+            (core / "agent" / "prompt_cache_clock.py").write_text("from agent.prompt_caching import TTL_SECONDS\n")
+            self.assertEqual(cache_spec_seam_problems(core, "anthropic_spec"), [
+                "providers/base.py: ProviderProfile has no prompt_cache_spec field",
+                "agent.prompt_caching has no declared_cache_spec",
+                "agent.prompt_caching._CACHE_SPECS does not accept 'anthropic_spec'",
+                "agent.prompt_cache_clock does not read declared_cache_spec",
+            ])
+            (core / "providers" / "base.py").write_text("class ProviderProfile:\n    prompt_cache_spec: str | None = None\n")
+            (core / "agent" / "prompt_caching.py").write_text(
+                "_CACHE_SPECS = ('anthropic_spec', 'openai_spec')\n\n\ndef declared_cache_spec(provider, base_url=''):\n    return None\n")
+            (core / "agent" / "prompt_cache_clock.py").write_text(
+                "from agent.prompt_caching import TTL_SECONDS, declared_cache_spec\n")
+            self.assertEqual(cache_spec_seam_problems(core, "anthropic_spec"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
