@@ -173,8 +173,9 @@ jobs:
         # or 4 s export on a lucky run); containerd image store dockerd peak 0.3 GB but `docker save`
         # then fails the scan-fleet-image.py config binding; docker-container driver dockerd peak
         # 85 MB, BuildKit under 110 MB, build step 4m42s; a 24 GB swapfile survived at 13.3 GB
-        # dockerd RSS but the export took 363 s. BuildKit streams the result into `docker load`, so
-        # the parent is pulled once more inside BuildKit; accepted for memory safety.
+        # dockerd RSS but the export took 363 s. BuildKit streams the result back into the runner's
+        # engine for load: true, so the parent is pulled once more inside BuildKit; accepted for
+        # memory safety.
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker-container
@@ -748,8 +749,9 @@ jobs:
         # or 4 s export on a lucky run); containerd image store dockerd peak 0.3 GB but `docker save`
         # then fails the scan-fleet-image.py config binding; docker-container driver dockerd peak
         # 85 MB, BuildKit under 110 MB, build step 4m42s; a 24 GB swapfile survived at 13.3 GB
-        # dockerd RSS but the export took 363 s. BuildKit streams the result into `docker load`, so
-        # the parent is pulled once more inside BuildKit; accepted for memory safety.
+        # dockerd RSS but the export took 363 s. BuildKit streams the result back into the runner's
+        # engine for load: true, so the parent is pulled once more inside BuildKit; accepted for
+        # memory safety.
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker-container
