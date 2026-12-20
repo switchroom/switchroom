@@ -63,9 +63,9 @@ class CoreSeamTests(unittest.TestCase):
     def test_missing_directories_fail(self):
         self.assertEqual(seams.main(["x", "/nonexistent-plugin", "/nonexistent-core"]), 2)
 
-    def test_dockerfile_runs_check_after_patch(self):
+    def test_dockerfile_runs_check_after_plugin_install(self):
         text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertLess(text.index("patch-honcho-gateway-turn-filter.py /opt/hermes"),
+        self.assertLess(text.index('hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/'),
                         text.index("verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes"))
 
 

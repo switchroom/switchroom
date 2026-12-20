@@ -74,28 +74,6 @@ RUN set -eux; \
     rm -rf "$archive" /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho/tests; \
     test -f /opt/hermes/plugins/memory/honcho/__init__.py; \
     /opt/hermes/.venv/bin/python -c "from pathlib import Path; text=Path('/opt/hermes/plugins/memory/honcho/__init__.py').read_text(); assert 'MemoryProvider' in text or 'register_memory_provider' in text"
-# HF-657: machine-generated gateway turns must never sync as the human's messages.
-COPY scripts/patch-honcho-gateway-turn-filter.py /tmp/patch-honcho-gateway-turn-filter.py
-RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-gateway-turn-filter.py /opt/hermes/plugins/memory/honcho/__init__.py \
-    && /opt/hermes/.venv/bin/python -c "import py_compile; py_compile.compile('/opt/hermes/plugins/memory/honcho/__init__.py', doraise=True)" \
-    && rm -f /tmp/patch-honcho-gateway-turn-filter.py
-# HF-757: profile environments resolve the SDK this image ships.
-COPY release/honcho-sdk-requirements.txt /tmp/honcho-sdk-requirements.txt
-COPY scripts/patch-honcho-sdk-floor.py /tmp/
-RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-sdk-floor.py /opt/hermes/plugins/memory/honcho /tmp/honcho-sdk-requirements.txt \
-    && rm -f /tmp/honcho-sdk-requirements.txt /tmp/patch-honcho-sdk-floor.py
-# The first turn of a freshly built agent starts its recall and goes on; the plugin's fixed 2 s wait for an
-# answer that rarely lands in time is removed. The answer is injected on the next turn (docs/downstream-patches.md).
-COPY scripts/patch-honcho-first-turn-wait.py /tmp/
-RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-first-turn-wait.py /opt/hermes/plugins/memory/honcho \
-    && /opt/hermes/.venv/bin/python -c "import py_compile; py_compile.compile('/opt/hermes/plugins/memory/honcho/dialectic.py', doraise=True)" \
-    && rm -f /tmp/patch-honcho-first-turn-wait.py
-# Automatic recall asks Honcho about the user's message in the current chat, not a fixed question with no
-# chat named (docs/downstream-patches.md).
-COPY scripts/patch-honcho-recall-query.py /tmp/
-RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-recall-query.py /opt/hermes/plugins/memory/honcho \
-    && /opt/hermes/.venv/bin/python -c "import py_compile; [py_compile.compile(f'/opt/hermes/plugins/memory/honcho/{n}', doraise=True) for n in ('dialectic.py', 'session_context.py', '__init__.py')]" \
-    && rm -f /tmp/patch-honcho-recall-query.py
 # The plugin imports Agent core modules at load time; fail the bake if the parent Agent lacks one.
 COPY --chmod=0755 scripts/verify-honcho-plugin-core-seams.py /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes
