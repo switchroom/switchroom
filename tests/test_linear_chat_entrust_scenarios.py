@@ -617,9 +617,9 @@ class ChatEntrustScenarios(unittest.TestCase):
         """A turn in ``context`` resumes the work with Core's kanban_unblock, and that chat becomes a
         waking subscriber of the task too. Core's unblock subscribes nobody; an older fork's did, and a
         chat can still subscribe itself, so the row is written here the way that chat would get it."""
-        latest = self.board.history(task_id, 0)[-1].id
         with self.board.conn() as conn:
-            self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest))
+            self.assertEqual(kb.get_task(conn, task_id).status, "blocked")
+            self.assertTrue(kb.unblock_task(conn, task_id))
             kbn.add_notify_sub(conn, task_id=task_id, **chat._origin_route(context))
 
     def block(self, task_id, reason):

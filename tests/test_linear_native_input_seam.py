@@ -292,9 +292,8 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         async def model(event):
             task = self.board.require_task(task_id)
             with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=self.bridge.clock() - 2):
-                if task.status == "blocked":
-                    latest = self.board.history(task.id, 0)[-1].id
-                    self.assertTrue(kb.unblock_task(conn, task.id, expected_event_id=latest))
+                if kb.get_task(conn, task.id).status == "blocked":
+                    self.assertTrue(kb.unblock_task(conn, task.id))
                 claim = kb.claim_task(conn, task.id)
             self.assertIsNotNone(claim)
             owner = next(row for row in self.rows() if row["request_id"] == event.message_id)
@@ -501,7 +500,8 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.board.get(task_id).status, "blocked")
         self.assertEqual(self.inbox_row("lost-task-stop")[2], "pending")
         with self.board.conn() as conn:
-            self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=self.board.history(task_id, 0)[-1].id))
+            self.assertEqual(kb.get_task(conn, task_id).status, "blocked")
+            self.assertTrue(kb.unblock_task(conn, task_id))
             newer = kb.claim_task(conn, task_id)
         event_id = self.board.history(task_id, 0)[-1].id
         await self.deliver_raw("lost-stop-redelivery", event)
@@ -1623,9 +1623,9 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(status["native"]["linked"])
             task = self.board.create(title="Bounded native remainder", body=f"Linear issue {self.ISSUE}: {issue['url']}",
                 created_by=self.board.executor_profile, initial_status="blocked")
-            events = self.board.history(task.id, 0)
             with self.board.conn() as conn:
-                self.assertTrue(kb.unblock_task(conn, task.id, expected_event_id=events[-1].id))
+                self.assertEqual(kb.get_task(conn, task.id).status, "blocked")
+                self.assertTrue(kb.unblock_task(conn, task.id))
             self.bridge.track(self.ISSUE, task.id)
             execution_result.get()["result"] = {"final_response": "Native remainder is ready.", "completed": True}
             return "Native remainder is ready."
