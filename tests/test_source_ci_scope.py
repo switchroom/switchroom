@@ -403,6 +403,21 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual([(x['lane'], x['shard'], x['name']) for x in json.loads(out)],
                          [(l, s, f'{l} {s}' if s else l) for l, s in legs])
 
+    def test_every_lane_runs_its_whole_suite(self):
+        # Each lane is either one unsharded leg or exactly the slices 1/N..N/N, so no slice of a
+        # proof can be dropped when shard counts change. Origin runs whole in one leg.
+        lanes = {}
+        for lane, shard in load_selector().RUNTIME_LEGS:
+            lanes.setdefault(lane, []).append(shard)
+        self.assertEqual(set(lanes), {'input', 'kanban', 'origin', 'native'})
+        for lane, shards in lanes.items():
+            if shards == ['']:
+                continue
+            total = len(shards)
+            self.assertGreater(total, 1, lane)
+            self.assertEqual(shards, [f'{k}/{total}' for k in range(1, total + 1)], lane)
+        self.assertEqual(lanes['origin'], [''])
+
     def test_leg_script_rejects_unknown_lanes_and_proofs(self):
         leg = ROOT / 'scripts/run-runtime-leg.sh'
         for args in (('bogus', '', '/'), ('kanban', '1/3', '/', 'input'), ('native', '', 'relative'), ('input',)):

@@ -97,11 +97,14 @@ SHARED_TESTS = {
 # The real-Agent runtime matrix, as (lane, shard). CI's `runtime` job lists exactly these legs
 # (tests/test_source_ci_scope.py holds the two equal) and the Agent repository's
 # fleet-integration workflow reads them from `source-ci.py legs`, so both run the same proofs
-# through scripts/run-runtime-leg.sh.
+# through scripts/run-runtime-leg.sh. The origin proof (32 tests, about 2.5 min whole) is one
+# leg: split three ways each slice spent as long on runner setup as on its tests, and the extra
+# two runner slots per run waited behind contended hosted runners for nothing. It still ends well
+# inside the slowest leg (input and kanban slices, 5 to 6 min).
 RUNTIME_LEGS = (
     ('input', '1/3'), ('input', '2/3'), ('input', '3/3'),
     ('kanban', '1/3'), ('kanban', '2/3'), ('kanban', '3/3'),
-    ('origin', '1/3'), ('origin', '2/3'), ('origin', '3/3'),
+    ('origin', ''),
     ('native', ''),
 )
 # A pin PR (release/pin-agent-<sha>) changes only these. Its runtime legs can be reused from the

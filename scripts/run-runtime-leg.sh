@@ -3,7 +3,7 @@
 # repository's fleet-integration workflow, so a pin PR can reuse the Agent run's proof: both
 # run exactly these commands. Usage:
 #   scripts/run-runtime-leg.sh LANE SHARD AGENT_SOURCE [PROOF...]
-# LANE and SHARD are one entry of RUNTIME_LEGS in scripts/source-ci.py (SHARD '' for native).
+# LANE and SHARD are one entry of RUNTIME_LEGS in scripts/source-ci.py (SHARD '' for native and origin).
 # PROOF is one of the lane's proofs; with none, every proof of the lane runs. AGENT_SOURCE is
 # an absolute path to a clean Agent checkout at the revision in release/agent-image-manifest.json.
 set -euo pipefail
