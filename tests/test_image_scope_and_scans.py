@@ -329,7 +329,9 @@ class ScopedWorkflowTests(unittest.TestCase):
         # A dispatch with publish=true always rebuilds, never promotes.
         self.assertTrue(applies("publish", event="workflow_dispatch", image="true", promote="", publish="true"))
         self.assertFalse(applies("promote", event="workflow_dispatch", image="true", promote="true", publish="true"))
-        self.assertEqual(self.jobs["promotion"]["permissions"], {"contents": "read", "actions": "read"})
+        # pull-requests: read lists merged release:urgent PRs for the handoff; nothing in promotion writes.
+        self.assertEqual(self.jobs["promotion"]["permissions"],
+                         {"contents": "read", "actions": "read", "pull-requests": "read"})
         self.assertNotIn("environment", self.jobs["promotion"])
         self.assertEqual(self.jobs["promote"]["environment"], "fleet-image-publish")
 
