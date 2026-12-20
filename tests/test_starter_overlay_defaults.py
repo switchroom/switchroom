@@ -80,12 +80,12 @@ FULL_ENV = {
 CONFIGURED = [
     "doctrine-config", "gateway-per-agent", "secrets-connect", "coding-clis", "model-roles",
     "claude-subscription-directsdk", "claude-acp-connectors", "linear", "voice", "honcho-memory",
-    "web-search", "quota", "session-reset-policy", "security-guidance", "disk-cleanup", "shared-skill-pack",
+    "web-search", "quota", "session-reset-policy", "security-guidance", "shared-skill-pack",
 ]
 # Defaults that need no credential and are always on unless an agent opts out.
 ALWAYS_ON = [
     "doctrine-config", "gateway-per-agent", "coding-clis", "quota", "session-reset-policy",
-    "security-guidance", "disk-cleanup", "shared-skill-pack",
+    "security-guidance", "shared-skill-pack",
 ]
 PLUGINS_BY_DEFAULT = {
     "claude-subscription-directsdk": ["claude-subscription-directsdk-experimental"],
@@ -96,7 +96,6 @@ PLUGINS_BY_DEFAULT = {
     "quota": ["quota"],
     "session-reset-policy": ["hermes-session-reset-policy"],
     "security-guidance": ["security-guidance"],
-    "disk-cleanup": ["disk-cleanup"],
 }
 
 
@@ -284,7 +283,7 @@ class StarterOverlayRenderTests(unittest.TestCase):
         self.assertNotIn("model.provider", rendered.leaves)
         self.assertNotIn("fallback_providers", rendered.leaves)
         self.assertEqual(rendered.leaves["plugins.enabled"],
-                         ["quota", "hermes-session-reset-policy", "security-guidance", "disk-cleanup"])
+                         ["quota", "hermes-session-reset-policy", "security-guidance"])
         self.assertEqual(rendered.leaves["_switchroom.secrets_source"], "env_file")
         self.assert_starts_cleanly(rendered, {})
 
@@ -726,7 +725,7 @@ def _overlay_copy(tmp: str, defaults_edit=None, agent_body: str | None = None) -
 @unittest.skipUnless(HAVE_YAML, "PyYAML is required for overlay YAML")
 class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
     """secrets-connect, coding-clis, quota, session-reset-policy,
-    security-guidance, disk-cleanup and shared-skill-pack."""
+    security-guidance and shared-skill-pack."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -738,14 +737,16 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
     def test_new_defaults_render_their_reviewed_settings(self) -> None:
         leaves = self.render().leaves
         self.assertEqual(leaves["session_reset"], {"mode": "idle", "idle_minutes": 240})
-        self.assertEqual(leaves["plugins.config.disk-cleanup"], {"session_end_mode": "report_only"})
+        # Hermes' bundled disk-cleanup plugin is opt-in upstream and stays off.
+        self.assertNotIn("disk-cleanup", leaves["plugins.enabled"])
+        self.assertNotIn("plugins.config.disk-cleanup", leaves)
         self.assertEqual(leaves["_switchroom.skill_pack"], "/opt/data/skills/switchroom-shared")
         # Hermes reads skills.external_dirs only from the agent's own config.yaml.
         self.assertNotIn("skills", self.render().config)
         self.assertEqual(leaves["_switchroom.secrets_source"], "onepassword_connect")
         expected = next(d for d in contract_defaults() if d["id"] == "coding-clis")["expected"]
         self.assertEqual(leaves["_switchroom.coding_clis"], expected)
-        for plugin in ("quota", "hermes-session-reset-policy", "security-guidance", "disk-cleanup"):
+        for plugin in ("quota", "hermes-session-reset-policy", "security-guidance"):
             self.assertIn(plugin, leaves["plugins.enabled"])
         # Hermes reads secrets.onepassword only from the agent's own config.yaml,
         # so a managed render that set it would be silently ignored.
@@ -798,53 +799,6 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
                 with self.assertRaises(self.sd.DefaultsError):
                     self.render(config_dir=_overlay_copy(tmp, edit, agent))
 
-    def test_disk_cleanup_never_renders_or_passes_in_a_deleting_mode(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            config_dir = _overlay_copy(tmp, agent_body="values:\n  plugins.config.disk-cleanup:\n"
-                                                       "    session_end_mode: cleanup\n")
-            with self.assertRaisesRegex(self.sd.DefaultsError, "would delete"):
-                self.render(config_dir=config_dir)
-        config = self.render().config
-        del config["plugins"]["config"]
-        lines, problems = self.sd.diagnose(config, FULL_ENV, CONTRACT)
-        self.assertTrue(any("would delete" in p for p in problems), problems)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.yaml"
-            path.write_text(yaml.safe_dump(config), encoding="utf-8")
-            result = run(DOCTOR, "--config", str(path), "--no-process-env")
-        self.assertEqual(result.returncode, 1)
-
-    def test_manual_delete_opt_in_is_refused_in_the_shared_defaults(self) -> None:
-        opt_in = "        session_end_mode: report_only\n        allow_manual_delete: true\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            config_dir = _overlay_copy(tmp, lambda t: t.replace("        session_end_mode: report_only\n", opt_in))
-            self.assertIn("allow_manual_delete: true", (config_dir / "defaults.yaml").read_text(encoding="utf-8"))
-            with self.assertRaisesRegex(self.sd.DefaultsError, "allow_manual_delete may only be set"):
-                self.render(config_dir=config_dir)
-        rendered = self.render().config
-        self.assertNotIn("allow_manual_delete", rendered["plugins"]["config"]["disk-cleanup"])
-        lines, problems = self.sd.diagnose(rendered, FULL_ENV, CONTRACT)
-        self.assertFalse([line for line in lines if line.startswith("warning:")], lines)
-
-    def test_one_agent_may_opt_in_and_the_setup_check_warns(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            config_dir = _overlay_copy(tmp, agent_body="values:\n  plugins.config.disk-cleanup:\n"
-                                                       "    session_end_mode: report_only\n"
-                                                       "    allow_manual_delete: true\n")
-            config = self.render(config_dir=config_dir).config
-        self.assertIs(config["plugins"]["config"]["disk-cleanup"]["allow_manual_delete"], True)
-        lines, problems = self.sd.diagnose(config, FULL_ENV, CONTRACT)
-        self.assertEqual(problems, [])
-        index = lines.index("disk-cleanup: on")
-        self.assertTrue(lines[index + 1].startswith(
-            "warning: disk-cleanup: plugins.config.disk-cleanup.allow_manual_delete is true"), lines)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.yaml"
-            path.write_text(yaml.safe_dump(config), encoding="utf-8")
-            result = run(DOCTOR, "--config", str(path), "--no-process-env")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("warning: disk-cleanup:", result.stdout)
-
     def test_session_reset_values_the_plugin_would_ignore_are_reported_off(self) -> None:
         config = self.render().config
         lines, _ = self.sd.diagnose(config, FULL_ENV, CONTRACT)
@@ -864,7 +818,7 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
                        mapping: dict | None = None) -> Path:
         root = Path(tmp) / "root"
         if plugins:
-            for base, name in (("opt/hermes/plugins", "security-guidance"), ("opt/hermes/plugins", "disk-cleanup"),
+            for base, name in (("opt/hermes/plugins", "security-guidance"),
                                ("opt/data/plugins", "quota"), ("opt/data/plugins", "hermes-session-reset-policy")):
                 (root / base / name).mkdir(parents=True)
                 (root / base / name / "plugin.yaml").write_text(f"name: {name}\n", encoding="utf-8")
@@ -903,7 +857,7 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
             (root / "opt/data/home/.codex").mkdir(parents=True)
             (root / "opt/data/home/.codex/auth.json").write_text("{}", encoding="utf-8")
             lines = self.lines_for(config, env, root)
-            for default_id in ("quota", "session-reset-policy", "security-guidance", "disk-cleanup",
+            for default_id in ("quota", "session-reset-policy", "security-guidance",
                                "shared-skill-pack", "secrets-connect", "coding-clis"):
                 self.assertEqual(lines[default_id], "on", default_id)
             self.assertEqual(lines["web-search"], "on")
@@ -916,7 +870,7 @@ class StarterOverlayWave1bDefaultsTests(unittest.TestCase):
             bare = self.container_root(tmp + "/bare", plugins=False, skills=False, op=False)
             lines = self.lines_for(config, {k: v for k, v in env.items() if k != "CLAUDE_CONFIG_DIR"}, bare)
             self.assertEqual(lines["quota"], "off: disabled: plugin quota is not present at /opt/data/plugins/quota")
-            self.assertTrue(lines["disk-cleanup"].startswith("off: disabled: plugin disk-cleanup is not present"))
+            self.assertNotIn("disk-cleanup", lines)
             self.assertTrue(lines["shared-skill-pack"].startswith(
                 "off: disabled: Hermes finds no skills in /opt/data/skills/switchroom-shared"), lines["shared-skill-pack"])
             self.assertEqual(lines["secrets-connect"], "off: using the env file: the op CLI is not at /usr/local/bin/op")

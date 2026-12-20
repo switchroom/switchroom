@@ -3,8 +3,8 @@
 #
 #   recipes: [perplexity-search]
 #
-# It adds the reviewed web-search default: the search-only Perplexity provider
-# (docs/perplexity.md) when PERPLEXITY_API_KEY is set in the agent's own env
+# It adds the reviewed web-search default: the Perplexity provider Hermes
+# bundles (docs/perplexity.md) when PERPLEXITY_API_KEY is set in the agent's own env
 # file (or 1Password). Without the key, or without this recipe, Hermes keeps
 # its own web backend. An agent turns it off with `web-search: false` under
 # defaults: in its agents/<name>.yaml.

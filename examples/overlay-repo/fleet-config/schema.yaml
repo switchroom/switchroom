@@ -53,7 +53,6 @@ managed_leaves:
   model.default: str
   model.provider: str
   plugins.enabled: list[str]
-  plugins.config.disk-cleanup: dict
   plugins.entries.claude-account-connectors.settings: dict
   plugins.entries.linear.settings: dict
   prompt_caching.cache_ttl: str

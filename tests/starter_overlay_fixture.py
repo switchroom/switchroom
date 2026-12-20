@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERMES_HOME = "/opt/data"
 SKILL_PACK = "/opt/data/skills/switchroom-shared"
-PLUGINS = (("opt/hermes/plugins", "security-guidance"), ("opt/hermes/plugins", "disk-cleanup"),
+PLUGINS = (("opt/hermes/plugins", "security-guidance"),
            ("opt/data/plugins", "quota"), ("opt/data/plugins", "hermes-session-reset-policy"))
 # The shape Claude Code writes on login; the values are placeholders.
 CLAUDE_LOGIN = {"claudeAiOauth": {"accessToken": "synthetic-access", "refreshToken": "synthetic-refresh",

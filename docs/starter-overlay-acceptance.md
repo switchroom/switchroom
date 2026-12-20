@@ -320,3 +320,13 @@ accepted writes from that user. That last check exercised the helper alone.
 
 These are filesystem and setup checks. Authenticated chat, model access and
 actual delivery after an upgrade remain separate checks.
+
+## disk-cleanup retired, 20 December 2026
+
+The `disk-cleanup` rows above record the Fleet copy of the plugin, which no
+longer exists. It left the default set on 20 December 2026
+([amendment](../reference/rfcs/default-on-distribution.md)): the starter no
+longer enables it, and Hermes' own bundled plugin stays off, as Hermes ships
+it. The `web-search` rows still hold, with Hermes' bundled Perplexity provider
+in place of the Fleet's search-only copy. Neither change was re-run in a real
+container.

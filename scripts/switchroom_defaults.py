@@ -62,7 +62,6 @@ REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "quota": (),
     "session-reset-policy": (),
     "security-guidance": (),
-    "disk-cleanup": (),
     "shared-skill-pack": (),
 }
 # Unattended approvals (docs/unattended-approvals.md). The doctrine pins cron
@@ -92,8 +91,6 @@ CODING_CLI_LOGINS: dict[str, tuple[str | None, str, str]] = {
 }
 BUNDLED_PLUGINS = "/opt/hermes/plugins"
 OP_BINARY = "/usr/local/bin/op"
-DISK_CLEANUP_MODE = "report_only"
-DISK_CLEANUP_MANUAL_DELETE = "plugins.config.disk-cleanup.allow_manual_delete"
 SESSION_RESET_MODES = frozenset({"idle", "daily", "both"})
 # Plugin each default needs on disk inside the container, for --check-files:
 # (directory the plugin lives in, relative to "bundled" or "user" plugins).
@@ -101,7 +98,6 @@ PLUGIN_PROBES: dict[str, tuple[str, str]] = {
     "quota": ("user", "quota"),
     "session-reset-policy": ("user", "hermes-session-reset-policy"),
     "security-guidance": ("bundled", "security-guidance"),
-    "disk-cleanup": ("bundled", "disk-cleanup"),
 }
 # Defaults whose credential is a file inside the agent container: (env var,
 # file relative to the directory it names or "" for the file it names itself,
@@ -748,14 +744,6 @@ def load_defaults(config_dir: Path, schema: Mapping[str, str], contract: list[di
         if leaf in shared:
             raise DefaultsError(f"defaults.yaml remove_leaves: {leaf} is also set in values")
     order = {default_id: index for index, default_id in enumerate(contract_ids)}
-    # The shared defaults must never opt every agent into manual deletion;
-    # only one agent's own file may set it, and the setup check warns.
-    for label, leaves in [("values", shared)] + [
-            (f"defaults.{default_id}.{kind}", entry[kind])
-            for default_id, entry in parsed.items() for kind in ("values", "off_values")]:
-        if manual_delete_allowed(_unflatten(leaves)):
-            raise DefaultsError(f"defaults.yaml {label}: {DISK_CLEANUP_MANUAL_DELETE} may only be set "
-                                "in one agent's own file")
     return {"values": shared, "granted_providers": granted, "remove_leaves": removed, "recipes": recipes,
             "defaults": dict(sorted(parsed.items(), key=lambda item: order[item[0]]))}
 
@@ -1095,9 +1083,8 @@ def render(config_dir: Path, agent: str, environ_names: Iterable[str], contract_
         leaves.pop(path, None)
         provenance.pop(path, None)
     config = _unflatten(leaves)
-    for problem in (disk_cleanup_problem(config), hosted_speech_problem(config)):
-        if problem:
-            raise DefaultsError(problem)
+    if problem := hosted_speech_problem(config):
+        raise DefaultsError(problem)
     return Rendered(agent, config, leaves, decisions, provenance, plan_decisions, role_decisions,
                     preserved=preserved, removed=list(defaults["remove_leaves"]))
 
@@ -1185,7 +1172,6 @@ def configured_on(default_id: str, config: Mapping[str, Any]) -> bool | None:
         "quota": lambda: "quota" in plugins,
         "session-reset-policy": lambda: "hermes-session-reset-policy" in plugins,
         "security-guidance": lambda: "security-guidance" in plugins,
-        "disk-cleanup": lambda: "disk-cleanup" in plugins,
         "shared-skill-pack": lambda: _skill_pack(config) is not None,
     }
     check = checks.get(default_id)
@@ -1205,29 +1191,6 @@ def _skill_pack(config: Mapping[str, Any]) -> str | None:
 def _connect_provides(config: Mapping[str, Any]) -> list[str]:
     value = _get(config, CONNECT_PROVIDES_LEAF)
     return [n for n in value if isinstance(n, str) and ENV_NAME.fullmatch(n)] if isinstance(value, list) else []
-
-
-def disk_cleanup_problem(config: Mapping[str, Any]) -> str | None:
-    """A problem when disk-cleanup is on but could delete files at session end.
-
-    The plugin treats a missing setting as its historical ``cleanup`` mode, so
-    the starter overlay must always render ``report_only`` next to it.
-    """
-    if "disk-cleanup" not in _plugins(config):
-        return None
-    if _get(config, "plugins.config.disk-cleanup.session_end_mode") != DISK_CLEANUP_MODE:
-        return ("disk-cleanup is on without plugins.config.disk-cleanup.session_end_mode: report_only; "
-                "it would delete files at session end")
-    return None
-
-
-def manual_delete_allowed(config: Mapping[str, Any]) -> bool:
-    """Whether a config lets chat users run the deleting /disk-cleanup quick and deep.
-
-    The Fleet copy of the plugin refuses them in report_only unless this is
-    exactly true (plugins/disk-cleanup/UPSTREAM.json, manual-delete-guard).
-    """
-    return _get(config, DISK_CLEANUP_MANUAL_DELETE) is True
 
 
 def hosted_speech_problem(config: Mapping[str, Any]) -> str | None:
@@ -1782,9 +1745,6 @@ def diagnose(config: Mapping[str, Any], environ: Mapping[str, str], contract_pat
             # On. Without --check-files a file-backed default rendered on is
             # trusted: the renderer only turns one on after seeing its file.
             decision = Decision(True)
-        if default_id == "disk-cleanup" and state and manual_delete_allowed(config):
-            extra.append(f"warning: disk-cleanup: {DISK_CLEANUP_MANUAL_DELETE} is true; any allowed chat "
-                         "user can run /disk-cleanup quick or deep, which delete tracked files")
         decisions[default_id] = decision
         extras[default_id] = extra
     for entry in entries:
@@ -1812,8 +1772,6 @@ def diagnose(config: Mapping[str, Any], environ: Mapping[str, str], contract_pat
                 problems.append(f"model provider {provider} is not in the granted list")
     if _get(config, "gateway.multiplex_profiles") is True:
         problems.append("gateway.multiplex_profiles is true; each agent must run its own gateway")
-    if cleanup := disk_cleanup_problem(config):
-        problems.append(cleanup)
     if speech := hosted_speech_problem(config):
         problems.append(speech)
     if isinstance(_get(config, "skills.external_dirs"), list):

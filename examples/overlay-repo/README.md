@@ -52,11 +52,10 @@ the reviewed set from `contracts/plugins.json`:
 | `linear` | Linear plugin with a token file, bound to the app's user and workspace IDs ([Linear setup](../../docs/linear-setup.md) steps 4 and 5) | `LINEAR_TOKEN_FILE`, `LINEAR_VIEWER_ID` or `LINEAR_ORGANIZATION_ID` unset, or the token file missing or not checked |
 | `voice` | Kokoro voice replies. The CPU server has no transcription; the GPU sidecar adds it ([docs/sidecars.md](../../docs/sidecars.md)) | `HERMES_KOKORO_SIDECAR_URL` or `HERMES_KOKORO_SIDECAR_TOKEN` unset, or the sidecar does not answer or was not checked: text-only, no hosted speech |
 | `honcho-memory` | `memory.provider: honcho` | `HONCHO_BASE_URL` unset |
-| `web-search` | Perplexity search, opt-in: only with `recipes: [perplexity-search]` ([recipe](../../recipes/perplexity-search/)) | the recipe is not layered, or `PERPLEXITY_API_KEY` unset |
+| `web-search` | Hermes' bundled Perplexity search, opt-in: only with `recipes: [perplexity-search]` ([recipe](../../recipes/perplexity-search/)) | the recipe is not layered, or `PERPLEXITY_API_KEY` unset |
 | `quota` | the quota plugin, pinned in `vendor.lock.json` | never (not fetched: absent and reported) |
 | `session-reset-policy` | `session_reset` idle after 240 minutes, through the pinned `hermes-session-reset-policy` plugin | never (not fetched: absent and reported) |
 | `security-guidance` | the `security-guidance` plugin in the Hermes image | never |
-| `disk-cleanup` | `plugins/disk-cleanup` with `session_end_mode: report_only` | never (not fetched: absent and reported) |
 | `shared-skill-pack` | `skills/` mounted read-only at `/opt/data/skills/switchroom-shared`, inside the skills directory Hermes searches | never (not fetched, or the agent cannot write its own skills directory: reported) |
 
 A default whose variable is not set is rendered off, so the agent still
@@ -107,19 +106,10 @@ Notes on the newer defaults:
 - **Quota.** The [quota plugin](https://github.com/mekenthompson/hermes-quota-plugin)
   (MIT, a public fork of `rarf/hermes-quota-plugin`), pinned by commit. It
   makes no model calls; its optional Agent Monitor stays off.
-- **Disk cleanup.** The plugin treats a missing mode as `cleanup`, so the
-  renderer refuses a config without `report_only` and the setup check flags it
-  as a problem. At session end it only counts candidates. The plugin also
-  registers `/disk-cleanup quick` and `/disk-cleanup deep`, gateway slash
-  commands any allowed chat user can run, which delete tracked files
-  upstream. The Fleet copy has a small recorded patch
-  (`plugins/disk-cleanup/UPSTREAM.json`) that refuses both, deleting nothing,
-  unless `plugins.config.disk-cleanup.allow_manual_delete: true` is set. The
-  starter defaults never set it and the renderer refuses it in
-  `defaults.yaml`. One agent's own file may set it; the setup check then
-  prints a `warning:` line. The model has no tool for either command. The
-  plugin is mounted from `vendor/`, so if that was never fetched it is
-  absent and the setup check reports it.
+- **Disk cleanup.** Not a starter default. Hermes bundles its own opt-in
+  `disk-cleanup` plugin, which deletes tracked ephemeral files at session end;
+  the starter leaves it off, as Hermes does. To use it, add `disk-cleanup` to
+  one agent's `plugins.enabled`; Switchroom no longer ships a modified copy.
 - **Nous Portal.** Models only. `compose.yaml` sets
   `TOOL_GATEWAY_DOMAIN: invalid` for every agent so a Nous login never routes
   a tool to the Nous Tool Gateway; the `nous` plan stays off without it.
@@ -313,7 +303,7 @@ only to see that a login exists. `secrets/` and `vendor/` are in `.gitignore`.
 The setup check prints `<default>: on` or `<default>: off: <reason>` for every
 default in the contract. Missing credentials are reported, not fatal: it exits
 0. It exits 1 for a failed workspace write or a contract problem, such as a provider outside
-`--granted` or disk cleanup in a deleting mode. Inside the agent container, add
+`--granted`. Inside the agent container, add
 `--check-files` to also require the login files, the mounted plugins, the skill
 pack and the 1Password mapping. That mode adds one `coding-clis.<cli>` line per
 CLI; a login file is evidence of a login, not proof that it still works.

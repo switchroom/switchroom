@@ -32,7 +32,6 @@ REVIEWED_DEFAULTS = [
     "quota",
     "session-reset-policy",
     "security-guidance",
-    "disk-cleanup",
     "shared-skill-pack",
 ]
 REVIEWED_OPT_IN = ["agent-to-agent", "artifact-publishing", "coding-plans", "openrouter", "perplexity-search",
@@ -45,7 +44,6 @@ DEFAULT_COMPONENTS = {
     "linear",
     "voice-provider",
     "web-provider",
-    "perplexity-web-provider",
     "camofox",
     "camoufox-desktop",
 }
@@ -55,7 +53,7 @@ OPT_IN_COMPONENTS: set[str] = set()
 # Proven in real containers: docs/starter-overlay-acceptance.md.
 SHIPPED: set[str] = {
     "doctrine-config", "gateway-per-agent", "quota", "session-reset-policy",
-    "security-guidance", "disk-cleanup", "honcho-memory",
+    "security-guidance", "honcho-memory",
     "voice", "shared-skill-pack",
 }
 GRANTED_BILLING = {"none", "principal_plan_login", "operator_supplied_key"}
@@ -126,7 +124,6 @@ class DefaultOnContractTests(unittest.TestCase):
         self.assertIs(by_id["claude-subscription-directsdk"]["default_model_provider"], True)
         self.assertEqual(by_id["claude-subscription-directsdk"]["upstream_label"], "experimental")
         self.assertEqual(by_id["claude-acp-connectors"]["qualification"], "read_only")
-        self.assertEqual(by_id["disk-cleanup"]["mode"], "report_only")
         self.assertEqual(
             sum(1 for d in by_id.values() if d.get("default_model_provider")), 1
         )

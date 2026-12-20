@@ -237,10 +237,9 @@
         "id": "web-search",
         "status": "planned",
         "starter_overlay": "opt_in",
-        "summary": "Web search through the search-only Perplexity provider. Opt-in: on only when the perplexity-search recipe is layered and its key exists.",
+        "summary": "Web search through Hermes' own bundled Perplexity provider (web/perplexity in the image; search plus query-relevant page snippets for extract). Opt-in: on only when the perplexity-search recipe is layered and its key exists.",
         "covers": [
-          "web-provider",
-          "perplexity-web-provider"
+          "web-provider"
         ],
         "credential": {
           "kind": "optional_operator_key"
@@ -341,29 +340,6 @@
         }
       },
       {
-        "id": "disk-cleanup",
-        "status": "shipped",
-        "starter_overlay": "configured",
-        "summary": "Disk cleanup in report-only mode: tracks ephemeral files and reports them at session end, never deleting; the deleting quick and deep slash commands are refused unless an agent opts in with allow_manual_delete.",
-        "covers": [],
-        "credential": {
-          "kind": "none"
-        },
-        "degrade": {
-          "when": "never_missing",
-          "behaviour": "always_on"
-        },
-        "billing": "none",
-        "blocks_agent_start": false,
-        "mode": "report_only",
-        "source": {
-          "vendored": true,
-          "license": "MIT",
-          "distribution": "public_plugin",
-          "path": "plugins/disk-cleanup"
-        }
-      },
-      {
         "id": "shared-skill-pack",
         "status": "shipped",
         "starter_overlay": "configured",
@@ -436,19 +412,6 @@
       "default_role": "default",
       "conditions": [
         "generic_configuration",
-        "independent_tests",
-        "license_review",
-        "no_deployment_identity"
-      ]
-    },
-    {
-      "id": "perplexity-web-provider",
-      "target": "standalone_public_plugin",
-      "default_enabled": false,
-      "default_role": "default",
-      "conditions": [
-        "generic_configuration",
-        "search_only",
         "independent_tests",
         "license_review",
         "no_deployment_identity"
