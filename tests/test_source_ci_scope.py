@@ -55,7 +55,6 @@ class SourceSelectionTests(unittest.TestCase):
             ('tests/test_linear_specialist_authorization.py', 'tests/test_linear_native_input_seam.py'),
             ('tests/test_linear_native_input_seam.py', 'tests/test_linear_native_delivery_seam.py'),
             ('tests/test_linear_native_delivery_seam.py', 'tests/test_linear_native_worker_delivery_seam.py'),
-            ('tests/test_linear_status_follows_work_scenarios.py', 'tests/test_linear_worker_progress_scenarios.py'),
             ('tests/test_linear_content_actions.py', 'tests/test_linear_native_frontdoor_scenarios.py'),
             ('tests/test_claude_acp_connector_hydration.py', 'tests/test_claude_acp_wire.py'),
         ):
@@ -280,7 +279,7 @@ class FastLaneTests(unittest.TestCase):
         # alone or mixed with an allowlisted file; so does any file not on the list.
         for name in ('__init__.py', 'plugin.yaml', 'oauth.py', 'guard.py', 'transport.py', 'api.py', 'bridge.py',
                      'handoff.py', 'origin.py', 'origin_provider.py', 'origin_state.py', 'native_store.py',
-                     'native_input.py', 'chat.py', 'cleanup.py', 'worker_progress.py', 'work.py', 'store.py',
+                     'native_input.py', 'chat.py', 'cleanup.py', 'work.py', 'store.py',
                      'ops.py', 'diag.py', 'credentials2.py'):
             with self.subTest(name=name):
                 self.assertEqual(self.select('plugins/linear/' + name)['deferred_on_pr'], [])
