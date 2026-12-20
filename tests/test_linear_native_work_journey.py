@@ -286,7 +286,7 @@ def _child(mode):
                         snapshot = json.loads(inspected.stdout)
                         assert snapshot["task"]["status"] == "running"
                         blocked = subprocess.run(command + ["block", task_id, "operator handoff checkpoint preserved",
-                            "--kind", "needs_input", "--expected-event-id", str(snapshot["latest_event_id"])],
+                            "--kind", "needs_input"],
                             env=env, capture_output=True, text=True, timeout=25)
                         assert blocked.returncode == 0, blocked.stdout + blocked.stderr
                     else:

@@ -566,8 +566,8 @@ class OriginScenarios(unittest.IsolatedAsyncioTestCase):
         from linear_native_db import settle_session_input
         await self.kanban()
         old = (await self.work_current())["reference"]
-        token = kb.list_events(self.board, self.task_id)[-1].id
-        self.assertTrue(kb.block_task(self.board, self.task_id, kind="needs_input", reason="Stop", expected_event_id=token))
+        self.assertEqual(kb.get_task(self.board, self.task_id).status, "running")
+        self.assertTrue(kb.block_task(self.board, self.task_id, kind="needs_input", reason="Stop"))
         with self.assertRaises(transport.Unavailable):
             await self.work_inspected(old)
         settle_session_input(self.db, epoch=self.authority.epoch, admission_id=self.admission,
