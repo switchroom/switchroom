@@ -5421,9 +5421,11 @@ class Bridge:
                 # cursor, not outbox row order, so capture after enqueue cannot skip a checkpoint.
                 adapter = self._binding_adapter(payload['issue_id'])
                 claim = self._current_claim(adapter, adapter.require_task(work['task_id']))
-                marked = adapter.checkpoint_events(work['task_id'])
-                if claim and any(checkpoints.is_checkpoint_event(event, marked) for event in
-                       adapter.history(work['task_id'], max(work['last_event_id'], claim.id))):
+                history = adapter.history(work['task_id'], max(work['last_event_id'], claim.id)) if claim else []
+                # The plugin's own checkpoint marks are read only when a stock comment could be one.
+                marked = (adapter.checkpoint_events(work['task_id'])
+                          if any(event.kind == 'commented' for event in history) else {})
+                if any(checkpoints.is_checkpoint_event(event, marked) for event in history):
                     raise ProjectUpdateDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):
                 raise ProjectUpdateDeferred

@@ -205,6 +205,13 @@ class FakeKanban:
     def history(self, task_id, after_id):
         return [event for event in self.histories.get(task_id, []) if event.id > after_id]
 
+    def checkpoint_events(self, task_id):
+        """Checkpoints the Linear plugin wrote on this synthetic board: none (checkpoints.py)."""
+        return {}
+
+    def checkpoint_text(self, task_id, event_id):
+        return None
+
     def record_completion(self, task, event_id):
         """Seed an explicit synthetic native completion, independently of status."""
         task.current_run_id = task.current_run_id or 1
