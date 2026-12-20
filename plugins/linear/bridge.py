@@ -216,7 +216,8 @@ REPORTING_CONTRACT = """How to work this task:
 6. Finish with kanban_complete. Its summary is the closing note in Linear, in Linear Markdown:
    **Delivered** (what changed), **Evidence** (PR, merged commit, CI, deploy or findings links) and
    **Remaining** (what is left, or "Nothing"). A run without evidence is reported as unfinished.
-   Do not post a separate closing comment.
+   If this task has a repo completion contract (OWNER/REPO), also pass the PR URL
+   (https://github.com/OWNER/REPO/pull/N) as metadata.published_pr. Do not post a separate closing comment.
 7. Name Linear issues and projects as linked text, [HF-123 Short title](https://linear.app/...),
    never a bare key or URL. Keep task ids, board names and run numbers out of Linear.
 8. Wait without sleep loops or watch calls: call kanban_schedule with a reason line
@@ -3965,13 +3966,20 @@ class Bridge:
             return
         marker = f"reporting-contract:{issue_id}:{task_id}"
         intent_key = f"comment:{marker}"
-        saved, first = self.store.native_intent_prepare(intent_key, {
-            "kind": "comment", "issue_id": issue_id, "task_id": task_id, "body": CONTRACT_COMMENT,
-            "profile": adapter.executor_profile, "board": adapter.board or "default", "marker": marker})
-        if saved.get("state") in ("applied", "reconcile"):
+        saved = self.store.native_intent(intent_key)
+        if saved and saved.get("state") in ("applied", "reconcile"):
             return  # delivered, or held for a person to reconcile: never replayed
+        if saved and (saved.get("payload") or {}).get("body") not in (None, CONTRACT_COMMENT):
+            first = False  # an older build's unsettled attempt: look for the text that build sent
+        else:
+            saved, first = self.store.native_intent_prepare(intent_key, {
+                "kind": "comment", "issue_id": issue_id, "task_id": task_id, "body": CONTRACT_COMMENT,
+                "profile": adapter.executor_profile, "board": adapter.board or "default", "marker": marker})
+            if saved.get("state") in ("applied", "reconcile"):
+                return
         author = note_author(marker)
-        existing = [] if first else adapter.find_comment(task_id, CONTRACT_COMMENT, marker, author=author)
+        sent = (saved.get("payload") or {}).get("body") or CONTRACT_COMMENT
+        existing = [] if first else adapter.find_comment(task_id, sent, marker, author=author)
         if len(existing) > 1:
             self.store.native_intent_settle(intent_key, {"state": "reconcile", "reason": "Contract comment outcome is ambiguous"})
             return

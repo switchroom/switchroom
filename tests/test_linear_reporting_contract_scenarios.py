@@ -116,6 +116,50 @@ class ReportingContractScenarios(unittest.TestCase):
         self.fixture.bridge.pump_kanban()
         self.assertEqual(len(contract_comments(self.fixture, task_id)), 1)
 
+    def seed_older_intent(self, task_id, state):
+        # What an older build left: the same intent key with its own contract text.
+        marker = f"reporting-contract:{ISSUE}:{task_id}"
+        key = f"comment:{marker}"
+        old_body = "This task is linked to a Linear issue.\n\nHow to work this task:\n1. Reconcile first. (older text)"
+        adapter = self.fixture.bridge._binding_adapter(ISSUE)
+        self.fixture.store.native_intent_prepare(key, {
+            "kind": "comment", "issue_id": ISSUE, "task_id": task_id, "body": old_body,
+            "profile": adapter.executor_profile, "board": adapter.board or "default", "marker": marker})
+        comment_id = None
+        if state != "lost":
+            comment_id = adapter.comment(task_id, old_body, marker=marker, author=note_author(marker))
+        if state == "applied":
+            self.fixture.store.native_intent_settle(key, {"state": "applied", "comment_id": comment_id})
+        return key, old_body
+
+    def old_copies(self, task_id, old_body):
+        return [c for c in self.fixture.comments(task_id) if c.body == old_body.strip()]
+
+    def test_an_older_delivered_contract_is_not_posted_again(self):
+        task_id = self.tracked()
+        key, old_body = self.seed_older_intent(task_id, "applied")
+        for _ in range(2):
+            self.fixture.bridge.pump_kanban()
+        self.assertEqual(len(self.old_copies(task_id, old_body)), 1)
+        self.assertEqual(contract_comments(self.fixture, task_id), [])
+        self.assertTrue(self.fixture.store.backoff_ready(f"_deliver_contract:{ISSUE}", self.fixture.bridge.clock()))
+
+    def test_an_older_unsettled_contract_that_landed_is_adopted_not_repeated(self):
+        task_id = self.tracked()
+        key, old_body = self.seed_older_intent(task_id, "landed")
+        self.fixture.bridge.pump_kanban()
+        self.assertEqual(len(self.old_copies(task_id, old_body)), 1)
+        self.assertEqual(contract_comments(self.fixture, task_id), [])
+        self.assertEqual(self.fixture.store.native_intent(key)["state"], "applied")
+
+    def test_an_older_unsettled_contract_that_never_landed_sends_the_current_text(self):
+        task_id = self.tracked()
+        key, old_body = self.seed_older_intent(task_id, "lost")
+        self.fixture.bridge.pump_kanban()
+        self.assertEqual(self.old_copies(task_id, old_body), [])
+        self.assertEqual(len(contract_comments(self.fixture, task_id)), 1)
+        self.assertEqual(self.fixture.store.native_intent(key)["state"], "applied")
+
     def test_a_stopped_task_is_left_alone_until_it_runs(self):
         task_id = self.tracked()
         with self.board.conn() as conn:

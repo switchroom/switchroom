@@ -231,8 +231,9 @@ class WorkerPromptTests(unittest.TestCase):
         from hermes_fleet_linear_plugin.bridge import PLAN_HEADING, REPORTING_CONTRACT
         for retired in (PLAN_HEADING, "Plan and progress", "checklist", "plan current", "each time a stage",
                         "when the stage changes", "WITHOUT human_checkpoint", "child issue", "child card",
-                        "read back", "readback", "read it back", "metadata.published_pr", "evidence="):
+                        "read back", "readback", "read it back", "evidence="):
             self.assertNotIn(retired.casefold(), REPORTING_CONTRACT.casefold(), retired)
+        self.assertIn("metadata.published_pr", REPORTING_CONTRACT)  # Core's repo completion contract needs it
         self.assertLess(len(REPORTING_CONTRACT), 2500)  # sent with every worker task
 
 if __name__ == "__main__":
