@@ -32,8 +32,8 @@ env:
   TEST_IMAGE: ghcr.io/switchroom/switchroom:sha-${{ github.sha }}
   # HF-851 layer cache: a moving tag on the newest published digest. Every publish build embeds inline
   # cache metadata, so PR and publish builds import it (cache-from) and a CLI-only change rebuilds just
-  # the CLI layer. The runner keeps the docker driver, which only supports inline cache, not
-  # cache-to type=registry. The tag names no candidate: handoff manifests and pins use the immutable
+  # the CLI layer. The runner uses the docker-container driver (HF-961, memory: see the Buildx step), but the
+  # builds still export inline cache only, not cache-to type=registry. The tag names no candidate: handoff manifests and pins use the immutable
   # digest only, and it is moved after promotion, the CI gate and every scan.
   BUILDCACHE_REF: ghcr.io/switchroom/switchroom:buildcache
   ONEPASSWORD_CLI_IMAGE: docker.io/1password/op@sha256:c10e5bcacebcfe076103a1346db6844b40951ddefb6c9c74b0f54ef7c0892a53
@@ -165,12 +165,19 @@ jobs:
           password: ${{ github.token }}
 
       - name: Set up Docker Buildx
-        # Build straight into the runner's Docker engine. The docker-container driver re-pulled the
-        # multi-GB parent inside BuildKit (~30s), tarred and re-imported the result for load: true
-        # (35-75s) and exported every parent layer to the GHA cache (34-200s/run) to save ~8s of npm ci.
+        # docker-container driver (HF-961). The `docker` driver exports through dockerd's own overlay2
+        # store, and for the ~14.5 GB Fleet child (Agent c531f13e) dockerd buffered the export in RAM:
+        # RSS climbed 0.8 to 14.3 GB in ~90 s of "exporting layers" on the 15.7 GB hosted runner and
+        # the VM was shut down (every PR-path run but one, no buildx error, 100+ GB disk free).
+        # Measured on the same tree, same runner image: docker driver dockerd peak 13-14 GB (killed
+        # or 4 s export on a lucky run); containerd image store dockerd peak 0.3 GB but `docker save`
+        # then fails the scan-fleet-image.py config binding; docker-container driver dockerd peak
+        # 85 MB, BuildKit under 110 MB, build step 4m42s; a 24 GB swapfile survived at 13.3 GB
+        # dockerd RSS but the export took 363 s. BuildKit streams the result into `docker load`, so
+        # the parent is pulled once more inside BuildKit; accepted for memory safety.
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
-          driver: docker
+          driver: docker-container
 
       - name: Set up Python for SPDX schema validation
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -733,12 +740,19 @@ jobs:
           password: ${{ github.token }}
 
       - name: Set up Docker Buildx
-        # Build straight into the runner's Docker engine. The docker-container driver re-pulled the
-        # multi-GB parent inside BuildKit (~30s), tarred and re-imported the result for load: true
-        # (35-75s) and exported every parent layer to the GHA cache (34-200s/run) to save ~8s of npm ci.
+        # docker-container driver (HF-961). The `docker` driver exports through dockerd's own overlay2
+        # store, and for the ~14.5 GB Fleet child (Agent c531f13e) dockerd buffered the export in RAM:
+        # RSS climbed 0.8 to 14.3 GB in ~90 s of "exporting layers" on the 15.7 GB hosted runner and
+        # the VM was shut down (every PR-path run but one, no buildx error, 100+ GB disk free).
+        # Measured on the same tree, same runner image: docker driver dockerd peak 13-14 GB (killed
+        # or 4 s export on a lucky run); containerd image store dockerd peak 0.3 GB but `docker save`
+        # then fails the scan-fleet-image.py config binding; docker-container driver dockerd peak
+        # 85 MB, BuildKit under 110 MB, build step 4m42s; a 24 GB swapfile survived at 13.3 GB
+        # dockerd RSS but the export took 363 s. BuildKit streams the result into `docker load`, so
+        # the parent is pulled once more inside BuildKit; accepted for memory safety.
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
-          driver: docker
+          driver: docker-container
 
       - name: Set up Python for SPDX schema validation
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
