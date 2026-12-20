@@ -2,6 +2,7 @@
 """Run the mounted origin proof with isolation and I/O denial installed before native imports."""
 from __future__ import annotations
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -70,6 +71,15 @@ def main():
         # Core without the flag ignores the attribute.
         import hermes_constants
         hermes_constants._scratch_pruned_once = True
+        # Newer Core runs its boot hook (`hermes_bootstrap`) on first import, and that hook offers
+        # the scratch dir its prune. Core's first import is lazy and lands inside a scenario, whose
+        # own environment points the hook at a scratch root the proof knows nothing about, so the
+        # detached prune child (an external process) trips the guard. Import it here, under the
+        # proof's own environment (TMPDIR is set, so the hook leaves temp alone and the empty home
+        # has no scratch dir to prune), so the import side effect has already run. Core without the
+        # module is unaffected.
+        if importlib.util.find_spec("hermes_bootstrap") is not None:
+            import hermes_bootstrap  # noqa: F401
         from hermes_cli import version_info
         version_info._cached_version_info = version_info.VersionInfo("fixture", "fixture", 0, actual, None, "ci")
         suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern="test_linear_origin*_native.py")

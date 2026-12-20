@@ -88,19 +88,6 @@ RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-sdk-floor.py /opt/hermes/plug
 COPY --chmod=0755 scripts/verify-honcho-plugin-core-seams.py /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes
 
-# PM-managed tools (HF-856). PM's build API writes the pinned closure (versions come from PM's lock in
-# the Agent parent) straight into the immutable store; a runtime ensure() would redirect missing tools
-# into the /opt/data volume. cua-driver backs the computer_use toolset. pnpm is a required package in
-# PM's lock: without it every agent reports "install out of sync (pnpm)". PM publishes facts.json as
-# 0600; it is a non-secret inventory the runtime UID must read (never write) for native discovery.
-# PM keeps its download cache and install state under HERMES_HOME. Run it against a throwaway build
-# home: as root against /opt/data it leaves root-owned cache/installs that UID 1000 cannot write, so
-# every hermes command then fails on boot ("install state is not writable").
-RUN cd /opt/hermes && HERMES_HOME=/tmp/pm-build-home /opt/hermes/.venv/bin/python -c 'from pathlib import Path; from pm.build_operations import prepare_tools; from pm.store import current_target; prepare_tools(["chromium", "cua-driver", "pnpm"], out=Path("/opt/hermes/tools"), target=current_target())' \
-    && rm -rf /tmp/pm-build-home \
-    && chmod 0444 /opt/hermes/tools/facts.json \
-    && test -z "$(find /opt/data -user 0 -print -quit)"
-
 # Bot Desktop and browsers (HF-773). The upstream Bot Screen desktop packages (moved here from the
 # private overlay, HF-550) plus Chromium, so every agent has a screen; nothing starts at
 # boot. No xfce4 metapackage (screensaver/power/polkit). adwaita-icon-theme-legacy: Adwaita 48 ships
@@ -119,11 +106,30 @@ RUN printf '%s\n' 'path-exclude=/usr/lib/chromium/locales/*' \
       dbus-x11 at-spi2-core x11-xserver-utils x11-utils x11-xkb-utils xauth fonts-dejavu-core chromium chromium-l10n \
       adwaita-icon-theme-legacy \
       libdbus-glib-1-2 libegl1 unzip locales \
+      libx11-6 libxcb1 libxext6 libxi6 libxtst6 libxkbcommon0 \
       fonts-liberation fonts-noto-core fonts-noto-color-emoji \
     && sed -i 's/^# *\(en_AU.UTF-8 UTF-8\)/\1/' /etc/locale.gen \
     && locale-gen \
     && test "$(ls /usr/lib/chromium/locales | sort | tr '\n' ' ')" = 'en-GB.pak en-US.pak ' \
     && rm -rf /var/lib/apt/lists/*
+# PM verifies each staged tool by running it. cua-driver (`cua-driver --version`) links X11 client
+# libraries (libX11, libXi, libXtst, libXext, libxcb) and libxkbcommon, so this step must follow the
+# Bot Desktop layer above, which installs them (named explicitly there; they are not left to arrive as
+# a dependency of the desktop packages). Fleet agents ship the driver for computer_use, so the libraries
+# are installed rather than the tool excluded or its verification weakened.
+# PM-managed tools (HF-856). PM's build API writes the pinned closure (versions come from PM's lock in
+# the Agent parent) straight into the immutable store; a runtime ensure() would redirect missing tools
+# into the /opt/data volume. cua-driver backs the computer_use toolset. pnpm is a required package in
+# PM's lock: without it every agent reports "install out of sync (pnpm)". PM publishes facts.json as
+# 0600; it is a non-secret inventory the runtime UID must read (never write) for native discovery.
+# PM keeps its download cache and install state under HERMES_HOME. Run it against a throwaway build
+# home: as root against /opt/data it leaves root-owned cache/installs that UID 1000 cannot write, so
+# every hermes command then fails on boot ("install state is not writable").
+RUN cd /opt/hermes && HERMES_HOME=/tmp/pm-build-home /opt/hermes/.venv/bin/python -c 'from pathlib import Path; from pm.build_operations import prepare_tools; from pm.store import current_target; prepare_tools(["chromium", "cua-driver", "pnpm"], out=Path("/opt/hermes/tools"), target=current_target())' \
+    && rm -rf /tmp/pm-build-home \
+    && chmod 0444 /opt/hermes/tools/facts.json \
+    && test -z "$(find /opt/data -user 0 -print -quit)"
+
 # The dock's Browser launcher names internet-web-browser, which no installed theme ships
 # (AdwaitaLegacy has only web-browser). Alias it to the Chromium icon that launcher opens;
 # hicolor is every theme's fallback.

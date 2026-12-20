@@ -113,6 +113,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Free runner disk for the multi-GB Fleet image
+        # Measured, not assumed (PR #653, Agent 9c72ed31, whose parent grew 4.76 to 5.88 GB; the live
+        # child is ~14.5 GB): without this step the bake stopped silently in "exporting layers" after
+        # ~3 minutes with no buildx error (healthy builds export in under 5 s), on three runs out of
+        # three, although `df` read 88 GB free on a 145 GB root before it. With the step the same tree
+        # baked and scanned green. The free-space figure alone does not explain it, so keep the df
+        # before/after lines as the record. Drops preinstalled toolchains this job never uses.
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Validate immutable Agent handoff
         id: agent
         run: |
@@ -680,6 +693,19 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Free runner disk for the multi-GB Fleet image
+        # Measured, not assumed (PR #653, Agent 9c72ed31, whose parent grew 4.76 to 5.88 GB; the live
+        # child is ~14.5 GB): without this step the bake stopped silently in "exporting layers" after
+        # ~3 minutes with no buildx error (healthy builds export in under 5 s), on three runs out of
+        # three, although `df` read 88 GB free on a 145 GB root before it. With the step the same tree
+        # baked and scanned green. The free-space figure alone does not explain it, so keep the df
+        # before/after lines as the record. Drops preinstalled toolchains this job never uses.
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Revalidate immutable Agent handoff
         run: |

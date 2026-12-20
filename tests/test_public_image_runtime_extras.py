@@ -20,6 +20,18 @@ class ImageRuntimeExtrasTests(unittest.TestCase):
         self.assertIn('prepare_tools(["chromium", "cua-driver", "pnpm"]', DOCKERFILE)
         self.assertIn("chmod 0444 /opt/hermes/tools/facts.json", DOCKERFILE)
 
+    def test_cua_driver_libraries_are_installed_before_pm_verifies_the_tool(self) -> None:
+        # PM runs `cua-driver --version` while staging; the binary links X11 client libraries the
+        # Agent parent lacks. The one apt layer must install them ahead of the PM step, and the
+        # tool must stay in the prepared set (never skipped to make the build pass).
+        pm_step = DOCKERFILE.index("prepare_tools(")
+        apt_install = DOCKERFILE.index("apt-get -o Acquire::Retries=3 install")
+        self.assertLess(apt_install, pm_step)
+        layer = DOCKERFILE[apt_install:DOCKERFILE.index("rm -rf /var/lib/apt/lists/*", apt_install)]
+        for lib in ("libx11-6", "libxcb1", "libxext6", "libxi6", "libxtst6", "libxkbcommon0"):
+            self.assertRegex(layer, rf"\b{lib}\b")
+        self.assertIn('"cua-driver"', DOCKERFILE[pm_step:pm_step + 200])
+
     def test_pm_build_leaves_no_root_owned_state_on_the_profile_home(self) -> None:
         # Root-owned PM cache/installs under /opt/data make every hermes command fail as UID 1000.
         step = next(line for line in DOCKERFILE.splitlines() if "prepare_tools(" in line)
