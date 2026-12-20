@@ -11,7 +11,7 @@
     "CHANGELOG.md": "2a668da9f00787ac16725ec5de98e1b676ce63fb571b8bd4b1071fc3ffb9bd75",
     "LICENSE": "f26e906c042707a257816cf8a0396556b596be540b8add290132b8d72c080d60",
     "README.md": "315d5ffd389d4b39026c46c103df2bcf7cd67f1463598fb2a2fd28921ccc8d65",
-    "__init__.py": "c65d98feeba5d46725842b74c9b9b58cde094fbe15e3436521542983914e75dd",
+    "__init__.py": "48fdb3aceeba47e43b1afc1a06dd076e7232ad76a1f8a07402f45fe8848aa45d",
     "admission.py": "7dd3934ba9606700211a9695c6150870affe9712accc193d74222dd5a5ff5afb",
     "assets/card.png": "14548a1d57e6820daf124bf0646380b1d0fe20c0eb698964d87036186f21e562",
     "assets/hero-technohellenic.png": "54cce1379348091e3efb363a005a60c00ee4ec90cda745e8f09f9dd6e357d7a3",
@@ -211,14 +211,6 @@
         "directsdk_setup.py"
       ],
       "upstream_candidate": true
-    },
-    {
-      "id": "defer-prompt-cache-spec",
-      "description": "0.5.6 declares profile.prompt_cache_spec = 'anthropic_spec', which only does anything on a core with hermes-agent#163323 (prompt_caching.declared_cache_spec); the pinned core lacks it. The assignment is commented out inside one marked block in __init__.py. Restore the upstream line (drop the marker comments and the leading '# ') once the core carries #163323; the plugin test skips itself on a core without it.",
-      "files": [
-        "__init__.py"
-      ],
-      "upstream_candidate": false
     }
   ],
   "tree_sha256": "827a0f284a1363a1f16612525ee5f0ae6c4e175ae02d8f48ec9d0de926d5dd9f",
