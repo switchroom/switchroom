@@ -113,6 +113,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Free runner disk for the multi-GB Fleet image
+        # The built child is ~15 GB, the Agent parent ~6 GB, and the scan exports the image again as a
+        # tar. The hosted runner's root disk cannot hold all three once the parent grew (Agent
+        # 9c72ed31 added ~1.1 GB): the build died silently while exporting layers. Drop preinstalled
+        # toolchains this job never uses; nothing here touches the workspace, Docker or the scan inputs.
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Validate immutable Agent handoff
         id: agent
         run: |
@@ -680,6 +691,17 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Free runner disk for the multi-GB Fleet image
+        # The built child is ~15 GB, the Agent parent ~6 GB, and the scan exports the image again as a
+        # tar. The hosted runner's root disk cannot hold all three once the parent grew (Agent
+        # 9c72ed31 added ~1.1 GB): the build died silently while exporting layers. Drop preinstalled
+        # toolchains this job never uses; nothing here touches the workspace, Docker or the scan inputs.
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Revalidate immutable Agent handoff
         run: |
