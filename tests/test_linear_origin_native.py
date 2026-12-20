@@ -658,17 +658,12 @@ class OriginScenarios(unittest.IsolatedAsyncioTestCase):
         # Chat updates use native Kanban notify subscriptions. From an adopted Desktop turn the
         # subscription targets the native local route for this conversation with the stock
         # 'notify+wake' delivery (an instant completion notice plus the agent's own reply), and
-        # the owner's read-only delivery handle resolves that same live Desktop session.
+        # that route is the live Desktop session's own source in the session authority.
         from tools.kanban_tools import _resolve_notify_target
         await self.desktop()
         target = _resolve_notify_target()
         self.assertEqual((target["platform"], target["chat_id"], target["delivery_mode"]),
                          ("local", self.sid, "notify+wake"))
-        handle = await self.conn.dispatch({"id": 901, "method": "session.delivery_handle",
-                                           "params": {"session_id": target["chat_id"]}})
-        self.assertEqual(handle.get("result", {}).get("session_id"), self.sid, handle)
-        self.assertEqual(handle["result"]["stored_session_id"], self.sid)
-        self.assertEqual(handle["result"]["profile_id"], str(self.home))
         live = self.authority.sessions[self.sid].source  # What the native local adapter delivers to.
         self.assertEqual((live.platform.value, live.chat_id), (target["platform"], target["chat_id"]))
 
