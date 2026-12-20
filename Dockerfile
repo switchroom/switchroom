@@ -88,6 +88,18 @@ RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-sdk-floor.py /opt/hermes/plug
 COPY --chmod=0755 scripts/verify-honcho-plugin-core-seams.py /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes
 
+# cua-driver's dynamic libraries. PM verifies each staged tool by running `cua-driver --version` at
+# build time, and the Linux binary links X11 client libraries (libX11, libXi, libXtst, libXext,
+# libxcb) plus libxkbcommon that the Agent parent does not carry, so without them the build stops with
+# "error while loading shared libraries: libXtst.so.6". They must exist before the PM step below, which
+# runs ahead of the Bot Desktop packages. Fleet agents do ship the driver (computer_use needs it and
+# the Bot Desktop gives it an X11 display), so the libraries are installed rather than the tool being
+# excluded or its verification weakened. Names are those `ldd cua-driver` reports for the pinned release.
+RUN apt-get -o Acquire::Retries=3 update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+      libx11-6 libxcb1 libxext6 libxi6 libxtst6 libxkbcommon0 \
+    && rm -rf /var/lib/apt/lists/*
+
 # PM-managed tools (HF-856). PM's build API writes the pinned closure (versions come from PM's lock in
 # the Agent parent) straight into the immutable store; a runtime ensure() would redirect missing tools
 # into the /opt/data volume. cua-driver backs the computer_use toolset. pnpm is a required package in
