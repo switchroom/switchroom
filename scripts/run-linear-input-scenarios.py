@@ -66,7 +66,8 @@ def main():
             # (owner_stop_notice, SessionAuthority._runs_own_agent); gateway.run re-exports them
             # from gateway.session_state. An import of gateway.run therefore loads a stand-in
             # holding exactly those objects (sentinel identity kept), never the real
-            # gateway/model bootstrap: every other gateway.run name still fails to import.
+            # gateway/model bootstrap: any other gateway.run name is denied and recorded as a
+            # violation, exactly as importing the real module was before.
             STOCK_CONSTANTS = {
                 "_INTERRUPT_REASON_GATEWAY_RESTART": "_INTERRUPT_REASON_GATEWAY_RESTART",
                 "_INTERRUPT_REASON_GATEWAY_SHUTDOWN": "_INTERRUPT_REASON_GATEWAY_SHUTDOWN",
@@ -89,6 +90,13 @@ def main():
                 for name, source in self.STOCK_CONSTANTS.items():
                     if hasattr(session_state, source):
                         setattr(module, name, getattr(session_state, source))
+
+                def deny_other(name):
+                    if name.startswith("__") and name.endswith("__"):
+                        raise AttributeError(name)
+                    guard.deny("gateway/model bootstrap import: gateway.run." + name)
+
+                module.__getattr__ = deny_other
 
         sys.meta_path.insert(0, NoGatewayBootstrap())
         sys.path.insert(0, str(source))
