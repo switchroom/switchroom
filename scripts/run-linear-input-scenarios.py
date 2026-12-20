@@ -62,10 +62,33 @@ def main():
         guard.install()
 
         class NoGatewayBootstrap:
+            # Stock Core settlement and Stop read three constants lazily from gateway.run
+            # (owner_stop_notice, SessionAuthority._runs_own_agent); gateway.run re-exports them
+            # from gateway.session_state. An import of gateway.run therefore loads a stand-in
+            # holding exactly those objects (sentinel identity kept), never the real
+            # gateway/model bootstrap: every other gateway.run name still fails to import.
+            STOCK_CONSTANTS = {
+                "_INTERRUPT_REASON_GATEWAY_RESTART": "_INTERRUPT_REASON_GATEWAY_RESTART",
+                "_INTERRUPT_REASON_GATEWAY_SHUTDOWN": "_INTERRUPT_REASON_GATEWAY_SHUTDOWN",
+                "_AGENT_PENDING_SENTINEL": "AGENT_PENDING_SENTINEL",
+            }
+
             def find_spec(self, fullname, path=None, target=None):
-                if fullname in {"gateway.run", "run_agent"}:
+                if fullname == "gateway.run":
+                    return util.spec_from_loader(fullname, self)
+                if fullname == "run_agent":
                     guard.deny("gateway/model bootstrap import: " + fullname)
                 return None
+
+            def create_module(self, spec):
+                return None
+
+            def exec_module(self, module):
+                from gateway import session_state
+                module.__linear_seam_stand_in__ = True
+                for name, source in self.STOCK_CONSTANTS.items():
+                    if hasattr(session_state, source):
+                        setattr(module, name, getattr(session_state, source))
 
         sys.meta_path.insert(0, NoGatewayBootstrap())
         sys.path.insert(0, str(source))
