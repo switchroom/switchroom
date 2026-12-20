@@ -54,6 +54,8 @@ ACTIONS = frozenset({
     "session.note", "session.resume", "notify.sub",
     # a person closed the issue in Linear: its unfinished work was stopped and archived, then released (HF-917)
     "work.closed",
+    # a worker's checkpoint line sent to a Telegram or Slack chat following the card (checkpoints.py)
+    "checkpoint.send",
 })
 OUTCOMES = frozenset({
     "received", "routed", "ignored", "deduped", "stale", "queued", "applied", "refused",

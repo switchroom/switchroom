@@ -21,6 +21,10 @@ MIN_BACKOFF, MAX_BACKOFF, GIVE_UP_AFTER = 60.0, 3600.0, 86_400.0
 # A guard-deferred outbox row keeps two quick retries (the native state it waits for is usually
 # captured within a tick), then waits 30 s doubling to 30 min instead of re-reading Linear every tick.
 GUARD_FREE_DEFERS, GUARD_MIN_BACKOFF, GUARD_MAX_BACKOFF = 2, 30.0, 1800.0
+def retry_delay(attempts: int) -> float:
+    """The outbox's backoff before attempt ``attempts + 1``: 1 min doubling to 1 h."""
+    return min(MIN_BACKOFF * 2 ** (attempts - 1), MAX_BACKOFF)
+CHAT_KEEP = 7 * 86_400.0  # settled chat lines are kept this long, then pruned
 REVIVE_LIMIT, REVIVE_EVERY = 3, 3600.0  # timed-out rows: at most 3 revivals, at most one an hour
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work (
@@ -34,6 +38,11 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS specialist_scope_fence (
   issue_id TEXT PRIMARY KEY, reason TEXT NOT NULL, fenced_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS chat_outbox (
+  id TEXT PRIMARY KEY, checkpoint_id TEXT NOT NULL, board TEXT NOT NULL, task_id TEXT NOT NULL,
+  platform TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+  enqueued_at REAL NOT NULL, last_error TEXT);
 """
 # Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
 RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
@@ -2034,11 +2043,69 @@ class Store:
                            "ELSE json_set(payload, '$.last_error', ?) END, '$.failure_kind', 'timeout') WHERE id = ?",
                            (attempts, error, error, row["id"]))
             return True
-        delay = min(MIN_BACKOFF * 2 ** (attempts - 1), MAX_BACKOFF)
+        delay = retry_delay(attempts)
         with self._tx() as db:
             if not self._row_admitted(db, row["id"]): return False
             db.execute("UPDATE outbox SET attempts = ?, next_at = ? WHERE id = ?", (attempts, now + delay, row["id"]))
         return False
+    # -- chat outbox: checkpoint lines for Telegram and Slack (checkpoints.py) --------------
+    def checkpoint_cursor(self, board: str) -> int:
+        """The newest board comment id already read for checkpoints on ``board``."""
+        with self._tx() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"checkpoint-cursor:{board}",)).fetchone()
+        try:
+            return int(row[0]) if row else 0
+        except (TypeError, ValueError):
+            return 0
+    def queue_chat_lines(self, board: str, lines: list[dict[str, Any]], *, cursor: int, at: float) -> int:
+        """Queue each line once (its id is checkpoint and chat) and move the board cursor, together."""
+        queued = 0
+        with self._tx() as db:
+            for line in lines:
+                queued += db.execute(
+                    "INSERT OR IGNORE INTO chat_outbox (id, checkpoint_id, board, task_id, platform, chat_id, thread_id, "
+                    "body, next_at, enqueued_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (line["id"], line["checkpoint_id"], board, line["task_id"], line["platform"], line["chat_id"],
+                     line["thread_id"], line["body"], at, at)).rowcount
+            db.execute("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (f"checkpoint-cursor:{board}", str(int(cursor))))
+            db.execute("DELETE FROM chat_outbox WHERE state != 'pending' AND enqueued_at < ?", (at - CHAT_KEEP,))
+        return queued
+    def due_chat_lines(self, now: float, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Due unsent lines, oldest first; a chat's later line waits for its earlier one."""
+        with self._tx() as db:
+            rows = db.execute(
+                "SELECT * FROM chat_outbox o WHERE o.state='pending' AND o.next_at <= ? AND o.rowid = ("
+                "SELECT MIN(p.rowid) FROM chat_outbox p WHERE p.state='pending' AND p.platform=o.platform "
+                "AND p.chat_id=o.chat_id AND p.thread_id=o.thread_id) ORDER BY o.rowid LIMIT ?", (now, limit)).fetchall()
+        return [dict(row) for row in rows]
+    def begin_chat_line(self, row_id: str, now: float) -> int | None:
+        """Record an attempt before the send and schedule the next one; the attempt number, or None.
+
+        None: not pending any more, or given up (24 h after it was queued, as outbox rows). A send that
+        never settles (a restart mid-send) is made again once the recorded backoff has passed."""
+        with self._tx() as db:
+            row = db.execute("SELECT state, attempts, enqueued_at FROM chat_outbox WHERE id=?", (row_id,)).fetchone()
+            if row is None or row["state"] != "pending":
+                return None
+            if now - float(row["enqueued_at"]) >= GIVE_UP_AFTER:
+                db.execute("UPDATE chat_outbox SET state='failed', last_error=COALESCE(last_error, 'gave up') WHERE id=?",
+                           (row_id,))
+                return None
+            attempt = int(row["attempts"]) + 1
+            db.execute("UPDATE chat_outbox SET attempts=?, next_at=? WHERE id=?", (attempt, now + retry_delay(attempt), row_id))
+            return attempt
+    def settle_chat_line(self, row_id: str, error: str | None) -> None:
+        """Sent, or the send failed and the attempt recorded by ``begin_chat_line`` stands."""
+        with self._tx() as db:
+            if error is None:
+                db.execute("UPDATE chat_outbox SET state='sent', last_error=NULL WHERE id=? AND state='pending'", (row_id,))
+            else:
+                db.execute("UPDATE chat_outbox SET last_error=? WHERE id=?", (error[:300], row_id))
+    def chat_line(self, row_id: str) -> dict[str, Any] | None:
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM chat_outbox WHERE id=?", (row_id,)).fetchone()
+        return dict(row) if row else None
     def revive_failed(self, now: float) -> int:
         """After any successful write, give timed-out rows one more try (same client id). A status
         write superseded by a later one for the same issue stays failed, so it cannot land stale.

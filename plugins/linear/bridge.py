@@ -24,6 +24,7 @@ from . import transport
 from . import diag
 from . import acceptance
 from . import waits
+from . import checkpoints
 log = logging.getLogger(diag.LOGGER_NAME)
 class ProjectUpdateDeferred(Exception):
     """The quiet period or another sender moved this batch before publication."""
@@ -205,8 +206,9 @@ REPORTING_CONTRACT = """How to work this task:
    Linear thread included here, and continue from there; never redo an external action that already happened.
 2. Status, progress and your result reach Linear automatically from this task. Do not set status,
    post start, progress or finish comments, or split this work into more issues or tasks.
-3. Comment on the issue only for a milestone a person would act on: kanban_comment with
-   human_checkpoint=true and a new request_id (reuse it on retry), a few plain sentences, no logs or commands.
+3. Send a checkpoint only for a milestone a person would act on: linear_work_reference with action
+   checkpoint, a new UUID id (reuse it on retry) and a body of a few plain sentences, no logs or commands.
+   It becomes the issue comment and reaches every chat following the task.
 4. For a human decision, use clarify when available and wait for the answer; otherwise kanban_block
    with kind needs_input and say exactly what you need. Use kanban_block only for a real human
    question or a missing capability.
@@ -4290,9 +4292,17 @@ class Bridge:
             if note:
                 writes = [self._progress_activity(row, route, "Working", note, ephemeral=True)]
         elif event.kind == "checkpoint":
+            # An older Core's own checkpoint event: Linear only (that Core sends it to chats itself).
             if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
                     and payload["request_id"] and (body := _readable(payload["body"]))):
                 # One record: the regular issue comment. A session thought would repeat it.
+                section = plan_section(body)
+                writes = [plan_note(section) if section else issue_note(body)]
+        elif checkpoints.is_checkpoint_event(event):
+            # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
+            # comment. Its chat lines go out from the chat outbox, linked or not.
+            if isinstance(payload.get("len"), int) and (body := _readable(self._binding_adapter(issue_id).comment_text(
+                    row["task_id"], payload.get("author"), payload["len"], int(event.created_at)))):
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
         elif event.kind == "commented" and task_status != "archived":
@@ -4306,7 +4316,7 @@ class Bridge:
                 if section:
                     writes = [plan_note(section)]
         activity = next((write["content"] for kind, write in writes if kind == "activity"), None)
-        if activity and event.kind != "checkpoint" and not (writes and writes[0][1].get("ephemeral")):
+        if activity and not checkpoints.is_checkpoint_event(event) and not (writes and writes[0][1].get("ephemeral")):
             key = (activity.get("type"), activity.get("body") or activity.get("parameter"))
             if captured.get(key, 0):
                 captured[key] -= 1; writes = []
@@ -5397,7 +5407,7 @@ class Bridge:
                 # cursor, not outbox row order, so capture after enqueue cannot skip a checkpoint.
                 adapter = self._binding_adapter(payload['issue_id'])
                 claim = self._current_claim(adapter, adapter.require_task(work['task_id']))
-                if claim and any(event.kind == 'checkpoint' for event in
+                if claim and any(checkpoints.is_checkpoint_event(event) for event in
                        adapter.history(work['task_id'], max(work['last_event_id'], claim.id))):
                     raise ProjectUpdateDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):
@@ -6163,6 +6173,7 @@ class Bridge:
             failure = exc
         finally:
             self._ingress_path = None
+        checkpoints.deliver(self)  # chat lines of checkpoints on every card; never raises
         try:
             self.flush()
         finally:

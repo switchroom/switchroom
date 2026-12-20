@@ -141,7 +141,7 @@ class LinearPluginUnitTests(unittest.TestCase):
 
     def test_production_file_inventory(self) -> None:
         self.assertEqual(sorted(p.name for p in PLUGIN.iterdir() if p.is_file()),
-                         ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "diag.py", "native_input.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
+                         ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "checkpoints.py", "diag.py", "native_input.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
                           "store.py", "takeover.py", "transport.py", "waits.py", "work.py"])
 
     def test_public_plugins_read_no_fork_only_session_fields(self) -> None:
