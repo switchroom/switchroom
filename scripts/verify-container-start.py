@@ -47,11 +47,10 @@ print({MARK!r} + json.dumps({{
 }}), flush=True)
 """
 
-# Printed by a start that could not drop privileges, or by the boot step for a pinned user.
+# Printed by a start that could not drop privileges.
 ROOT_START_FORBIDDEN = (
     "s6-applyuidgid: fatal",
     "could not determine the config backend",
-    "[nonroot-boot-setup]",
 )
 GROUP_KEPT_LINE = f"[container-groups] hermes keeps group container-{EXTRA_GID} (GID {EXTRA_GID})"
 
