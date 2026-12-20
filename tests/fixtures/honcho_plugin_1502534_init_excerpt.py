@@ -1,4 +1,4 @@
-"""Excerpt of the pinned plastic-labs/honcho hermes-plugin-honcho __init__.py at 0be37c2 (plugin 1.3.1): the
+"""Excerpt of the pinned plastic-labs/honcho hermes-plugin-honcho __init__.py at 1502534 (plugin 1.3.2): the
 first-turn recall waits of HonchoMemoryProvider, verbatim. ``# [...]`` marks elided source."""
 
 from __future__ import annotations

@@ -64,10 +64,10 @@ RUN cd /opt/hermes \
 COPY --chmod=0755 scripts/verify-honcho-runtime.py /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN set -eux; \
-    sha=0be37c2f0b4c4b1b9ee331914259e1ef90ef11c4; \
+    sha=1502534a38ebde5fb5769eaa7c996718c252ba00; \
     archive=/tmp/honcho-plugin.tar.gz; \
     curl -fsSL --retry 3 "https://github.com/plastic-labs/honcho/archive/${sha}.tar.gz" -o "$archive"; \
-    printf '%s  %s\n' "c955f4f45629e9d536c8a4e2f17f64442c17bfdeb31a20b4799657bd9d637a6a" "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' "0ce4f316b21702130f3b03de4a5eb3bd9047ceb630c7b1408a7eb43be163fc77" "$archive" | sha256sum -c -; \
     mkdir -p /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho; \
     tar -xzf "$archive" -C /tmp/honcho-plugin; \
     cp -a "/tmp/honcho-plugin/honcho-${sha}/hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/; \
@@ -90,6 +90,12 @@ COPY scripts/patch-honcho-first-turn-wait.py /tmp/
 RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-first-turn-wait.py /opt/hermes/plugins/memory/honcho \
     && /opt/hermes/.venv/bin/python -c "import py_compile; py_compile.compile('/opt/hermes/plugins/memory/honcho/dialectic.py', doraise=True)" \
     && rm -f /tmp/patch-honcho-first-turn-wait.py
+# Automatic recall asks Honcho about the user's message in the current chat, not a fixed question with no
+# chat named (docs/downstream-patches.md).
+COPY scripts/patch-honcho-recall-query.py /tmp/
+RUN /opt/hermes/.venv/bin/python /tmp/patch-honcho-recall-query.py /opt/hermes/plugins/memory/honcho \
+    && /opt/hermes/.venv/bin/python -c "import py_compile; [py_compile.compile(f'/opt/hermes/plugins/memory/honcho/{n}', doraise=True) for n in ('dialectic.py', 'session_context.py', '__init__.py')]" \
+    && rm -f /tmp/patch-honcho-recall-query.py
 # The plugin imports Agent core modules at load time; fail the bake if the parent Agent lacks one.
 COPY --chmod=0755 scripts/verify-honcho-plugin-core-seams.py /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes

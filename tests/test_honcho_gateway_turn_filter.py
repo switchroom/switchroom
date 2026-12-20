@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests" / "fixtures" / "honcho_plugin_f7dafc6_excerpt.py"
+# The pinned plugin's filter block, verbatim (plugin 1.3.2 at 1502534). Refresh it with the pin.
+FIXTURE = ROOT / "tests" / "fixtures" / "honcho_plugin_1502534_turn_filter_excerpt.py"
 
 _spec = importlib.util.spec_from_file_location(
     "patch_honcho_gateway_turn_filter", ROOT / "scripts" / "patch-honcho-gateway-turn-filter.py")
@@ -52,6 +53,16 @@ WRAPPERS = {
     "internal_footer_tail_trailing_ws": "Some wrapper body\n\n" + FOOTER + "\n",
 }
 
+# Forms the pinned upstream filter (plugin 1.3.2) added; the patched filter must keep every one.
+UPSTREAM_132 = {
+    "sender_prefixed_notice": "[alice] [IMPORTANT: Background process proc_1a2b completed normally (exit code 0).",
+    "async_failed": "[ASYNC DELEGATION FAILED — deleg_1]\nerror",
+    "batched_process_completions": "[IMPORTANT: 3 background processes completed]\n...",
+    "watch_pattern_notice": "[IMPORTANT: Watch-pattern 'ready' matched]\nOutput: ready",
+    "process_heartbeat": "[Background process proc_1a2b heartbeat #4]\nstill running",
+    "cron_output": '[Cronjob "nightly" output — sent by a scheduled job, not the user]\nAll good.',
+}
+
 HUMAN = {
     "plain": "Can you check the deploy status?",
     "empty_ish": "ok",
@@ -78,6 +89,13 @@ class FilterBehaviour(unittest.TestCase):
     def test_each_wrapper_form_is_skipped(self):
         for name, text in WRAPPERS.items():
             with self.subTest(name):
+                self.assertTrue(self.is_internal(text))
+
+    def test_every_upstream_132_form_is_still_skipped(self):
+        old = _load(FIXTURE.read_text(encoding="utf-8"))
+        for name, text in UPSTREAM_132.items():
+            with self.subTest(name):
+                self.assertTrue(old(text), "fixture no longer carries this upstream form")
                 self.assertTrue(self.is_internal(text))
 
     def test_wrapper_behind_memory_context_or_reply_pointer_is_skipped(self):
@@ -107,10 +125,12 @@ class FilterBehaviour(unittest.TestCase):
     def test_unpatched_plugin_missed_the_new_forms(self):
         """Guards the fixture: the pre-patch filter really had the HF-657 gap."""
         old = _load(FIXTURE.read_text(encoding="utf-8"))
-        self.assertTrue(old(WRAPPERS["heartbeat"]))  # plugin 1.3.0 skips heartbeats itself
-        self.assertFalse(old(WRAPPERS["process_completed"]))
+        self.assertTrue(old(WRAPPERS["heartbeat"]))  # the plugin skips heartbeats itself
+        self.assertTrue(old(WRAPPERS["process_completed"]))  # and, since 1.3.2, proc_* notices
         self.assertFalse(old(WRAPPERS["system_continue"]))
         self.assertFalse(old(WRAPPERS["internal_footer_tail"]))
+        self.assertFalse(old("<memory-context>\nrecall\n</memory-context>\n\n" + WRAPPERS["heartbeat"]))
+        self.assertFalse(old(f'[Replying to: "hi"]\n\n{WRAPPERS["system_continue"]}'))
         self.assertTrue(old(WRAPPERS["async_batch_emdash"]))
 
 
@@ -127,6 +147,17 @@ class Patcher(unittest.TestCase):
         source = FIXTURE.read_text(encoding="utf-8").replace("from agent.memory_manager import sanitize_context\n", "")
         with self.assertRaises(SystemExit):
             patcher.patch_source(source)
+
+    def test_fails_closed_when_upstream_changes_its_forms(self):
+        """A pin whose upstream block differs (a new or changed form) must be merged by hand, not overwritten."""
+        fixture = FIXTURE.read_text(encoding="utf-8")
+        for label, source in (
+            ("new form", fixture.replace('    r"A background subagent', '    r"\\[New notice\\]|"\n    r"A background subagent')),
+            ("changed form", fixture.replace("heartbeat #", "heartbeat no.")),
+            ("comment only", fixture.replace("notices included.", "notices too.")),
+        ):
+            with self.subTest(label), self.assertRaises(SystemExit):
+                patcher.patch_source(source)
 
     def test_fails_closed_when_upstream_reshapes_the_helper(self):
         source = FIXTURE.read_text(encoding="utf-8").replace("def _is_internal_gateway_turn(text: str) -> bool:", "def _is_internal_gateway_turn(text: str, *, strict: bool = False) -> bool:")

@@ -7,10 +7,19 @@ internal-notification turns were synced as the human's messages. This script
 replaces the plugin's regex and ``_is_internal_gateway_turn`` with the version
 below. It fails closed when the pinned plugin no longer has the expected block.
 
-Upstream (plastic-labs/honcho 18fe5dd1) later added its own ``[Group chat:`` /
-``[Discussion:`` harness alternative to the same regex. The replacement block keeps
-that alternative, so the result is a strict superset of both upstream's filter and
-the HF-657 wrapper set; the Bot Mode / hosted-room harness turn is dropped whole.
+Upstream keeps adding forms to the same regex (``[Group chat:`` / ``[Discussion:``
+harnesses in 18fe5dd1; in plugin 1.3.2 the ``[sender] `` prefix of a shared session,
+``[ASYNC ... FAILED``, ``proc_*`` process notices and heartbeats, batched process
+completions, watch-pattern notices and cron output). The replacement block carries
+every alternative of the reviewed upstream block, so the result is a strict superset
+of upstream's filter and the HF-657 wrapper set. Because a later pin could add a form
+this copy does not have, the bake stops unless upstream's block is byte-for-byte the
+reviewed one (``_REVIEWED_UPSTREAM_SHA256``): moving the pin means re-merging it here.
+
+Plugin 1.3.2 also asks Hermes (``turn_origin()``) which turns it started and keeps
+only the agent's reply for those; this filter is the textual fallback it calls for
+everything ``turn_origin()`` does not name (heartbeats, continuations, gateway
+notifications behind a footer or a reply pointer).
 
 No structural signal exists: the gateway injects these as plain role=user text
 and ``MemoryManager.sync_all`` forwards only ``turn_author`` (None for them), so
@@ -19,21 +28,33 @@ a wrapper mid-text, or replies to one, is still synced.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from pathlib import Path
 
+# sha256 of upstream's regex-plus-helper block in the pinned plugin (1.3.2, 1502534a). Any other
+# block stops the bake: merge its new alternatives into NEW_BLOCK, then update this hash.
+_REVIEWED_UPSTREAM_SHA256 = "14556f3d425d56c5f1a82444e5e5369f0a2b47b92b444b5ba9e75eb0331f55ae"
+
 NEW_BLOCK = r'''_INTERNAL_GATEWAY_TURN_RE = re.compile(
-    r"^\s*(?:"
-    r"\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE[^\]]*\]|"
+    # A shared session prefixes every turn with "[sender] ", notices included (upstream 1.3.2).
+    r"^\s*(?:\[[^\[\]\n]{1,200}\]\s+)?(?:"
+    r"\[ASYNC (?:DELEGATION )?[A-Z ]*(?:COMPLETE|FAILED)[^\]]*\]|"
     r"\[CONTEXT COMPACTION[^\]]*\]|"
     r"\[CONTEXT SUMMARY\]:?|"
     r"\[PRIOR CONTEXT[^\]]*\]|"
     r"\[Your active task list was preserved across context compression\]|"
-    r"\[Heartbeat\s*[\u2014\u2013-]\s*recurring instruction[^\]]*\]|"
+    r"\[Heartbeat\s*[\u2014\u2013-]\s*recurring instruction|"
+    r"\[IMPORTANT: Background process (?:proc_\w+|\d+) |"
     r"\[IMPORTANT: Background process \S+ (?:matched watch pattern|completed|exited|finished|failed|was killed)[^\n]*|"
+    r"\[IMPORTANT: \d+ background processes completed|"
+    r"\[IMPORTANT: Watch[- ]pattern|"
+    r"\[Background process (?:proc_\w+|\d+) heartbeat #|"
     r"\[System: Continue now\.[^\]]*\]|"
     r"\[(?:Group chat|Discussion):|"
+    # Cron output Hermes admits into Bot Chat as an inbound turn, with no author (upstream #1672).
+    r"\[Cronjob \"[^\n]*\" output\b[^\n]*scheduled job, not the user|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\."
     r")",
@@ -72,9 +93,14 @@ _OLD_BLOCK_RE = re.compile(
 def patch_source(source: str) -> str:
     if "_INTERNAL_NOTIFICATION_FOOTER_RE" in source:
         return source  # already patched
-    new, count = _OLD_BLOCK_RE.subn(lambda _m: NEW_BLOCK, source, count=1)
-    if count != 1:
+    blocks = list(_OLD_BLOCK_RE.finditer(source))
+    if len(blocks) != 1:
         raise SystemExit("honcho plugin: expected _INTERNAL_GATEWAY_TURN_RE block not found; review the pin")
+    block = blocks[0]
+    if hashlib.sha256(block.group(0).encode("utf-8")).hexdigest() != _REVIEWED_UPSTREAM_SHA256:
+        raise SystemExit("honcho plugin: _INTERNAL_GATEWAY_TURN_RE differs from the reviewed upstream block; "
+                         "merge its new forms into the patch and update the hash")
+    new = source[: block.start()] + NEW_BLOCK + source[block.end():]
     if "from agent.memory_manager import sanitize_context" not in new:
         raise SystemExit("honcho plugin: sanitize_context import not found; review the pin")
     return new

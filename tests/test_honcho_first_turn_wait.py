@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 # Byte-for-byte dialectic.py of the plugin revision the Dockerfile pins. To refresh after a pin move:
 # copy hermes-plugin-honcho/dialectic.py from that revision, re-cut the __init__.py excerpt beside it,
-# and update the hash and both file names. The plugin is MIT licensed; honcho_plugin_0be37c2_LICENSE is its notice.
-DIALECTIC = FIXTURES / "honcho_plugin_0be37c2_dialectic.py"
+# and update the hash and both file names. The plugin is MIT licensed; honcho_plugin_1502534_LICENSE is its notice.
+DIALECTIC = FIXTURES / "honcho_plugin_1502534_dialectic.py"
 DIALECTIC_SHA256 = "6ee9dca1a27ec069bda23b9903d3b28a09f5164cc63718c298e3ca18deb0f6ac"
-INIT_EXCERPT = FIXTURES / "honcho_plugin_0be37c2_init_excerpt.py"
+INIT_EXCERPT = FIXTURES / "honcho_plugin_1502534_init_excerpt.py"
 
 _spec = importlib.util.spec_from_file_location(
     "patch_honcho_first_turn_wait", ROOT / "scripts" / "patch-honcho-first-turn-wait.py")
@@ -215,7 +215,7 @@ class Patcher(unittest.TestCase):
 
     def test_dockerfile_patches_the_pinned_plugin_before_the_final_plugin_check(self):
         text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("sha=0be37c2f0b4c4b1b9ee331914259e1ef90ef11c4;", text, "plugin pin moved: refresh the fixtures")
+        self.assertIn("sha=1502534a38ebde5fb5769eaa7c996718c252ba00;", text, "plugin pin moved: refresh the fixtures")
         install = text.index("hermes-plugin-honcho/.")
         run = text.index("patch-honcho-first-turn-wait.py /opt/hermes/plugins/memory/honcho ")
         verify = text.index("verify-honcho-plugin-core-seams.py /opt/hermes/plugins/memory/honcho /opt/hermes")
