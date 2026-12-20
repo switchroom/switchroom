@@ -353,7 +353,7 @@ class PreviousPinTests(unittest.TestCase):
     def test_an_armed_pin_whose_checks_are_green_is_waited_for_not_superseded(self):
         # Its CI finished and it is about to enter the queue: superseding it would let a burst of
         # releases starve every pin. It lands, and this release pins on top of it.
-        for state in ("CLEAN", "UNSTABLE", "BEHIND", "HAS_HOOKS", "UNKNOWN"):
+        for state in ("CLEAN", "BEHIND", "HAS_HOOKS", "UNKNOWN"):
             with self.subTest(state):
                 gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": state})
                 sleeps: list[float] = []
@@ -369,6 +369,74 @@ class PreviousPinTests(unittest.TestCase):
                 self.assertEqual(previous_closes(gh), [])
                 self.assertEqual(previous_arms(gh), [])
                 self.assertEqual(result["status"], "pr-created")
+
+    def test_an_armed_clean_pin_that_never_queues_is_nudged_once_then_superseded(self):
+        # switchroom#560: CLEAN and armed, auto-merge never fired. The opener must not wait for ever.
+        gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "CLEAN"})
+        sleeps: list[float] = []
+        result = self.handoff(gh, sleeps.append)
+        nudges = previous_arms(gh)
+        self.assertEqual(nudges, [["pr", "merge", "--squash", "--match-head-commit", PREVIOUS_HEAD, "-R", REPO, "76"]])
+        # Nudged on the third CLEAN check of the same head, superseded on the eighth.
+        self.assertEqual(sleeps, [mod.PREVIOUS_PIN_SECONDS] * (mod.LANDING_POLLS_BEFORE_SUPERSEDE - 1))
+        nudge_at = next(i for i, (a, _) in enumerate(gh.calls) if a[:2] == ["pr", "merge"])
+        close_at = next(i for i, (a, _) in enumerate(gh.calls) if a[:2] == ["pr", "close"])
+        self.assertLess(nudge_at, close_at)
+        comment = previous_closes(gh)[0][-1]
+        self.assertIn("outside the merge queue", comment)
+        self.assertIn("even after a direct merge request", comment)
+        self.assertEqual(result["status"], "pr-created")
+        self.assertIn("Supersedes #76", next(text for args, text in gh.calls if args[:2] == ["pr", "create"]))
+
+    def test_an_armed_clean_pin_that_the_nudge_puts_in_the_queue_is_left_to_land(self):
+        gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "CLEAN"})
+        sleeps: list[float] = []
+
+        def enqueued():
+            gh.previous_queued = True
+
+        gh.on_previous_arm = enqueued
+
+        def clock(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == mod.LANDING_POLLS_BEFORE_SUPERSEDE + 2:  # it sat in the queue past the bound
+                gh.previous_pins.clear()
+                gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = self.handoff(gh, clock)
+        self.assertEqual(len(previous_arms(gh)), 1)
+        self.assertEqual(previous_closes(gh), [])
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_an_armed_unstable_pin_is_superseded_at_once(self):
+        # A failing check keeps it out of the queue and its own watch fails at once.
+        gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "UNSTABLE"})
+        result = self.handoff(gh, no_sleep(self))
+        self.assertEqual(result["status"], "pr-created")
+        self.assertIn("UNSTABLE", previous_closes(gh)[0][-1])
+        self.assertEqual(previous_arms(gh), [])
+
+    def test_an_armed_pin_stuck_in_another_green_state_is_superseded_after_the_bound(self):
+        gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "UNKNOWN"})
+        sleeps: list[float] = []
+        result = self.handoff(gh, sleeps.append)
+        self.assertEqual(len(sleeps), mod.LANDING_POLLS_BEFORE_SUPERSEDE - 1)
+        self.assertEqual(previous_arms(gh), [])  # only a CLEAN head is handed to the merge
+        self.assertNotIn("direct merge request", previous_closes(gh)[0][-1])
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_the_landing_bound_restarts_when_the_pin_spends_time_in_the_queue(self):
+        gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "UNKNOWN"})
+        sleeps: list[float] = []
+
+        def clock(seconds):
+            sleeps.append(seconds)
+            # Armed for 5 checks, queued for 1, then the queue dropped it back to armed.
+            gh.previous_queued = len(sleeps) == 5
+
+        result = self.handoff(gh, clock)
+        self.assertEqual(len(sleeps), 5 + mod.LANDING_POLLS_BEFORE_SUPERSEDE)
+        self.assertEqual(result["status"], "pr-created")
 
     def test_an_armed_pin_that_turns_green_just_before_the_close_is_left_to_land(self):
         gh = self.older_pin()  # armed, checks running when judged
