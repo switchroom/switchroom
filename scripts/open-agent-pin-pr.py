@@ -15,7 +15,8 @@ Behaviour, in order:
 2. Settle every other open Fleet pin before selecting the base, at once
    rather than after a wait (``resolve_previous_pins``): close an older pin
    that this release contains (strict Agent ancestor, compare API) and that
-   is not in the merge queue, not held by hand and carries only pin files;
+   is not in the merge queue, not armed with green checks, not held by hand,
+   and carries only pin files written by the handoff's own commits;
    open nothing when an open pin already contains this revision; wait only
    for a queued or held pin; fail on unrelated history. Skip an already
    applied pin, a rebuild of the revision main already pins, or a late run
@@ -84,6 +85,16 @@ WAIT_ATTEMPTS = 72
 WAIT_SECONDS = 10
 # Check conclusions that leave a pull request unable to merge until someone reruns them.
 FAILED_CHECK_CONCLUSIONS = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+# Trailer every commit the handoff writes on a pin branch carries (manifest and provenance).
+HANDOFF_TRAILER_RE = re.compile(r"(?m)^Release-Handoff-Stage: pin-fleet\s*$")
+# An armed older pin is superseded only while its required checks are still running or failed
+# (BLOCKED) or it conflicts (DIRTY). In any other state (CLEAN, UNSTABLE, BEHIND, HAS_HOOKS,
+# UNKNOWN) it is green or about to be and about to enter the queue: it is waited for, so a burst
+# of releases can never keep superseding pins before any of them lands.
+SUPERSEDABLE_ARMED_STATES = {"BLOCKED", "DIRTY"}
+# After this release's own pin is closed, how long the watch looks for the newer pin that
+# superseded it: that pin's branch and PR appear a few seconds after the close.
+SUPERSEDER_POLLS = 12
 # Consecutive CLEAN polls on one head before the hand-off stops waiting for GitHub's auto-merge
 # event and merges the PR itself (30 s: auto-merge normally fires within seconds of CLEAN).
 CLEAN_POLLS_BEFORE_MERGE = 3
@@ -287,7 +298,7 @@ class GitHub:
             return head
 
     def competing_pins(self, branch: str) -> list[int]:
-        """Every other open same-repository pin into main, oldest listing first."""
+        """Every other open same-repository pin into main, in GitHub's listing order (newest first)."""
         found: list[int] = []
         page = 1
         while True:
@@ -344,7 +355,7 @@ class GitHub:
     def pr_status(self, number: int) -> dict[str, Any]:
         payload = self.json([
             "pr", "view", str(number), "-R", self.repo,
-            "--json", "url,number,state,isDraft,headRefOid,mergeStateStatus,autoMergeRequest",
+            "--json", "url,number,state,isDraft,headRefName,headRefOid,mergeStateStatus,autoMergeRequest",
         ]) or {}
         require_sha(payload.get("headRefOid"), f"PR {number} head")
         if payload.get("state") == "OPEN" and not payload.get("autoMergeRequest"):
@@ -368,11 +379,16 @@ class GitHub:
         return pull.get("isInMergeQueue") is True
 
     def pin_detail(self, number: int) -> dict[str, Any]:
-        """Changed files and reported checks of a pull request, read only before superseding it."""
-        payload = self.json(["pr", "view", str(number), "-R", self.repo, "--json", "files,statusCheckRollup"])
+        """Changed files, commits and reported checks of a pull request, read only before superseding it."""
+        payload = self.json(["pr", "view", str(number), "-R", self.repo, "--json", "files,commits,statusCheckRollup"])
         if not isinstance(payload, dict):
             raise HandoffError(f"cannot read the files and checks of PR {number}")
         return payload
+
+    def comments(self, number: int) -> list[dict[str, Any]]:
+        payload = self.json(["pr", "view", str(number), "-R", self.repo, "--json", "comments"]) or {}
+        rows = payload.get("comments") if isinstance(payload, dict) else None
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     def close_pr(self, number: int, comment: str) -> None:
         """Close with a comment; the branch is left as it is."""
@@ -576,7 +592,7 @@ def resolve_previous_pins(github: GitHub, agent: GitHub, revision: str, branch: 
             if close_superseded(github, number, revision, branch, older or "", reason):
                 closed.append(number)
                 continue
-            verdict, reason = "wait", "entered the merge queue while it was being superseded"
+            verdict, reason = "wait", "changed state while it was being superseded"
         still_open = HandoffError(f"Fleet pin #{number} is still open ({reason}). Resolve it before retrying this handoff.")
         if dry_run:
             raise still_open
@@ -619,6 +635,8 @@ def judge_previous_pin(github: GitHub, agent: GitHub, number: int, revision: str
                 or any(not isinstance(p, str) or (p != FLEET_MANIFEST_PATH and UPSTREAM_RE.fullmatch(p) is None)
                        for p in paths)):
             return "wait", "carries changes beyond the pin files", None
+        if not handoff_commits_only(detail.get("commits"), str(status.get("headRefName", ""))):
+            return "wait", "carries commits the handoff did not write", None
         older_manifest, _ = github.file(FLEET_MANIFEST_PATH, status["headRefOid"])
         if older_manifest is None:
             return "wait", "has no pin manifest", None
@@ -638,7 +656,10 @@ def judge_previous_pin(github: GitHub, agent: GitHub, number: int, revision: str
     if status.get("isDraft") is True or merge_state == "DRAFT":
         return "wait", "is a draft (held by hand)", older
     if is_armed(status):
-        reason = "is older and was not yet in the merge queue"
+        if merge_state not in SUPERSEDABLE_ARMED_STATES:
+            return "wait", f"is armed and {str(merge_state).lower()}, about to enter the merge queue", older
+        reason = ("is older, conflicts with main, and was not in the merge queue" if merge_state == "DIRTY"
+                  else "is older, its checks were still running or failed, and it was not in the merge queue")
     elif merge_state == "CLEAN":
         reason = "is older, green, and nothing is set to merge it (the merge queue dropped it)"
     elif checks_settled_red(detail.get("statusCheckRollup")):
@@ -648,15 +669,55 @@ def judge_previous_pin(github: GitHub, agent: GitHub, number: int, revision: str
     return "supersede", reason, older
 
 
-def close_superseded(github: GitHub, number: int, revision: str, branch: str, older: str, reason: str) -> bool:
-    """Close an older pin this release contains; False when it entered the merge queue meanwhile."""
+def handoff_commits_only(commits: Any, branch: str) -> bool:
+    """Every commit on the pin was written by the handoff, so closing it discards no hand edit.
+
+    A handoff commit carries the ``Release-Handoff-Stage: pin-fleet`` trailer. The only other
+    commit allowed is GitHub's update-branch merge (``Merge branch 'main' into <branch>``) made by
+    the same author(s) as those handoff commits.
+    """
+    if not isinstance(commits, list) or not commits or len(commits) >= 250:
+        return False
+    handoff_authors: set[str] = set()
+    merges: list[set[str]] = []
+    for commit in commits:
+        if not isinstance(commit, dict):
+            return False
+        headline = str(commit.get("messageHeadline", ""))
+        authors = {str(a.get("login") or a.get("email") or "") for a in commit.get("authors") or [] if isinstance(a, dict)}
+        authors.discard("")
+        if HANDOFF_TRAILER_RE.search(f"{headline}\n{commit.get('messageBody', '')}"):
+            handoff_authors |= authors
+        elif branch and headline == f"Merge branch 'main' into {branch}":
+            merges.append(authors)
+        else:
+            return False
+    return bool(handoff_authors) and all(m and m <= handoff_authors for m in merges)
+
+
+def still_supersedable(github: GitHub, number: int) -> str | None:
+    """Re-read right before the close: why the pin must now be waited for, or None to close it."""
+    status = github.pr_status(number)
+    if status.get("state") != "OPEN":
+        return "is no longer open"
+    if is_armed(status) and status.get("mergeStateStatus") not in SUPERSEDABLE_ARMED_STATES:
+        return "turned green while armed"
     if github.in_merge_queue(number):
-        log(f"Fleet pin #{number} entered the merge queue; waiting for it instead of closing it")
+        return "entered the merge queue"
+    return None
+
+
+def close_superseded(github: GitHub, number: int, revision: str, branch: str, older: str, reason: str) -> bool:
+    """Close an older pin this release contains; False when it must be waited for after all."""
+    changed = still_supersedable(github, number)
+    if changed is not None:
+        log(f"Fleet pin #{number} {changed}; waiting for it instead of closing it")
         return False
     github.close_pr(number, (
         f"Superseded by the pin for Agent `{revision}` (`{branch}`), which contains this pin's revision "
         f"`{older}`.\n\nThis pin {reason}, so the newer pin replaces it at once rather than every later "
-        "Agent release waiting behind it. A pin in the merge queue is never closed this way. "
+        "Agent release waiting behind it. A pin in the merge queue, or armed with its checks green, is "
+        "never closed this way. "
         "Closed by scripts/open-agent-pin-pr.py; the branch is left as it is."
     ))
     print(f"::notice::Closed Fleet pin #{number} (Agent {short(older)}) as superseded by Agent {short(revision)}: "
@@ -829,7 +890,17 @@ def watch_pin_pr(github: GitHub, manifest: dict[str, Any], url: str, *, agent: G
     except HandoffError:
         if github.pr_status(number).get("state") != "CLOSED":
             raise
-        carrier = newer_carrier(github, agent, revision, pin_branch(revision))
+        carrier = None
+        for poll in range(SUPERSEDER_POLLS):
+            # The superseding writer closes this pin before it creates its own branch and PR.
+            try:
+                carrier = newer_carrier(github, agent, revision, pin_branch(revision), closed=number)
+            except (HandoffError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                log(f"could not look for the pin that superseded {url}: {str(exc).strip()[:200]}")
+            if carrier is not None:
+                break
+            if poll + 1 < SUPERSEDER_POLLS:
+                github.sleep(WAIT_SECONDS)
         if carrier is None:
             raise
         print(f"::notice::{url} was closed as superseded: {carrier} carries a descendant of Agent {short(revision)}",
@@ -839,8 +910,17 @@ def watch_pin_pr(github: GitHub, manifest: dict[str, Any], url: str, *, agent: G
     return {"status": "watched", "pr_url": url, "merge": merged}
 
 
-def newer_carrier(github: GitHub, agent: GitHub, revision: str, branch: str) -> str | None:
-    """Where a revision that contains ``revision`` is pinned or about to be: Fleet main or an open pin."""
+SUPERSEDED_COMMENT_RE = re.compile(
+    r"^Superseded by the pin for Agent `[0-9a-f]{40}` \(`(release/pin-agent-[0-9a-f]{8})`\)")
+
+
+def newer_carrier(github: GitHub, agent: GitHub, revision: str, branch: str, *, closed: int | None = None) -> str | None:
+    """Where a revision that contains ``revision`` is pinned or about to be.
+
+    Fleet main, another open pin, or (for the pin ``closed``) the pin branch its superseded
+    comment names, once that branch's manifest carries a descendant: the newer writer creates
+    that branch seconds after the close and its PR a few seconds later.
+    """
     def contains(manifest_bytes: bytes | None) -> bool:
         if manifest_bytes is None:
             return False
@@ -857,6 +937,15 @@ def newer_carrier(github: GitHub, agent: GitHub, revision: str, branch: str) -> 
         status = github.pr_status(number)
         if status.get("state") == "OPEN" and contains(github.file(FLEET_MANIFEST_PATH, status["headRefOid"])[0]):
             return f"Fleet pin #{number}"
+    if closed is not None:
+        for comment in reversed(github.comments(closed)):
+            match = SUPERSEDED_COMMENT_RE.match(str(comment.get("body", "")))
+            if match is None or match.group(1) == branch:
+                continue
+            head = github.branch_exists(match.group(1))
+            if head is not None and contains(github.file(FLEET_MANIFEST_PATH, head)[0]):
+                return f"branch {match.group(1)}"
+            break
     return None
 
 

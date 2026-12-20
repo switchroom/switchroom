@@ -43,6 +43,11 @@ def manifest(**overrides: Any) -> dict[str, Any]:
     return data
 
 
+def handoff_commit(headline: str, *, trailer: bool = True, login: str = "release-bot[bot]") -> dict[str, Any]:
+    body = "Published digest x.\n\nRelease-Handoff-Stage: pin-fleet" if trailer else "hand edit"
+    return {"messageHeadline": headline, "messageBody": body, "authors": [{"login": login}]}
+
+
 def contents_payload(content: bytes, blob_sha: str = "blob" + "0" * 36) -> dict[str, Any]:
     return {"type": "file", "encoding": "base64", "content": base64.b64encode(content).decode("ascii"), "sha": blob_sha}
 
@@ -80,6 +85,9 @@ class FakeGh:
         self.previous_queued = False
         self.previous_files = [mod.FLEET_MANIFEST_PATH]
         self.previous_rollup: list[dict[str, Any]] = []
+        self.previous_commits: list[dict[str, Any]] = [handoff_commit("release: pin Agent bbbbbbbb (000000000000)")]
+        self.comments: dict[str, list[dict[str, Any]]] = {}  # PR number -> its comments
+        self.other_branches: dict[str, tuple[str, dict[str, Any]]] = {}  # branch -> (head, manifest)
         self.previous_manifest: dict[str, Any] | None = manifest(revision=OTHER_SHA)
         self.on_previous_arm = lambda: None
         self.on_previous_view = lambda: None
@@ -100,11 +108,14 @@ class FakeGh:
                 return queue_payload(self.previous_queued)
             return queue_payload(bool(self.pr_view.get("isInMergeQueue")))
         if args[:3] == ["pr", "view", "76"]:
-            if args[-1] == "files,statusCheckRollup":
+            if args[-1] == "files,commits,statusCheckRollup":
                 return json.dumps({"files": [{"path": f} for f in self.previous_files],
-                                   "statusCheckRollup": self.previous_rollup})
+                                   "commits": self.previous_commits, "statusCheckRollup": self.previous_rollup})
+            if args[-1] == "comments":
+                return json.dumps({"comments": self.comments.get("76", [])})
             self.on_previous_view()
-            return json.dumps({"headRefOid": PREVIOUS_HEAD, "url": PR_URL[:-2] + "76", "number": 76, **self.previous_view})
+            return json.dumps({"headRefOid": PREVIOUS_HEAD, "headRefName": "release/pin-agent-bbbbbbbb",
+                               "url": PR_URL[:-2] + "76", "number": 76, **self.previous_view})
         if args[:2] == ["pr", "merge"] and args[-1] == "76":
             self.on_previous_arm()
             return ""
@@ -118,6 +129,8 @@ class FakeGh:
             return json.dumps([self.open_pr] if self.open_pr else [])
         if args[:2] == ["pr", "create"]:
             return f"Creating pull request\n{PR_URL}\n"
+        if args[:2] == ["pr", "view"] and args[-1] == "comments":
+            return json.dumps({"comments": self.comments.get(args[2], [])})
         if args[:2] == ["pr", "view"]:
             self.pr_view_calls += 1
             view = {"headRefOid": BRANCH_SHA, "mergeStateStatus": "CLEAN", "url": PR_URL, "number": 77, **self.pr_view}
@@ -137,6 +150,13 @@ class FakeGh:
             return json.dumps({"status": self.comparisons.get(base, self.comparison)})
         if path == f"repos/{REPO}/git/ref/heads/main":
             return json.dumps({"object": {"sha": MAIN_SHA}})
+        for name, (head, _) in self.other_branches.items():
+            if path == f"repos/{REPO}/git/ref/heads/{name}":
+                return json.dumps({"object": {"sha": head}})
+            if path == f"repos/{REPO}/contents/{mod.FLEET_MANIFEST_PATH}?ref={head}":
+                return json.dumps(contents_payload(mod.canonical_json(self.other_branches[name][1]).encode("utf-8")))
+        if path.startswith(f"repos/{REPO}/git/ref/heads/release/pin-agent-") and path != f"repos/{REPO}/git/ref/heads/{BRANCH}":
+            raise mod.GhError(["api", path], 1, "", "HTTP 404: Not Found")
         if path == f"repos/{REPO}/git/ref/heads/{BRANCH}":
             if self.branch_present:
                 return json.dumps({"object": {"sha": BRANCH_SHA}})
@@ -312,10 +332,10 @@ class PreviousPinTests(unittest.TestCase):
 
     def test_every_older_descendant_pin_outside_the_queue_is_superseded_without_waiting(self):
         cases = {
-            "armed, checks running": (ARMED_RUNNING, RUNNING, "not yet in the merge queue"),
+            "armed, checks running": (ARMED_RUNNING, RUNNING, "checks were still running or failed"),
             "armed, in conflict": ({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "DIRTY"}, [],
-                                   "not yet in the merge queue"),
-            "armed, failed checks": (ARMED_RUNNING, RED, "not yet in the merge queue"),
+                                   "conflicts with main"),
+            "armed, failed checks": (ARMED_RUNNING, RED, "checks were still running or failed"),
             "dropped by the queue, green": (STRANDED, [], "merge queue dropped it"),
             "disarmed, failed checks settled": ({"state": "OPEN", "autoMergeRequest": None,
                                                  "mergeStateStatus": "BLOCKED"}, RED, "failed checks"),
@@ -329,6 +349,75 @@ class PreviousPinTests(unittest.TestCase):
                 self.assertEqual(len(previous_closes(gh)), 1)
                 self.assertIn(reason, previous_closes(gh)[0][-1])
                 self.assertEqual(previous_arms(gh), [])
+
+    def test_an_armed_pin_whose_checks_are_green_is_waited_for_not_superseded(self):
+        # Its CI finished and it is about to enter the queue: superseding it would let a burst of
+        # releases starve every pin. It lands, and this release pins on top of it.
+        for state in ("CLEAN", "UNSTABLE", "BEHIND", "HAS_HOOKS", "UNKNOWN"):
+            with self.subTest(state):
+                gh = self.older_pin({"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": state})
+                sleeps: list[float] = []
+
+                def landed(seconds, gh=gh, sleeps=sleeps):
+                    self.assertEqual(gh.writes(), [])
+                    sleeps.append(seconds)
+                    gh.previous_pins.clear()
+                    gh.main_manifest = manifest(revision=OTHER_SHA)
+
+                result = self.handoff(gh, landed)
+                self.assertEqual(sleeps, [mod.PREVIOUS_PIN_SECONDS])
+                self.assertEqual(previous_closes(gh), [])
+                self.assertEqual(previous_arms(gh), [])
+                self.assertEqual(result["status"], "pr-created")
+
+    def test_an_armed_pin_that_turns_green_just_before_the_close_is_left_to_land(self):
+        gh = self.older_pin()  # armed, checks running when judged
+        views = []
+
+        def turns_green():
+            views.append(1)
+            if len(views) == 2:  # the re-read right before the close
+                gh.previous_view = {"state": "OPEN", "autoMergeRequest": ARMED, "mergeStateStatus": "CLEAN"}
+
+        gh.on_previous_view = turns_green
+
+        def landed(seconds):
+            gh.previous_pins.clear()
+            gh.main_manifest = manifest(revision=OTHER_SHA)
+
+        result = self.handoff(gh, landed)
+        self.assertEqual(previous_closes(gh), [])
+        self.assertEqual(result["status"], "pr-created")
+
+    def test_only_a_pin_whose_commits_the_handoff_wrote_is_superseded(self):
+        pin = handoff_commit("release: pin Agent bbbbbbbb (000000000000)")
+        provenance = handoff_commit("release: move plugins/x/UPSTREAM.json provenance to Agent bbbbbbbb (tree unchanged)")
+        refresh = {"messageHeadline": "Merge branch 'main' into release/pin-agent-bbbbbbbb", "messageBody": "",
+                   "authors": [{"login": "release-bot[bot]"}]}
+        superseded = {
+            "pin and provenance commits": [pin, provenance],
+            "plus the bot's update-branch merge": [pin, refresh],
+        }
+        held = {
+            "a hand-edited UPSTREAM.json commit": [pin, handoff_commit("fix provenance by hand", trailer=False,
+                                                                       login="someone")],
+            "a merge made by someone else": [pin, {**refresh, "authors": [{"login": "someone"}]}],
+            "a merge of another branch": [pin, {**refresh, "messageHeadline": "Merge branch 'work' into release/pin-agent-bbbbbbbb"}],
+            "no commits listed": [],
+            "an unreadable commit list": "x",
+        }
+        for label, commits in {**superseded, **held}.items():
+            with self.subTest(label):
+                gh = self.older_pin(previous_commits=commits, previous_files=[mod.FLEET_MANIFEST_PATH, UPSTREAM_PATH])
+                sleeps: list[float] = []
+                if label in superseded:
+                    self.handoff(gh, no_sleep(self))
+                    self.assertEqual(len(previous_closes(gh)), 1)
+                else:
+                    with self.assertRaisesRegex(mod.HandoffError, "commits the handoff did not write"):
+                        self.handoff(gh, sleeps.append)
+                    self.assertEqual(len(sleeps), mod.PREVIOUS_PIN_POLLS)
+                    self.assertEqual(gh.writes(), [])
 
     def test_a_pin_that_is_not_an_ancestor_is_never_superseded(self):
         # The open pin already carries this revision or a newer one: this (late) release opens nothing.
@@ -607,13 +696,53 @@ class PhaseTests(unittest.TestCase):
                 self.assertEqual(result["status"], "superseded")
                 self.assertEqual(gh.writes(), [])
 
-    def test_watch_phase_fails_when_the_pin_was_closed_and_nothing_newer_carries_it(self):
-        gh = FakeGh(main_manifest=manifest(revision=OTHER_SHA), branch_present=True, branch_manifest=manifest(),
+    def closed_pin(self) -> FakeGh:
+        gh = FakeGh(main_manifest=manifest(revision="8" * 40), branch_present=True, branch_manifest=manifest(),
                     pr_view={"state": "CLOSED", "autoMergeRequest": None})
-        gh.comparison = "ahead"
-        code, _, err = run_main(gh, extra=["--phase", "watch", "--pr-url", PR_URL])
-        self.assertEqual(code, 1)
-        self.assertIn("CLOSED", err)
+        gh.comparisons = {"8" * 40: "ahead", OTHER_SHA: "behind"}
+        return gh
+
+    def test_watch_phase_waits_for_the_superseding_pin_that_appears_after_the_close(self):
+        # The newer writer closes this pin first and creates its own branch and PR seconds later.
+        newer_branch = "release/pin-agent-bbbbbbbb"
+        comment = {"body": f"Superseded by the pin for Agent `{OTHER_SHA}` (`{newer_branch}`), which contains this "
+                           f"pin's revision `{SHA}`.", "author": {"login": "release-bot"}}
+        for where in ("its branch, named in the close comment", "its PR"):
+            with self.subTest(where):
+                gh = self.closed_pin()
+                gh.comments = {"77": [comment]}
+                sleeps: list[float] = []
+
+                def appears(seconds, gh=gh, sleeps=sleeps, where=where):
+                    sleeps.append(seconds)
+                    if len(sleeps) == 2:
+                        if where.startswith("its branch"):
+                            gh.other_branches = {newer_branch: (PREVIOUS_HEAD, manifest(revision=OTHER_SHA))}
+                        else:
+                            gh.previous_pins = [pin_row()]
+
+                result = mod.watch_pin_pr(mod.GitHub(REPO, gh, sleep=appears), manifest(), PR_URL)
+                self.assertEqual(result["status"], "superseded")
+                self.assertEqual(sleeps, [mod.WAIT_SECONDS] * 2)
+                self.assertEqual(gh.writes(), [])
+
+    def test_watch_phase_fails_when_the_pin_was_closed_and_nothing_newer_carries_it(self):
+        cases = {
+            "no newer pin": [],
+            "a comment naming a branch that never carries a descendant": [
+                {"body": f"Superseded by the pin for Agent `{OTHER_SHA}` (`release/pin-agent-bbbbbbbb`), x"}],
+        }
+        for label, comments in cases.items():
+            with self.subTest(label):
+                gh = self.closed_pin()
+                gh.comments = {"77": comments}
+                gh.comparisons = {"8" * 40: "ahead"}
+                if comments:
+                    gh.other_branches = {"release/pin-agent-bbbbbbbb": (PREVIOUS_HEAD, manifest(revision="8" * 40))}
+                sleeps: list[float] = []
+                with self.assertRaisesRegex(mod.HandoffError, "CLOSED"):
+                    mod.watch_pin_pr(mod.GitHub(REPO, gh, sleep=sleeps.append), manifest(), PR_URL)
+                self.assertEqual(sleeps, [mod.WAIT_SECONDS] * (mod.SUPERSEDER_POLLS - 1))
 
     def test_phase_arguments_are_checked_before_touching_github(self):
         for extra in (["--phase", "watch"], ["--phase", "watch", "--pr-url", PR_URL, "--dry-run"],
