@@ -57,9 +57,16 @@ The Agent repository's publication and pin-PR scripts live here, next to the Fle
 
 ### Overlapping Agent releases
 
-A pin can still be testing in the merge queue when its handoff finishes. Before choosing a base, the next handoff checks for another open `release/pin-agent-<short SHA>` branch from this repository into `main`. It waits up to 25 minutes, then reads the current manifest and compares Agent ancestry. A late run for an older commit exits without writing. Rebuilds of the same commit still use the manifest digest to determine whether anything changed.
+A pin can still be testing in the merge queue when its handoff finishes. Before choosing a base, the next handoff checks for another open `release/pin-agent-<short SHA>` branch from this repository into `main`. It waits up to 25 minutes, then reads the current manifest and compares Agent ancestry. A late run for an older commit exits without writing.
 
-If the earlier pin stays open, resolve that PR and rerun the handoff. Dry runs report the blocker immediately. If ancestry cannot be established, check the source revisions before retrying. The tool never closes another PR or edits its branch. The existing 12-minute wait after opening a pin and all required checks still apply.
+A rebuild of the commit `main` already pins is not pinned again (status `rebuild-not-pinned`, with a notice). A `publish=true` dispatch of an already published commit reuses the cached dependency layers, so the new digest differs only by build time, and pinning it would rebuild the Fleet image and restart every consumer for no change. To ship a changed Agent image, publish a new Agent revision. A dispatch that retries a failed publication is unaffected: `main` does not pin that commit yet.
+
+An earlier pin that nothing will merge must not hold back every later release (on 20 Dec 2026 the merge queue dropped a green pin after a flaky queue run, GitHub did not re-arm it, and four later releases failed behind it). While it waits, the handoff therefore does two things to the earlier pin, and nothing else:
+
+- **Re-arm, once.** An earlier pin that is open, green (`CLEAN`), not armed and not in the merge queue is armed again with `gh pr merge --auto`, which puts it back in the queue. A draft, or a pin whose checks are not green, is left alone; convert a pin to draft to hold it.
+- **Supersede, only when the wait has run out.** The earlier pin is closed with a comment naming the newer one when all of these hold: nothing will merge it as it stands (green but dropped by the queue again after the re-arm; or armed, not queued, and either in conflict with `main` or with failed checks and none still running); it changes only `release/agent-image-manifest.json` and `plugins/*/UPSTREAM.json`, which the newer pin writes again from scratch; and its Agent revision is a strict ancestor of the new one, so the newer pin contains it. Its branch is not touched. A pin that is still testing, is in the queue, was disarmed while red (someone is working on it) or carries any other file is never closed.
+
+In every other case the handoff fails as before with `Fleet pin #N is still open`: resolve that PR and rerun the handoff. Dry runs report the blocker immediately and write nothing. If ancestry cannot be established, check the source revisions before retrying. The existing 12-minute wait after opening a pin and all required checks still apply.
 
 ## Merge queue
 

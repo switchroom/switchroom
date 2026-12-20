@@ -296,7 +296,11 @@ class ServiceRunKeyTests(unittest.TestCase):
     """Run the real service-run up to its exec, with a stand-in server that reports its env."""
 
     # Report the environment, then stop the run the way s6 does (SIGTERM), after the trap is set.
-    REPORT_AND_STOP = '#!/bin/sh\nenv\nsleep 0.5\nkill -TERM "$PPID"\n'
+    # The stand-in stays alive after signalling, as a real server does until it is told to stop.
+    # When it exited in the same instant, its exit could reach the run together with the signal and
+    # bash's `wait` kept sleeping: the run then ended only after the 15 s watch tick (seen on a busy
+    # CI runner in about one run in three, which failed any test that allows less than 15 s).
+    REPORT_AND_STOP = '#!/bin/sh\nenv\nsleep 0.5\nkill -TERM "$PPID"\nexec sleep 30\n'
 
     def x_table(self, *displays: int) -> None:
         """A /proc/net/unix stand-in with the given X displays bound (as Xvnc binds them)."""
