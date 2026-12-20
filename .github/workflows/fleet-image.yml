@@ -113,18 +113,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free runner disk for the multi-GB Fleet image
+      - name: Start freeing runner disk for the multi-GB Fleet image
         # Measured, not assumed (PR #653, Agent 9c72ed31, whose parent grew 4.76 to 5.88 GB; the live
-        # child is ~14.5 GB): without this step the bake stopped silently in "exporting layers" after
+        # child is ~14.5 GB): without this deletion the bake stopped silently in "exporting layers" after
         # ~3 minutes with no buildx error (healthy builds export in under 5 s), on three runs out of
-        # three, although `df` read 88 GB free on a 145 GB root before it. With the step the same tree
+        # three, although `df` read 88 GB free on a 145 GB root before it. With it the same tree
         # baked and scanned green. The free-space figure alone does not explain it, so keep the df
         # before/after lines as the record. Drops preinstalled toolchains this job never uses.
+        # The deletion took 84 to 183 s as a blocking step, so it runs detached while the tools
+        # install and the parent is pulled; the wait step before the build fails closed on it.
         run: |
           set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
+          bash scripts/free-runner-disk.sh start "$RUNNER_TEMP/free-disk" \
+            /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
       - name: Validate immutable Agent handoff
         id: agent
@@ -260,6 +261,12 @@ jobs:
           wait "$op_pull"
           wait "$trivy_db"
           wait "$pip_install"
+
+      - name: Wait for the freed runner disk before the build
+        # The build and its export never start until the deletion above has finished and exited 0.
+        run: |
+          set -euo pipefail
+          bash scripts/free-runner-disk.sh wait "$RUNNER_TEMP/free-disk" 900
 
       - name: Build Fleet child without publishing
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
@@ -703,18 +710,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Free runner disk for the multi-GB Fleet image
+      - name: Start freeing runner disk for the multi-GB Fleet image
         # Measured, not assumed (PR #653, Agent 9c72ed31, whose parent grew 4.76 to 5.88 GB; the live
-        # child is ~14.5 GB): without this step the bake stopped silently in "exporting layers" after
+        # child is ~14.5 GB): without this deletion the bake stopped silently in "exporting layers" after
         # ~3 minutes with no buildx error (healthy builds export in under 5 s), on three runs out of
-        # three, although `df` read 88 GB free on a 145 GB root before it. With the step the same tree
+        # three, although `df` read 88 GB free on a 145 GB root before it. With it the same tree
         # baked and scanned green. The free-space figure alone does not explain it, so keep the df
         # before/after lines as the record. Drops preinstalled toolchains this job never uses.
+        # The deletion took 84 to 183 s as a blocking step, so it runs detached while the tools
+        # install and the parent is pulled; the wait step before the build fails closed on it.
         run: |
           set -euo pipefail
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
+          bash scripts/free-runner-disk.sh start "$RUNNER_TEMP/free-disk" \
+            /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
       - name: Revalidate immutable Agent handoff
         run: |
@@ -864,6 +872,12 @@ jobs:
           if [ -n "$staged_pull" ]; then
             wait "$staged_pull" || echo "::warning::PR stage pull failed; the build falls back to its own layers"
           fi
+
+      - name: Wait for the freed runner disk before the build
+        # The build and its export never start until the deletion above has finished and exited 0.
+        run: |
+          set -euo pipefail
+          bash scripts/free-runner-disk.sh wait "$RUNNER_TEMP/free-disk" 900
 
       - name: Build exact publish candidate reusing the PR stage as cache
         # Same Dockerfile, context and build args; only the FLEET_GIT_SHA-stamped tail misses the

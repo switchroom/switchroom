@@ -10,6 +10,12 @@
 # GitHub endpoints and both retry; github.com/.../releases/download can return
 # HTTP 504 for long stretches while the API keeps serving the same bytes.
 #
+# Each route is tried once first to read its HTTP status. 401, 403, 404, 410 and
+# 451 are the server's final answer for that route, so they are not retried: an
+# organisation that refuses workflow tokens answers 403 to every authenticated
+# asset request, and retrying it cost 26 s per download before the fallback.
+# Anything else (5xx, 429, timeouts, resets) gets the full retry schedule.
+#
 # Fail-closed: OUTPUT is written only after the downloaded file has exactly
 # the pinned byte size and sha256. A mismatch on either route, or neither
 # route answering, exits non-zero and leaves no OUTPUT behind.
@@ -45,14 +51,32 @@ verify() {
   fi
 }
 
+download() {
+  # $1 label, rest curl args. Leaves the bytes in $partial; non-zero when the route gave none.
+  local label=$1 status; shift
+  rm -f "$partial"
+  # download runs as a condition, so errexit is off here: check every step.
+  if status=$(curl --fail --location --silent --show-error \
+       --connect-timeout 20 --max-time 600 \
+       --output "$partial" --write-out '%{http_code}' "$@"); then
+    return 0
+  fi
+  case "$status" in
+    401|403|404|410|451)
+      echo "::warning::$label answered HTTP $status for $repo asset $asset_id; not retrying this route" >&2
+      return 1 ;;
+  esac
+  rm -f "$partial"
+  curl --fail --location --silent --show-error \
+    --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 300 \
+    --connect-timeout 20 --max-time 600 \
+    --output "$partial" "$@"
+}
+
 fetch() {
   # $1 label, rest curl args
-  local label=$1; shift
-  rm -f "$partial"
-  if curl --fail --location --silent --show-error \
-       --retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 300 \
-       --connect-timeout 20 --max-time 600 \
-       --output "$partial" "$@"; then
+  local label=$1
+  if download "$@"; then
     if verify "$label"; then
       # fetch runs as an && condition, so errexit is off here: check every step.
       # A local filesystem fault is not fixed by downloading again, so it is a

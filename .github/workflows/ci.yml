@@ -3,7 +3,9 @@ name: CI
 on:
   pull_request:
   # Merge queue: every required context (source-checks, history-root) runs on the queue commit,
-  # which becomes the main push SHA. The push run reuses this proof for that exact commit.
+  # which becomes the main push SHA. The push run reuses this proof for that exact commit. A queue
+  # entry whose PR is current with main is the tree that PR's green run already tested, so it
+  # reuses that run instead of testing the same tree twice; a PR behind main is tested here.
   merge_group:
     types: [checks_requested]
   push:
@@ -27,7 +29,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # Push: find the merged PR and its CI run to reuse an identical, proven tree. Pin-only PR:
+      # Push and merge queue: find the PR and its CI run to reuse an identical, proven tree. Pin-only PR:
       # find the Agent repository's fleet-integration run of the pinned revision. Both proofs are
       # read from Actions job logs; nothing reads check runs.
       pull-requests: read
@@ -52,6 +54,8 @@ jobs:
         # identical tree (current with main, source-checks green), is reused instead of re-testing
         # it; any doubt runs the normal selection. A queue entry selects like a PR (same fast lane)
         # over its queue base..head range.
+        # A queue entry reuses its PR's newest green run when that run tested the identical tree on
+        # the same queue base with the same selection (QUEUE_REF names the PR); any doubt runs it.
         # A pin-only PR (the Agent manifest and plugin UPSTREAM.json records, nothing else) reuses
         # the Agent repository's green fleet-integration push run of the pinned revision for the
         # real-Agent legs when it ran this same switchroom tree; units still run. Any doubt runs all.
@@ -60,12 +64,13 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           TESTED: ${{ github.sha }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
           # Only a push, pull_request or merge_group looks anything up (read-only); other events see no token.
           GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.token || '' }}
         run: |
           python3 scripts/source-ci.py select --event "$GITHUB_EVENT_NAME" \
             --base "$BASE" --head "$HEAD" --tested "$TESTED" --github-output "$GITHUB_OUTPUT" \
-            --reuse-repository "$GITHUB_REPOSITORY"
+            --reuse-repository "$GITHUB_REPOSITORY" --queue-ref "$QUEUE_REF"
 
   source-checks:
     needs: [selection, source-tests, runtime]

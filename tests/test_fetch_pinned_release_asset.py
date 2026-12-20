@@ -26,7 +26,7 @@ out=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2 ;;
-    --header|--retry|--retry-delay|--retry-max-time|--connect-timeout|--max-time) shift 2 ;;
+    --header|--retry|--retry-delay|--retry-max-time|--connect-timeout|--max-time|--write-out) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -76,7 +76,9 @@ class FetchPinnedReleaseAssetTests(unittest.TestCase):
         self.assertIn(API, calls[0])
         self.assertIn("Accept: application/octet-stream", calls[0])
         self.assertIn("Authorization: Bearer workflow-token", calls[0])
-        self.assertIn("--retry-all-errors", calls[0])
+        # The first attempt of a route reads the HTTP status and does not retry by itself.
+        self.assertIn("--write-out %{http_code}", calls[0])
+        self.assertNotIn("--retry", calls[0])
 
     def test_unauthenticated_api_request_when_no_token(self) -> None:
         proc, ok, _, _, calls = self.run_helper('cp "$SRC" "$out"\n', token=None)
@@ -89,8 +91,48 @@ class FetchPinnedReleaseAssetTests(unittest.TestCase):
         proc, ok, _, _, calls = self.run_helper(body)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(ok)
+        # An unexplained failure gets the full retry schedule on the API route, then the fallback.
+        self.assertEqual(len(calls), 3)
+        self.assertIn(API, calls[1])
+        self.assertIn("--retry 5 --retry-all-errors --retry-delay 5 --retry-max-time 300", calls[1])
+        self.assertNotIn("--write-out", calls[1])
+        self.assertIn(FALLBACK, calls[2])
+
+    def test_refused_route_is_not_retried(self) -> None:
+        """A 401, 403, 404, 410 or 451 is the route's final answer: go straight to the fallback."""
+        for status in ("401", "403", "404", "410", "451"):
+            with self.subTest(status=status):
+                body = (f'case "$url" in https://api.github.com/*) printf {status}; exit 22 ;; esac\n'
+                        'cp "$SRC" "$out"; printf 200\n')
+                proc, ok, _, _, calls = self.run_helper(body)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(ok)
+                self.assertEqual(len(calls), 2)
+                self.assertIn(API, calls[0])
+                self.assertIn(FALLBACK, calls[1])
+                self.assertIn(f"answered HTTP {status}", proc.stderr)
+        # Refused on both routes: one request each, and still fail closed.
+        proc, _, exists, partial, calls = self.run_helper("printf 403; exit 22\n")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(exists)
+        self.assertFalse(partial)
         self.assertEqual(len(calls), 2)
-        self.assertIn(FALLBACK, calls[1])
+        self.assertIn("either route", proc.stderr)
+
+    def test_transient_statuses_keep_the_full_retry_schedule(self) -> None:
+        for status in ("500", "502", "503", "504", "429", "408", "000", ""):
+            with self.subTest(status=status):
+                # The first API attempt fails with this status; the retried attempt succeeds.
+                body = ('case "$url" in https://api.github.com/*)\n'
+                        f'  if [ ! -e "$CALLS.seen" ]; then : > "$CALLS.seen"; printf "%s" "{status}"; exit 22; fi ;;\n'
+                        'esac\ncp "$SRC" "$out"\n')
+                proc, ok, _, _, calls = self.run_helper(body)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertTrue(ok)
+                self.assertEqual(len(calls), 2)
+                self.assertIn(API, calls[1])
+                self.assertIn("--retry-all-errors", calls[1])
+                self.assertNotIn("not retrying", proc.stderr)
 
     def test_falls_back_when_api_bytes_do_not_match(self) -> None:
         body = ('case "$url" in https://api.github.com/*) printf tampered > "$out"; exit 0 ;; esac\n'
@@ -117,7 +159,8 @@ class FetchPinnedReleaseAssetTests(unittest.TestCase):
         proc, _, exists, _, calls = self.run_helper("exit 22\n")
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(exists)
-        self.assertEqual(len(calls), 2)
+        # First attempt plus the retried attempt, on each route.
+        self.assertEqual(len(calls), 4)
         self.assertIn("either route", proc.stderr)
 
     def test_failed_move_of_a_verified_download_is_a_hard_failure(self) -> None:
