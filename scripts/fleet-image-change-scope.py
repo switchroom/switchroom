@@ -54,6 +54,7 @@ IMAGE_INPUT_FILES: frozenset[str] = frozenset(
         "scripts/emit-fleet-image-manifest.py",
         "scripts/extract-pushed-image-digest.py",
         "scripts/fetch-pinned-release-asset.sh",
+        "scripts/free-runner-disk.sh",
         "scripts/fleet-image-change-scope.py",
         "scripts/image_ref.py",
         "scripts/read-agent-image-manifest.py",

@@ -97,11 +97,14 @@ SHARED_TESTS = {
 # The real-Agent runtime matrix, as (lane, shard). CI's `runtime` job lists exactly these legs
 # (tests/test_source_ci_scope.py holds the two equal) and the Agent repository's
 # fleet-integration workflow reads them from `source-ci.py legs`, so both run the same proofs
-# through scripts/run-runtime-leg.sh.
+# through scripts/run-runtime-leg.sh. The origin proof (32 tests, about 2.5 min whole) is one
+# leg: split three ways each slice spent as long on runner setup as on its tests, and the extra
+# two runner slots per run waited behind contended hosted runners for nothing. It still ends well
+# inside the slowest leg (input and kanban slices, 5 to 6 min).
 RUNTIME_LEGS = (
     ('input', '1/3'), ('input', '2/3'), ('input', '3/3'),
     ('kanban', '1/3'), ('kanban', '2/3'), ('kanban', '3/3'),
-    ('origin', '1/3'), ('origin', '2/3'), ('origin', '3/3'),
+    ('origin', ''),
     ('native', ''),
 )
 # A pin PR (release/pin-agent-<sha>) changes only these. Its runtime legs can be reused from the
@@ -291,22 +294,34 @@ POSITIVE_ID = r'[1-9][0-9]*'
 GITHUB_TIMESTAMP = '%Y-%m-%dT%H:%M:%SZ'
 
 
-def source_proof(plan, *, repository, pr, base, head, tested, tree, run_id, attempt):
-    coverage = {key: plan[key] for key in ('tests', 'runtime', *LANES)}
-    if plan.get('runtime_reused_from') is not None:
-        coverage['runtime_proof'] = plan['runtime_proof']
-    encoded = json.dumps(coverage, separators=(',', ':')).encode()
+COVERAGE_RE = r'[0-9a-f]{64}'
+
+
+def source_proof(plan, *, repository, pr, base, head, tested, tree, run_id, attempt, coverage=None):
+    """`coverage` is given only by a queue entry that reused its PR's run: that run's own coverage."""
+    if coverage is None:
+        covered = {key: plan[key] for key in ('tests', 'runtime', *LANES)}
+        if plan.get('runtime_reused_from') is not None:
+            covered['runtime_proof'] = plan['runtime_proof']
+        coverage = hashlib.sha256(json.dumps(covered, separators=(',', ':')).encode()).hexdigest()
     return {'version': 1, 'repository': repository, 'pr': pr, 'base': base, 'head': head,
             'tested': tested, 'tree': tree, 'run_id': run_id, 'attempt': attempt,
-            'coverage': hashlib.sha256(encoded).hexdigest()}
+            'coverage': coverage}
 
 
 def emit_queue_proof(plan):
     """Record what this successful source-checks job proved for a merge queue commit on main.
 
     The queue commit is the exact commit main fast-forwards to, so the proof binds that SHA, its
-    tree, the queue base and this run and attempt.
+    tree, the queue base and this run and attempt. An entry that reused its PR's green run of the
+    identical tree (find_queue_pr_reuse) records the coverage that run proved, so the main push
+    reuses this queue run exactly as it reuses one that ran the tests itself.
     """
+    coverage = None
+    if plan.get('reused_from') is not None:
+        coverage = plan.get('proved_coverage')
+        if not (isinstance(coverage, str) and re.fullmatch(COVERAGE_RE, coverage)):
+            return
     try:
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
         group = event['merge_group']
@@ -325,7 +340,7 @@ def emit_queue_proof(plan):
                 or not all(re.fullmatch(POSITIVE_ID, value) for value in (run_id, attempt))):
             return
         proof = source_proof(plan, repository=repository, pr=QUEUE_PROOF_PR, base=base, head=head,
-                             tested=tested, tree=tree, run_id=run_id, attempt=attempt)
+                             tested=tested, tree=tree, run_id=run_id, attempt=attempt, coverage=coverage)
         print(f'::notice file={PROOF_PATH},line=1,title={PROOF_TITLE}::' + json.dumps(proof, separators=(',', ':')))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         print(f'reuse: could not record merge queue source proof ({type(exc).__name__})', file=sys.stderr)
@@ -333,10 +348,10 @@ def emit_queue_proof(plan):
 
 def emit_pr_proof(plan):
     """Record what this successful source-checks job proved for a same-repository PR to main."""
-    if plan.get('reused_from'):
-        return
     if os.environ.get('GITHUB_EVENT_NAME') == 'merge_group':
         emit_queue_proof(plan)
+        return
+    if plan.get('reused_from'):
         return
     if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
         return
@@ -492,6 +507,131 @@ def find_queue_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: pr
         return None
 
 
+def pr_run_proof(repository, pr, sha, before, plan, api, log, *, delegated_plan=None, label='reuse', what='push'):
+    """(URL, coverage) of PR `pr`'s green CI run that proved the exact tree of commit `sha`, else None.
+
+    `sha` is the main push commit or the merge queue commit and `before` its single parent. The
+    PR head must have that same tree and contain `before`; the newest CI run of that head must be
+    green, name only this PR against main, and carry one proof that it tested the merge of
+    `before` and the head, with this tree and the coverage `plan` (or `delegated_plan`) selects.
+    Raises on malformed API data; the callers turn that into "run the normal selection".
+    """
+    def say(message):
+        log(f'{label}: {message}')
+    if any(pr[side]['repo']['full_name'] != repository for side in ('base', 'head')):
+        say(f'PR #{pr["number"]} does not have both branches in {repository}')
+        return None
+    head = pr['head']['sha']
+    if not re.fullmatch(SHA_RE, head):
+        return None
+    trees = [api(f'repos/{repository}/git/commits/{c}')['tree']['sha'] for c in (sha, head)]
+    if not re.fullmatch(SHA_RE, trees[0]) or trees[0] != trees[1]:
+        say(f'tree of {sha} differs from PR #{pr["number"]} head {head}')
+        return None
+    status = api(f'repos/{repository}/compare/{before}...{head}').get('status')
+    if status not in ('ahead', 'identical'):
+        say(f'{before} is not an ancestor of PR head {head} ({status})')
+        return None
+    branch = (pr.get('head') or {}).get('ref')
+    if not isinstance(branch, str) or not branch:
+        return None
+    run_page = api(f'repos/{repository}/actions/workflows/ci.yml/runs'
+                   f'?event=pull_request&head_sha={head}&per_page=100')
+    runs = []
+    # A run with missing identity may be newer than the one we would otherwise reuse.
+    for candidate in complete_action_page(run_page, 'workflow_runs'):
+        head_repository = candidate['head_repository']['full_name']
+        if (candidate['repository']['full_name'] != repository
+                or not re.fullmatch(SHA_RE, candidate['head_sha'])
+                or not all(isinstance(value, str) and value for value in
+                           (head_repository, candidate['path'], candidate['event'], candidate['head_branch']))):
+            raise ValueError('incomplete GitHub Actions workflow run identity')
+        if (candidate['head_sha'] == head and candidate['path'] == WORKFLOW_PATH
+                and candidate['event'] == 'pull_request' and candidate['head_branch'] == branch
+                and head_repository == repository):
+            runs.append(candidate)
+    if not runs:
+        say(f'no PR CI run for {head}')
+        return None
+    run = max(runs, key=lambda r: (datetime.strptime(r['created_at'], GITHUB_TIMESTAMP), int(r['id'])))
+    if run.get('status') != 'completed' or run.get('conclusion') != 'success':
+        say(f'newest PR CI run {run.get("html_url")} is {run.get("status")}/{run.get("conclusion")}')
+        return None
+    # GitHub may clear run associations after merge. If so, the branch must have exactly
+    # one PR across every state, including closed PRs against other bases.
+    associated = run.get('pull_requests')
+    if not isinstance(associated, list):
+        say(f'PR association missing for {run.get("html_url")}')
+        return None
+    if associated:
+        if len(associated) != 1 or associated[0].get('number') != pr['number'] or (
+                (associated[0].get('base') or {}).get('ref') != 'main'):
+            say(f'{run.get("html_url")} does not name only PR #{pr["number"]} against main')
+            return None
+    else:
+        branch_label = quote(f'{repository.split("/", 1)[0]}:{branch}', safe=':')
+        listed = api(f'repos/{repository}/pulls?state=all&head={branch_label}&per_page=100')
+        if not isinstance(listed, list) or [p.get('number') for p in listed] != [pr['number']]:
+            say(f'branch {branch} is not unique to PR #{pr["number"]}')
+            return None
+    # The run must have tested this PR against main, not a stacked parent branch the PR was
+    # later retargeted from (GitHub clears run.pull_requests once a PR merges, so read the
+    # PR's own retarget events). Any retarget at or after the run's creation: no reuse.
+    events = api(f'repos/{repository}/issues/{int(pr["number"])}/events?per_page=100')
+    if not isinstance(events, list) or len(events) >= 100:
+        say(f'cannot read every event of PR #{pr["number"]}')
+        return None
+    started_at = datetime.strptime(run['created_at'], GITHUB_TIMESTAMP)
+    if any(datetime.strptime(e['created_at'], GITHUB_TIMESTAMP) >= started_at
+           for e in events if e['event'] == 'base_ref_changed'):
+        say(f'PR #{pr["number"]} was retargeted after {run.get("html_url")} started')
+        return None
+    run_id, attempt = run['id'], run['run_attempt']
+    if not all(type(value) is int and value > 0 for value in (run_id, attempt)):
+        say('missing a valid run or attempt ID')
+        return None
+    job_page = api(f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
+    jobs = complete_action_page(job_page, 'jobs')
+    aggregate = [j for j in jobs if j['name'] == 'source-checks']
+    if (len(aggregate) != 1 or aggregate[0].get('status') != 'completed'
+            or aggregate[0].get('conclusion') != 'success'):
+        say(f'source-checks of {run.get("html_url")} is not a single success')
+        return None
+    job = aggregate[0]
+    if not action_job_matches(job, repository, head, run_id, attempt):
+        say('source-checks job does not match the PR run and attempt')
+        return None
+    # The proof is the one notice emit_pr_proof printed in that job's own Actions log.
+    proofs = job_records(api, repository, job['id'], lambda record: 'coverage' in record)
+    if len(proofs) != 1:
+        say(f'no single source proof for {run.get("html_url")}')
+        return None
+    message, proof = proofs[0]
+    if len(message) > 1024:
+        say(f'invalid source proof in {run.get("html_url")}')
+        return None
+    tested = proof['tested']
+    identity = dict(repository=repository, pr=str(pr['number']), base=before, head=head,
+                    tested=tested, tree=trees[0], run_id=str(run_id), attempt=str(attempt))
+    expected = source_proof(plan, **identity)
+    if (not re.fullmatch(SHA_RE, tested) or not re.fullmatch(COVERAGE_RE, proof['coverage'])
+            or dict(proof, coverage=expected['coverage']) != expected):
+        say(f'source proof does not cover this {what} in {run.get("html_url")}')
+        return None
+    merge = api(f'repos/{repository}/git/commits/{tested}')
+    if (merge['sha'] != tested or merge['tree']['sha'] != trees[0]
+            or [parent['sha'] for parent in merge['parents']] != [before, head]):
+        say(f'tested merge commit {tested} does not match this {what} and PR')
+        return None
+    if proof != expected:
+        alternate = delegated_plan() if delegated_plan is not None else None
+        if alternate is None or proof != source_proof(alternate, **identity):
+            say(f'source proof does not cover this {what} in {run.get("html_url")}')
+            return None
+    say(f'tree {trees[0]} already proved by PR #{pr["number"]} run {run.get("html_url")}')
+    return (run.get('html_url') or str(run['id'])), proof['coverage']
+
+
 def find_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m, file=sys.stderr), *,
                delegated_plan=None):
     """URL of a green PR CI run that already proved this push's exact tree, else None.
@@ -515,121 +655,50 @@ def find_reuse(repository, sha, before, plan, api=gh_api, log=lambda m: print(m,
         if len(merged) != 1:
             log(f'reuse: {len(merged)} merged PRs for {sha}')
             return None
-        pr = merged[0]
-        if any(pr[side]['repo']['full_name'] != repository for side in ('base', 'head')):
-            log(f'reuse: PR #{pr["number"]} does not have both branches in {repository}')
-            return None
-        head = pr['head']['sha']
-        if not re.fullmatch(SHA_RE, head):
-            return None
-        trees = [api(f'repos/{repository}/git/commits/{c}')['tree']['sha'] for c in (sha, head)]
-        if not re.fullmatch(SHA_RE, trees[0]) or trees[0] != trees[1]:
-            log(f'reuse: tree of {sha} differs from PR #{pr["number"]} head {head}')
-            return None
-        status = api(f'repos/{repository}/compare/{before}...{head}').get('status')
-        if status not in ('ahead', 'identical'):
-            log(f'reuse: {before} is not an ancestor of PR head {head} ({status})')
-            return None
-        branch = (pr.get('head') or {}).get('ref')
-        if not isinstance(branch, str) or not branch:
-            return None
-        run_page = api(f'repos/{repository}/actions/workflows/ci.yml/runs'
-                       f'?event=pull_request&head_sha={head}&per_page=100')
-        runs = []
-        # A run with missing identity may be newer than the one we would otherwise reuse.
-        for candidate in complete_action_page(run_page, 'workflow_runs'):
-            head_repository = candidate['head_repository']['full_name']
-            if (candidate['repository']['full_name'] != repository
-                    or not re.fullmatch(SHA_RE, candidate['head_sha'])
-                    or not all(isinstance(value, str) and value for value in
-                               (head_repository, candidate['path'], candidate['event'], candidate['head_branch']))):
-                raise ValueError('incomplete GitHub Actions workflow run identity')
-            if (candidate['head_sha'] == head and candidate['path'] == WORKFLOW_PATH
-                    and candidate['event'] == 'pull_request' and candidate['head_branch'] == branch
-                    and head_repository == repository):
-                runs.append(candidate)
-        if not runs:
-            log(f'reuse: no PR CI run for {head}')
-            return None
-        run = max(runs, key=lambda r: (datetime.strptime(r['created_at'], GITHUB_TIMESTAMP), int(r['id'])))
-        if run.get('status') != 'completed' or run.get('conclusion') != 'success':
-            log(f'reuse: newest PR CI run {run.get("html_url")} is {run.get("status")}/{run.get("conclusion")}')
-            return None
-        # GitHub may clear run associations after merge. If so, the branch must have exactly
-        # one PR across every state, including closed PRs against other bases.
-        associated = run.get('pull_requests')
-        if not isinstance(associated, list):
-            log(f'reuse: PR association missing for {run.get("html_url")}')
-            return None
-        if associated:
-            if len(associated) != 1 or associated[0].get('number') != pr['number'] or (
-                    (associated[0].get('base') or {}).get('ref') != 'main'):
-                log(f'reuse: {run.get("html_url")} does not name only PR #{pr["number"]} against main')
-                return None
-        else:
-            branch_label = quote(f'{repository.split("/", 1)[0]}:{branch}', safe=':')
-            listed = api(f'repos/{repository}/pulls?state=all&head={branch_label}&per_page=100')
-            if not isinstance(listed, list) or [p.get('number') for p in listed] != [pr['number']]:
-                log(f'reuse: branch {branch} is not unique to PR #{pr["number"]}')
-                return None
-        # The run must have tested this PR against main, not a stacked parent branch the PR was
-        # later retargeted from (GitHub clears run.pull_requests once a PR merges, so read the
-        # PR's own retarget events). Any retarget at or after the run's creation: no reuse.
-        events = api(f'repos/{repository}/issues/{int(pr["number"])}/events?per_page=100')
-        if not isinstance(events, list) or len(events) >= 100:
-            log(f'reuse: cannot read every event of PR #{pr["number"]}')
-            return None
-        started_at = datetime.strptime(run['created_at'], GITHUB_TIMESTAMP)
-        if any(datetime.strptime(e['created_at'], GITHUB_TIMESTAMP) >= started_at
-               for e in events if e['event'] == 'base_ref_changed'):
-            log(f'reuse: PR #{pr["number"]} was retargeted after {run.get("html_url")} started')
-            return None
-        run_id, attempt = run['id'], run['run_attempt']
-        if not all(type(value) is int and value > 0 for value in (run_id, attempt)):
-            log('reuse: missing a valid run or attempt ID')
-            return None
-        job_page = api(f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
-        jobs = complete_action_page(job_page, 'jobs')
-        aggregate = [j for j in jobs if j['name'] == 'source-checks']
-        if (len(aggregate) != 1 or aggregate[0].get('status') != 'completed'
-                or aggregate[0].get('conclusion') != 'success'):
-            log(f'reuse: source-checks of {run.get("html_url")} is not a single success')
-            return None
-        job = aggregate[0]
-        if not action_job_matches(job, repository, head, run_id, attempt):
-            log('reuse: source-checks job does not match the PR run and attempt')
-            return None
-        # The proof is the one notice emit_pr_proof printed in that job's own Actions log.
-        proofs = job_records(api, repository, job['id'], lambda record: 'coverage' in record)
-        if len(proofs) != 1:
-            log(f'reuse: no single source proof for {run.get("html_url")}')
-            return None
-        message, proof = proofs[0]
-        if len(message) > 1024:
-            log(f'reuse: invalid source proof in {run.get("html_url")}')
-            return None
-        tested = proof['tested']
-        identity = dict(repository=repository, pr=str(pr['number']), base=before, head=head,
-                        tested=tested, tree=trees[0], run_id=str(run_id), attempt=str(attempt))
-        expected = source_proof(plan, **identity)
-        if (not re.fullmatch(SHA_RE, tested) or not re.fullmatch(r'[0-9a-f]{64}', proof['coverage'])
-                or dict(proof, coverage=expected['coverage']) != expected):
-            log(f'reuse: source proof does not cover this push in {run.get("html_url")}')
-            return None
-        merge = api(f'repos/{repository}/git/commits/{tested}')
-        if (merge['sha'] != tested or merge['tree']['sha'] != trees[0]
-                or [parent['sha'] for parent in merge['parents']] != [before, head]):
-            log(f'reuse: tested merge commit {tested} does not match this push and PR')
-            return None
-        if proof != expected:
-            alternate = delegated_plan() if delegated_plan is not None else None
-            if alternate is None or proof != source_proof(alternate, **identity):
-                log(f'reuse: source proof does not cover this push in {run.get("html_url")}')
-                return None
-        log(f'reuse: tree {trees[0]} already proved by PR #{pr["number"]} run {run.get("html_url")}')
-        return run.get('html_url') or str(run['id'])
+        proved = pr_run_proof(repository, merged[0], sha, before, plan, api, log, delegated_plan=delegated_plan)
+        return None if proved is None else proved[0]
     except Exception as exc:  # Any surprise in an optimisation must fall back, never fail selection.
         log(f'reuse: lookup failed ({type(exc).__name__}); running the normal selection')
+        return None
+
+
+QUEUE_REF = re.compile(r'refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-([0-9a-f]{40})')
+QUEUE_PR_LABEL = 'queue entry reuse'
+
+
+def find_queue_pr_reuse(repository, sha, base, queue_ref, plan, api=gh_api,
+                        log=lambda m: print(m, file=sys.stderr)):
+    """(URL, coverage) of the green PR CI run that already proved this merge queue entry, else None.
+
+    A queue entry squashes its PR onto the queue base. When the PR is current with that base, the
+    entry's tree is the tree the PR's own CI run tested (the merge of that same base and the PR
+    head), with the same workflow files and the same selection, so running it again proves nothing
+    new. Every one must hold: the queue ref names main, an open PR against main and this base; the
+    queue commit is a single commit on that base; and that PR's newest green run proved exactly
+    this tree against exactly this base with the coverage this entry selects (pr_run_proof).
+    A PR behind main, a stacked queue entry and any doubt or API error run the normal selection.
+    """
+    if not all(re.fullmatch(SHA_RE, v or '') and v != '0' * 40 for v in (sha, base)):
+        log(f'{QUEUE_PR_LABEL}: no exact queue base and commit')
+        return None
+    try:
+        match = QUEUE_REF.fullmatch(queue_ref or '')
+        if match is None or match[2] != base:
+            log(f'{QUEUE_PR_LABEL}: {queue_ref!r} is not a main queue ref on base {base}')
+            return None
+        number = int(match[1])
+        commit = api(f'repos/{repository}/git/commits/{sha}')
+        if commit['sha'] != sha or [parent['sha'] for parent in commit['parents']] != [base]:
+            log(f'{QUEUE_PR_LABEL}: {sha} is not a single commit on queue base {base}')
+            return None
+        pr = api(f'repos/{repository}/pulls/{number}')
+        if (pr['number'] != number or pr['state'] != 'open' or pr['merged_at'] is not None
+                or pr['base']['ref'] != 'main'):
+            log(f'{QUEUE_PR_LABEL}: PR #{number} is not an open PR against main')
+            return None
+        return pr_run_proof(repository, pr, sha, base, plan, api, log, label=QUEUE_PR_LABEL, what='queue entry')
+    except Exception as exc:  # Any surprise in an optimisation must fall back, never fail selection.
+        log(f'{QUEUE_PR_LABEL}: lookup failed ({type(exc).__name__}); running the normal selection')
         return None
 
 
@@ -776,10 +845,14 @@ def pin_reused_plan(plan, proof):
             'reason': 'pin: real-Agent legs reused from fleet integration ' + url + '; units run'}
 
 
-def reused_plan(url):
-    return {'tests': [], **{lane: False for lane in LANES}, 'runtime': False, 'full': False,
+def reused_plan(url, proved_coverage=None):
+    """Nothing runs: `url` already proved this tree. A queue entry also carries what that run covered."""
+    plan = {'tests': [], **{lane: False for lane in LANES}, 'runtime': False, 'full': False,
             'units_full': False, 'runtime_full': False, 'deferred_on_pr': [], 'reused_from': url,
             'reason': 'reused: identical tree already green in ' + url}
+    if proved_coverage is not None:
+        plan['proved_coverage'] = proved_coverage
+    return plan
 
 
 def run_units(plan):
@@ -816,6 +889,9 @@ def main():
                         help='owner/repo: look up a green PR run of the identical push tree or the '
                              'Agent fleet-integration run for a pin-only change')
     choose.add_argument('--tested', default='', help='pull_request or merge_group: the commit CI checked out')
+    choose.add_argument('--queue-ref', default='',
+                        help='merge_group: the queue entry ref; with --reuse-repository, reuse the green '
+                             'run of its PR when that run tested the identical tree on the same base')
     choose.add_argument('--agent-repository', default=AGENT_REPOSITORY)
     sub.add_parser('legs', help='the runtime matrix as JSON, for the Agent fleet-integration workflow')
     for command in ('gate', 'units'):
@@ -846,6 +922,13 @@ def main():
                 plan = reused_plan(reuse)
         if args.event in PR_LIKE_EVENTS and pin:
             plan = verified_pin_plan(args.tested) or plan
+        # A queue entry of a PR that is current with main is the tree its PR run already proved,
+        # with the same selection (a fast-lane entry defers the same legs its PR deferred).
+        if (args.event == 'merge_group' and args.reuse_repository and args.queue_ref and args.files is None
+                and paths is not None and args.tested == args.head):
+            proved = find_queue_pr_reuse(args.reuse_repository, args.head, args.base, args.queue_ref, plan)
+            if proved is not None:
+                plan = reused_plan(proved[0], proved_coverage=proved[1])
         encoded = json.dumps(plan, separators=(',', ':'))
         print(encoded)
         if args.github_output:
