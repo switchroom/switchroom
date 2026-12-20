@@ -1333,8 +1333,9 @@ class Kanban:
     def one_waker(self, conn, task_ids: set) -> None:
         """At most one chat is woken per task (HF-917 N1: two woken chats each started the same follow-up work).
 
-        The oldest waking subscription keeps waking; every later one becomes a passive ``notify``, so its
-        chat still hears the task. A ``linear`` subscription is removed: the bridge reports to Linear
+        The oldest waking subscription keeps waking in its own mode (stock ``notify+wake``: an instant
+        notice, then the agent's reply; or ``wake``); every later one becomes a passive ``notify``, so its
+        chat still gets the notice. A ``linear`` subscription is removed: the bridge reports to Linear
         itself, and a woken Linear conversation would be a second model session on the work. Writes go
         through core's own add_notify_sub/remove_notify_sub. The one read is plain SQL because core's
         listing carries no insertion order, and subscriptions made in the same second (an origin and the
@@ -4259,7 +4260,8 @@ class Bridge:
             # One plain sentence for people. Raw runtime detail stays in native Kanban history.
             writes = [message(*_block_message(payload, task_status, session=bool(row.get("owner_ref"))))]
         elif event.kind == "unblocked":
-            # Core's kanban_unblock (the fork) subscribes the chat that resumed the work in wake mode.
+            # A waking subscription added since the last settle (another chat's stock notify+wake; an
+            # older fork's kanban_unblock subscribed the chat that resumed the work) stops waking here.
             self._settle_wakers(self._binding_adapter(issue_id), {row["task_id"]})
         elif event.kind == "review_requested" and payload.get("summary") == WAIT_REVIEW_SUMMARY:
             pass  # A reviewer's own wait handed back to review: bookkeeping, not a milestone.

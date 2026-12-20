@@ -105,9 +105,12 @@ have had its final response); the new one only gets a thought. Finished work, `r
 and `requester_basis: agent_session` scope (whose owner session authorizes effects) keep the
 plain response. Work that never gets a session keeps reporting as issue comments. Linear status comes from native execution (In Progress once a worker
 claims it). The asking chat is a native notify subscriber built like core `kanban_create`
-auto-subscribe from host-captured context (messaging chats are woken in their thread,
-Desktop targets its native local conversation, TUI its session key), added after admission so
-it hears checkpoints and the result, not the admission itself. The issue itself is not a
+auto-subscribe from host-captured context, with the same key and the same stock `notify+wake`
+delivery: core's notifier posts its instant task notice in the chat's thread and then wakes
+the chat agent to reply, exactly as for a task made with `kanban_create` (Desktop targets its
+native local conversation, TUI its session key with no mode). Core's own subscription for the
+same chat is that same row, so an update is never sent twice. It is added after admission so
+the chat hears checkpoints and the result, not the admission itself. The issue itself is not a
 notify subscriber: the bridge reports the task's events there from its own cursor. Core's
 notifier cannot reply in Linear without an Agent Session. `record_done` never runs a
 worker or re-runs work, even after a crash part-way through: recovery and the assignment
@@ -211,8 +214,9 @@ investigations work without Linear. To continue active linked work, resolve its 
 a native operator comment; opening another conversation does not replace its executor. Passive progress uses native
 notification subscriptions with `notify`, never `wake` as an execution workaround. At most
 one chat is woken per task: the oldest waking subscription (normally the chat that asked)
-keeps waking, every later one (another chat's `work_on`, or the chat whose turn resumed the
-work with Core's `kanban_unblock`) becomes a passive `notify`, and a `linear` subscription is
+keeps waking in its own mode (`notify+wake`, or `wake` on a row an earlier build wrote), every
+later one (another chat's `work_on`, or another chat's own subscription) becomes a passive
+`notify`, so that chat still gets the notice, and a `linear` subscription is
 removed, since the bridge reports to Linear itself (`notify.sub` in the diagnostics). This is
 settled when a chat subscribes, when the bridge reads an `unblocked` event, and once per
 service start for rows an earlier build left.

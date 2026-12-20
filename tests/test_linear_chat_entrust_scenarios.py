@@ -230,11 +230,12 @@ class ChatEntrustScenarios(unittest.TestCase):
         task_id = native["task_id"]
         self.assertIn(REPORTING_CONTRACT, self.board.get(task_id).body)  # HF-928: start_work carries the contract
 
-        # The asking chat is a native notify subscriber (wake: one reply per update). The issue is
-        # not: the bridge relays to it, and core's notifier cannot reply there without a session.
+        # The asking chat is a native notify subscriber in the stock mode (an instant notice, then
+        # the agent's reply). The issue is not: the bridge relays to it, and core's notifier cannot
+        # reply there without a session.
         subs = {(sub["platform"], sub["chat_id"]): sub for sub in self.subs(task_id)}
         self.assertEqual(subs[("telegram", "chat-1")]["thread_id"], "thread-1")
-        self.assertEqual(subs[("telegram", "chat-1")]["delivery_mode"], "wake")
+        self.assertEqual(subs[("telegram", "chat-1")]["delivery_mode"], "notify+wake")
         self.assertEqual(set(subs), {("telegram", "chat-1")})
         self.assertEqual(self.chat_events(task_id), [])  # our own admission is not news for the chat
 
@@ -588,11 +589,13 @@ class ChatEntrustScenarios(unittest.TestCase):
                              user_id="human-1", chat_id="chat-1", chat_type="group", thread_id=thread_id,
                              scope_id="workspace-1")
 
-    def woken(self, task_id):
-        """The chats Core's notifier wakes for the task's unseen events, claimed as one notifier tick does."""
+    def delivered(self, task_id):
+        """What Core's notifier sends for the task's unseen events, claimed as one notifier tick does:
+        one ``(platform, thread, kinds, legs)`` per subscription with news, ``legs`` being the instant
+        notice and/or the wake that subscription's mode asks the notifier for."""
         from types import SimpleNamespace
         from gateway.kanban_watchers_notifier import TERMINAL_KINDS, _KanbanNotification
-        woken = []
+        delivered = []
         with self.board.conn() as conn:
             task = kb.get_task(conn, task_id)
             for sub in kbn.list_notify_subs(conn, task_id):
@@ -601,22 +604,23 @@ class ChatEntrustScenarios(unittest.TestCase):
                     thread_id=sub["thread_id"], kinds=TERMINAL_KINDS)
                 notice = _KanbanNotification(SimpleNamespace(), {"sub": sub, "task": task, "events": events,
                                                                  "board": "default"}, platform_cls=None, sub_fail_counts={})
-                if events and notice.wake_agent:
-                    woken.append((sub["platform"], sub["thread_id"], [event.kind for event in events]))
-        return woken
+                if events:
+                    legs = tuple(leg for leg, sent in (("notice", notice.send_passive), ("wake", notice.wake_agent)) if sent)
+                    delivered.append((sub["platform"], sub["thread_id"], [event.kind for event in events], legs))
+        return delivered
+
+    def woken(self, task_id):
+        """The chats Core's notifier wakes for the task's unseen events (one notifier tick)."""
+        return [(platform, thread, kinds) for platform, thread, kinds, legs in self.delivered(task_id) if "wake" in legs]
 
     def resume_from(self, task_id, context):
-        """A turn in ``context`` resumes the work with Core's kanban_unblock, which also subscribes that
-        chat in wake mode (the fork; upstream's unblock subscribes nobody, so it is written the same way here)."""
-        import inspect
-        route = chat._origin_route(context)
+        """A turn in ``context`` resumes the work with Core's kanban_unblock, and that chat becomes a
+        waking subscriber of the task too. Core's unblock subscribes nobody; an older fork's did, and a
+        chat can still subscribe itself, so the row is written here the way that chat would get it."""
         latest = self.board.history(task_id, 0)[-1].id
         with self.board.conn() as conn:
-            if "notify_target" in inspect.signature(kb.unblock_task).parameters:
-                self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest, notify_target=route))
-            else:
-                self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest))
-                kbn.add_notify_sub(conn, task_id=task_id, **route)
+            self.assertTrue(kb.unblock_task(conn, task_id, expected_event_id=latest))
+            kbn.add_notify_sub(conn, task_id=task_id, **chat._origin_route(context))
 
     def block(self, task_id, reason):
         with self.board.conn() as conn:
@@ -626,9 +630,10 @@ class ChatEntrustScenarios(unittest.TestCase):
                                           expected_run_id=claim.current_run_id))
 
     def test_a_second_chat_that_resumes_the_work_never_becomes_a_second_waker(self):
-        # HF-752/HF-753: topic A asked for the work; a turn in topic B resumed it, and Core's unblock
-        # subscribed topic B in wake mode too. The next block woke both topics, and each woken turn
-        # created the same follow-up issue: two executors for one piece of work.
+        # HF-752/HF-753: topic A asked for the work; a turn in topic B resumed it and became a waking
+        # subscriber too (the fork's unblock of the time subscribed it). The next block woke both
+        # topics, and each woken turn created the same follow-up issue: two executors for one piece
+        # of work.
         task_id = self.ask({"action": "work_on", "issue": ISSUE})["native"]["task_id"]
         self.flush()
         self.block(task_id, "Which proxy region should go first?")
@@ -637,10 +642,11 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.resume_from(task_id, self.topic("thread-2"))
         self.flush()  # the bridge reads the unblock
         self.block(task_id, "The staging proxy refuses the new certificate; which one should be used?")
-        self.assertEqual([(platform, thread) for platform, thread, kinds in self.woken(task_id)],
-                         [("telegram", "thread-1")])
+        # Each topic gets the instant notice once; only topic A, which asked, is also woken to reply.
+        self.assertEqual({thread: legs for platform, thread, kinds, legs in self.delivered(task_id)},
+                         {"thread-1": ("notice", "wake"), "thread-2": ("notice",)})
         modes = {sub["thread_id"]: sub["delivery_mode"] for sub in self.subs(task_id)}
-        self.assertEqual(modes, {"thread-1": "wake", "thread-2": "notify"})  # topic B still hears it, passively
+        self.assertEqual(modes, {"thread-1": "notify+wake", "thread-2": "notify"})
         # Asking again from topic A keeps it the waker; asking from topic B does not make a second one.
         self.assertTrue(self.ask({"action": "work_on", "issue": ISSUE})["ok"])
         self.assertTrue(self.ask({"action": "work_on", "issue": ISSUE}, self.topic("thread-2"))["ok"])
@@ -648,8 +654,8 @@ class ChatEntrustScenarios(unittest.TestCase):
         self.assertEqual(self.tasks(), [task_id])
 
     def test_extra_wakers_and_linear_subscriptions_left_on_tracked_work_are_settled_at_start(self):
-        # Rows written before this build: a second chat in wake mode, and a Linear conversation's own
-        # subscription (a Linear turn's kanban_unblock). The bridge reports to Linear itself.
+        # Rows nothing settled yet: a second chat that also wakes, and a Linear conversation's own
+        # subscription (a Linear turn's kanban_unblock on an older fork). The bridge reports to Linear itself.
         task_id = self.ask({"action": "work_on", "issue": ISSUE})["native"]["task_id"]
         with self.board.conn() as conn:
             kbn.add_notify_sub(conn, task_id=task_id, **chat._origin_route(self.topic("thread-2")))
@@ -659,7 +665,71 @@ class ChatEntrustScenarios(unittest.TestCase):
         restarted = Bridge(Store(self.home / "linear.db"), self.authority.api(scope=None), self.board, profile="default")
         restarted.recover(None)  # the service's first pass after a restart
         self.assertEqual({(sub["platform"], sub["thread_id"]): sub["delivery_mode"] for sub in self.subs(task_id)},
-                         {("telegram", "thread-1"): "wake", ("telegram", "thread-2"): "notify"})
+                         {("telegram", "thread-1"): "notify+wake", ("telegram", "thread-2"): "notify"})
+
+    def test_the_oldest_waking_subscription_keeps_its_own_mode_and_every_later_one_only_notifies(self):
+        # Stock subscriptions wake with ``notify+wake``; rows an earlier build wrote wake with ``wake``.
+        # Either way one chat is woken, and a chat that only wanted the notice is never made the waker.
+        for first, later in (("notify+wake", "notify+wake"), ("notify+wake", "wake"),
+                             ("wake", "notify+wake"), ("wake", "wake")):
+            with self.subTest(first=first, later=later):
+                task = self.board.create(title=f"{first} then {later}", created_by="chat", body="Do it.")
+                wanted = {"thread-0": "notify", "thread-1": first, "thread-2": later, "thread-3": "notify+wake"}
+                with self.board.conn() as conn:
+                    for thread, mode in wanted.items():  # oldest first: the same second, so row order decides
+                        kbn.add_notify_sub(conn, task_id=task.id, platform="telegram", chat_id="chat-1",
+                                           thread_id=thread, notifier_profile="default", delivery_mode=mode)
+                    for _ in range(2):  # settling again changes nothing
+                        self.board.one_waker(conn, {task.id})
+                        self.assertEqual({sub["thread_id"]: sub["delivery_mode"] for sub in self.subs(task.id)},
+                                         {"thread-0": "notify", "thread-1": first, "thread-2": "notify",
+                                          "thread-3": "notify"})
+
+    def in_the_asking_turn(self, call):
+        """Run ``call`` as a tool call of the asking chat's turn: Core's own session binding, in a
+        copy of the context so nothing stays bound for the next test."""
+        import contextvars
+        from gateway.session_context import set_session_vars
+        def turn():
+            set_session_vars(platform="telegram", source="telegram", chat_id="chat-1", chat_type="group",
+                             thread_id="thread-1", user_id="human-1", scope_id="workspace-1",
+                             session_key="telegram:chat-1:thread-1", session_id="chat-session", profile="default")
+            return call()
+        return contextvars.copy_context().run(turn)
+
+    def test_the_asking_chats_subscription_is_the_one_cores_own_kanban_create_writes(self):
+        # Work started through Linear and work started with Core's kanban_create report to the chat
+        # the same way: the same subscription row, in the same stock delivery mode.
+        from tools.kanban_tools import _resolve_notify_target
+        core = self.in_the_asking_turn(_resolve_notify_target)
+        ours = chat._origin_route(self.context)
+        for field in ("platform", "chat_id", "thread_id", "chat_type", "user_id", "user_id_alt", "notifier_profile",
+                      "delivery_mode", "delivery_metadata"):
+            self.assertEqual(ours[field], core[field], field)
+
+    def test_cores_own_subscription_and_ours_are_one_row_so_the_chat_hears_each_update_once(self):
+        # The chat agent can reach one task both ways: Core's kanban_create subscribes its chat, and
+        # ``work_on`` then subscribes the same chat. One row either way round, so a completion is one
+        # instant notice and one wake, never two of either.
+        from tools.kanban_tools import _maybe_auto_subscribe
+        issue = self.authority.issues[ISSUE]
+        existing = self.board.create(title="OPS-1: earlier chat task", created_by="chat",
+                                     body=f"Linear issue OPS-1: {issue['url']}\nContinue the rollout.")
+        def core_subscribes():
+            with self.board.conn() as conn:
+                return _maybe_auto_subscribe(conn, existing.id)
+        self.assertTrue(self.in_the_asking_turn(core_subscribes))  # Core first
+        reply = self.ask({"action": "work_on", "issue": ISSUE})  # then ours
+        self.assertEqual(reply["native"]["task_id"], existing.id)
+        self.assertTrue(self.in_the_asking_turn(core_subscribes))  # and Core again, after ours
+        self.assertEqual([(sub["platform"], sub["chat_id"], sub["thread_id"], sub["delivery_mode"])
+                          for sub in self.subs(existing.id)], [("telegram", "chat-1", "thread-1", "notify+wake")])
+        self.flush()
+        self.claim(existing.id)
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, existing.id, summary="Rolled out.", result="Rolled out."))
+        self.assertEqual(self.delivered(existing.id), [("telegram", "thread-1", ["completed"], ("notice", "wake"))])
+        self.assertEqual(self.delivered(existing.id), [])  # the cursor moved: nothing is sent twice
 
     def test_work_on_reuses_an_unlinked_task_already_on_the_board(self):
         issue = self.authority.issues[ISSUE]
@@ -1267,23 +1337,27 @@ class ChatEntrustScenarios(unittest.TestCase):
 
 
 class OriginRouteTests(unittest.TestCase):
-    """The asking chat's subscription mirrors core kanban_create auto-subscribe, from host context only."""
+    """The asking chat's subscription is built from host context only, in the shape and stock mode of
+    core's kanban_create auto-subscribe (compared with the Agent's own in ChatEntrustScenarios)."""
 
     def context(self, **fields):
         base = dict(home="/h", profile="default", platform="telegram", source="telegram", session_key="k",
                     session_id="s", chat_id="chat-1", chat_type="group", thread_id="t-1", user_id="u-1")
         return NativeContext(**{**base, **fields})
 
-    def test_messaging_chat_is_woken_in_its_thread(self):
+    def test_messaging_chat_gets_the_notice_and_is_woken_in_its_thread(self):
         route = chat._origin_route(self.context())
         self.assertEqual((route["platform"], route["chat_id"], route["thread_id"], route["delivery_mode"],
-                          route["notifier_profile"]), ("telegram", "chat-1", "t-1", "wake", "default"))
+                          route["notifier_profile"]), ("telegram", "chat-1", "t-1", "notify+wake", "default"))
 
     def test_desktop_conversation_targets_its_own_local_session(self):
         # An owner-adopted Desktop turn binds the native local route for that conversation (#258).
+        # The stock mode core's own row for a Desktop turn carries, so Desktop shows what core shows
+        # (today the woken agent's reply alone: the local route's notice leg publishes nothing).
         route = chat._origin_route(self.context(platform="local", source="desktop", chat_id="sess-1", thread_id="",
                                                 chat_type=""))
-        self.assertEqual((route["platform"], route["chat_id"], route["delivery_mode"]), ("local", "sess-1", "wake"))
+        self.assertEqual((route["platform"], route["chat_id"], route["delivery_mode"]),
+                         ("local", "sess-1", "notify+wake"))
 
     def test_tui_falls_back_to_the_session_key_and_linear_reports_on_its_issue(self):
         route = chat._origin_route(self.context(platform="", chat_id="", session_key="tui-key"))

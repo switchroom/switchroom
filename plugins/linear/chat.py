@@ -676,7 +676,9 @@ def _workspace_request(bridge: Any, args: dict, starts: bool) -> str | None:
 
 
 def _origin_route(context: Any) -> dict | None:
-    """The asking chat as a native notify subscription, as core's kanban_create auto-subscribe builds it."""
+    """The asking chat as a native notify subscription: the row core's kanban_create auto-subscribe writes.
+
+    Same key (platform, chat, thread) and same delivery mode, so the two never make a second row."""
     platform, chat_id = context.platform, context.chat_id
     if platform == "linear":
         return None  # Linear-origin conversations already report on their issue.
@@ -692,11 +694,12 @@ def _origin_route(context: Any) -> dict | None:
             metadata["direct_messages_topic_id"] = context.thread_id
         if context.message_id:
             metadata["telegram_reply_to_message_id"] = context.message_id
-    # Wake: the woken chat agent's reply is the single update in that chat (core #110068 notes).
+    # Stock delivery: core's notifier posts its instant notice, then wakes the chat agent to reply.
+    # A TUI session names no mode, as in core: its own poller reads the row.
     return {"platform": platform, "chat_id": chat_id, "thread_id": context.thread_id or None,
             "chat_type": context.chat_type or None, "user_id": context.user_id or None,
             "user_id_alt": context.user_id_alt or None, "notifier_profile": context.profile,
-            "delivery_mode": "wake" if platform != "tui" else None, "delivery_metadata": metadata or None}
+            "delivery_mode": "notify+wake" if platform != "tui" else None, "delivery_metadata": metadata or None}
 
 
 def _linear_coordinates(context: Any) -> tuple[str | None, str | None]:
