@@ -20,9 +20,11 @@
 #                         the Hermes catalog defaults, which are outside the reviewed default set
 #                         (contracts/plugins.json), and may hold the boot for minutes.
 #
-# A step runs here only while the stage2 hook still calls it through drop_to_hermes. When the hook
-# changes that line (for example to its own non-root-safe as_hermes), the step is left to the hook
-# and this script says so once, so nothing runs twice. Every step is time-bounded, and this script
+# An Agent hook that handles non-root starts itself (it reads HERMES_BOOT_DEPENDENCY_REFRESH, from
+# switchroom/hermes-agent #415) runs every step there, so this script exits at once and nothing runs
+# twice. Against an older hook, a step runs here only while the hook still calls it through
+# drop_to_hermes; when the hook changes that line, the step is left to the hook and this script says
+# so once. Every step is time-bounded, and this script
 # always exits 0: it can delay the boot by at most its timeouts and never fail it.
 set -u
 
@@ -38,6 +40,10 @@ if [ "$(/usr/bin/id -u)" = 0 ]; then
 fi
 if [ ! -r "$CORE_HOOK" ] || [ ! -x "$PYTHON" ]; then
     log "Agent stage2 hook or venv not found; nothing to do"
+    exit 0
+fi
+if grep -q HERMES_BOOT_DEPENDENCY_REFRESH "$CORE_HOOK"; then
+    log "the Agent stage2 hook handles non-root starts itself; nothing to do"
     exit 0
 fi
 
