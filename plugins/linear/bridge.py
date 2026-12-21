@@ -1092,6 +1092,34 @@ def hold_kind(kanban) -> str:
     """The adapter's creation hold (``Kanban.hold_kind``); an adapter without one parks blocked as before."""
     choose = getattr(kanban, "hold_kind", None)
     return choose() if callable(choose) else "blocked"
+# SQLite's own messages for SQLITE_BUSY, SQLITE_BUSY_* and SQLITE_LOCKED, used only when no result code is attached.
+_SQLITE_BUSY_MESSAGES = ("database is locked", "database is busy", "database table is locked")
+_BUSY_TEST_FAILURE_LOGGED: list = []  # Core's busy test raising is logged once per process
+
+
+def sqlite_busy(exc: BaseException) -> bool:
+    """Whether ``exc`` is SQLite contention: Core's own busy test for its Kanban connections when Core has it,
+    else SQLite's BUSY (5) or LOCKED (6) primary result code, or, only when no code is attached, one of SQLite's
+    exact busy messages. Never raises, so the caller's own error still surfaces."""
+    try:
+        from hermes_cli.kanban_db_connect import _is_busy_error
+    except ImportError:
+        _is_busy_error = None
+    if _is_busy_error is not None:
+        try:
+            return bool(_is_busy_error(exc))
+        except Exception as error:  # noqa: BLE001 - a changed Core helper must not replace the caller's error
+            if not _BUSY_TEST_FAILURE_LOGGED:
+                _BUSY_TEST_FAILURE_LOGGED.append(True)
+                log.warning("linear: Core's SQLite busy test failed (%s); using SQLite's result code",
+                            type(error).__name__)
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return (code & 0xFF) in (5, 6)
+    message = str(exc).lower()
+    return any(phrase in message for phrase in _SQLITE_BUSY_MESSAGES)
 class Kanban:
     """Adapter over core Kanban's public functions; one short-lived connection per call."""
     def __init__(self, board: str | None = None, *, profile: str | None = None,
@@ -1193,12 +1221,10 @@ class Kanban:
     def raise_if_busy(self, exc: BaseException) -> None:
         """A SQLite lock held by another native connection is contention, not damage: raise it retryable.
 
-        Uses Core's own busy test for its Kanban connections. Callers retry a retryable error on their next
-        pass; only missing, damaged or ambiguous storage is the non-retryable "inspect it" refusal."""
-        from hermes_cli.kanban_db_connect import _is_busy_error
-        if _is_busy_error(exc):
-            raise LinearError("Native board is busy (SQLite lock held by another native connection); retry",
-                              retryable=True) from exc
+        Callers retry a retryable error on their next pass; only missing, damaged or ambiguous storage is
+        the non-retryable "inspect it" refusal."""
+        if sqlite_busy(exc):
+            raise LinearError("The task board is busy for a moment; try again shortly.", retryable=True) from exc
     @contextmanager
     def history_conn(self, path: Path, *, snapshot: bool = False, validate: bool = False):
         """SQLite supplies the read snapshot, including WAL and external locks.

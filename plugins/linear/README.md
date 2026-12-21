@@ -513,7 +513,8 @@ Plugin restart preserves missing, empty, damaged or unreadable existing native d
 operations inspect through the host's tracked read-only SQLite connections and read
 transactions. SQLite supplies consistent committed snapshots and preserves transaction
 locks across processes; contention holds inspection after a finite timeout as a retryable
-busy error (Core's own busy test), never as missing or damaged history. Reads never
+busy error, never as missing or damaged history. Core's busy test decides, or SQLite's own
+busy code when Core has none; outbox rows behind a lock stay pending and retry. Reads never
 initialize, migrate, repair or change committed database, WAL or event data. SQLite may
 create or update its standard `-shm` WAL-index cache and empty `-wal` bookkeeping file.
 Startup never initializes an existing file. Authorized issue reads remain available even

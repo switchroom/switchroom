@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import select
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -415,6 +415,92 @@ connection.close()
                             self.fail("a locked board must not be handed to native connect")
                     self.assertTrue(write.exception.retryable)
                 self.assertEqual(self.board.get(task_id).id, task_id)
+
+    def test_the_fallback_busy_test_reads_sqlite_codes_and_exact_messages_only(self):
+        from hermes_fleet_linear_plugin.bridge import sqlite_busy
+
+        def coded(message, code):
+            error = sqlite3.OperationalError(message)
+            error.sqlite_errorcode = code
+            return error
+
+        with patch.dict(sys.modules, {"hermes_cli.kanban_db_connect": None}):
+            for error, busy in (
+                    (coded("database is locked", 5), True),            # SQLITE_BUSY
+                    (coded("database is locked", 5 | (2 << 8)), True),  # SQLITE_BUSY_SNAPSHOT: primary code 5
+                    (coded("database table is locked", 6), True),      # SQLITE_LOCKED
+                    (coded("database is locked", 1), False),           # a code decides; the text does not
+                    (sqlite3.OperationalError("database is locked"), True),
+                    (sqlite3.OperationalError("database is busy"), True),
+                    (sqlite3.OperationalError("database table is locked"), True),
+                    (sqlite3.OperationalError("no such column: blocked_at"), False),  # "blocked" holds "locked"
+                    (sqlite3.OperationalError("no such table: tasks"), False),
+                    (ValueError("database is locked"), False)):
+                with self.subTest(error=repr(error), code=getattr(error, "sqlite_errorcode", None)):
+                    self.assertIs(sqlite_busy(error), busy)
+        with patch("hermes_cli.kanban_db_connect._is_busy_error", side_effect=RuntimeError("changed")):
+            self.assertTrue(sqlite_busy(coded("database is locked", 5)))  # a failing Core test falls back
+            self.assertFalse(sqlite_busy(sqlite3.OperationalError("no such column: blocked_at")))
+
+    def test_a_lock_stays_retryable_when_core_has_no_busy_test(self):
+        # Core's busy test is private; if it moves, the bridge's own SQLite test decides and the lock
+        # still surfaces as a retryable LinearError, never as an ImportError escaping the caller.
+        _, task_id = self.existing()
+        from hermes_fleet_linear_plugin.bridge import sqlite_busy
+        with patch.dict(sys.modules, {"hermes_cli.kanban_db_connect": None}):
+            for mode in ("delete", "wal"):
+                with self.subTest(journal_mode=mode):
+                    with self.board_locked(task_id, mode):
+                        with self.assertRaises(native.LinearError) as read:
+                            self.board.get(task_id)
+                    self.assertTrue(read.exception.retryable)
+                    self.assertIsInstance(read.exception.__cause__, sqlite3.OperationalError)
+
+    def test_a_lock_during_a_native_write_is_retryable(self):
+        # The lock lands after conn()'s read-only preflight passed, as native connect opens the board: the
+        # write path's own handler reports it retryable rather than as unavailable storage.
+        _, task_id = self.existing()
+        for mode in ("delete", "wal"):
+            with self.subTest(journal_mode=mode):
+                preflight, stack, locked = self.board.read_conn, ExitStack(), []
+
+                @contextmanager
+                def lock_after_preflight(*args, **kwargs):
+                    with preflight(*args, **kwargs) as conn:
+                        yield conn
+                    if kwargs.get("validate"):
+                        stack.enter_context(self.board_locked(task_id, mode))
+                        locked.append(True)
+
+                with stack, patch.object(self.board, "read_conn", lock_after_preflight), \
+                        patch.dict(os.environ, HERMES_KANBAN_BUSY_TIMEOUT_MS="50"):
+                    with self.assertRaises(native.LinearError) as write:
+                        with self.board.conn() as conn:
+                            native.kb.add_comment(conn, task_id, "operator", "written under a lock")
+                    self.assertEqual(locked, [True])  # the other connection held the lock once the preflight passed
+                self.assertTrue(write.exception.retryable)
+                self.assertIsInstance(write.exception.__cause__, sqlite3.OperationalError)
+                self.assertEqual(self.fixture.comments(task_id), [])
+
+    def test_flush_keeps_an_essential_row_pending_behind_a_board_lock_then_sends_it(self):
+        _, task_id = self.existing()
+        self.assign()
+        self.assertEqual(self.store.get(native.ISSUE)["task_id"], task_id)
+        self.bridge.flush()
+        for mode in ("delete", "wal"):
+            with self.subTest(journal_mode=mode):
+                now = time.time()
+                row_id = self.store.enqueue("comment", {"issue_id": native.ISSUE, "task_id": task_id,
+                                                        "body": f"Native note behind a {mode} lock"}, at=now)
+                with self.board_locked(task_id, mode):
+                    self.bridge.clock = lambda: now
+                    self.bridge.flush(only_id=row_id)
+                held = self.store.outbox_row(row_id)
+                self.assertEqual((held["state"], held["attempts"]), ("pending", 1))
+                self.assertGreater(held["next_at"], now)
+                self.bridge.clock = lambda: held["next_at"] + 1
+                self.bridge.flush(only_id=row_id)
+                self.assertEqual(self.store.outbox_row(row_id)["state"], "sent")
 
     def test_damaged_history_stays_a_non_retryable_refusal(self):
         _, task_id = self.existing()
