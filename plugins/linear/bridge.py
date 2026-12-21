@@ -1092,9 +1092,15 @@ def hold_kind(kanban) -> str:
     """The adapter's creation hold (``Kanban.hold_kind``); an adapter without one parks blocked as before."""
     choose = getattr(kanban, "hold_kind", None)
     return choose() if callable(choose) else "blocked"
+# SQLite's own messages for SQLITE_BUSY, SQLITE_BUSY_* and SQLITE_LOCKED, used only when no result code is attached.
+_SQLITE_BUSY_MESSAGES = ("database is locked", "database is busy", "database table is locked")
+_BUSY_TEST_FAILURE_LOGGED: list = []  # Core's busy test raising is logged once per process
+
+
 def sqlite_busy(exc: BaseException) -> bool:
     """Whether ``exc`` is SQLite contention: Core's own busy test for its Kanban connections when Core has it,
-    else SQLite's BUSY/LOCKED result code or message. Never raises, so the caller's own error still surfaces."""
+    else SQLite's BUSY (5) or LOCKED (6) primary result code, or, only when no code is attached, one of SQLite's
+    exact busy messages. Never raises, so the caller's own error still surfaces."""
     try:
         from hermes_cli.kanban_db_connect import _is_busy_error
     except ImportError:
@@ -1102,12 +1108,18 @@ def sqlite_busy(exc: BaseException) -> bool:
     if _is_busy_error is not None:
         try:
             return bool(_is_busy_error(exc))
-        except Exception:  # noqa: BLE001 - a changed Core helper must not replace the caller's error
-            pass
+        except Exception as error:  # noqa: BLE001 - a changed Core helper must not replace the caller's error
+            if not _BUSY_TEST_FAILURE_LOGGED:
+                _BUSY_TEST_FAILURE_LOGGED.append(True)
+                log.warning("linear: Core's SQLite busy test failed (%s); using SQLite's result code",
+                            type(error).__name__)
     if not isinstance(exc, sqlite3.OperationalError):
         return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return (code & 0xFF) in (5, 6)
     message = str(exc).lower()
-    return ((getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF) in (5, 6) or "locked" in message or "busy" in message
+    return any(phrase in message for phrase in _SQLITE_BUSY_MESSAGES)
 class Kanban:
     """Adapter over core Kanban's public functions; one short-lived connection per call."""
     def __init__(self, board: str | None = None, *, profile: str | None = None,
