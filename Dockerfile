@@ -239,7 +239,7 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # desktop/browser runtimes -> Honcho -> pinned CLIs -> provenance stamp (HF-851). Main promotes
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
 ARG CLAUDE_CODE_VERSION=2.1.353
-ARG CLAUDE_AGENT_ACP_VERSION=0.118.1
+ARG CLAUDE_AGENT_ACP_VERSION=0.119.0
 ARG CODEX_VERSION=0.179.0
 ARG GROK_VERSION=1.0.112
 COPY package.json package-lock.json /opt/coding-clis/
