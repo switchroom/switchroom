@@ -238,15 +238,16 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # layers above stay in the BuildKit/registry cache. Layer order: base OS (Agent parent) -> pinned
 # desktop/browser runtimes -> Honcho -> pinned CLIs -> provenance stamp (HF-851). Main promotes
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
-ARG CLAUDE_CODE_VERSION=2.1.353
-ARG CLAUDE_AGENT_ACP_VERSION=0.118.1
+ARG CLAUDE_CODE_VERSION=2.1.354
+ARG CLAUDE_AGENT_ACP_VERSION=0.119.0
 ARG CODEX_VERSION=0.179.0
-ARG GROK_VERSION=1.0.112
+ARG GROK_VERSION=1.0.116
+# Grok 1.0.116+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \
     && node /opt/coding-clis/node_modules/@anthropic-ai/claude-code/install.cjs \
     && node /opt/coding-clis/node_modules/opencode-ai/postinstall.mjs \
-    && HOME=/tmp/coding-clis-build GROK_HOME=/opt/coding-clis/grok \
+    && HOME=/tmp/coding-clis-build GROK_HOME=/opt/coding-clis/grok npm_config_global=true \
          node /opt/coding-clis/node_modules/@xai-official/grok/bin/postinstall.js \
     && ln -s /opt/coding-clis/node_modules/.bin/claude /usr/local/bin/claude \
     && ln -s /opt/coding-clis/node_modules/.bin/claude-agent-acp /usr/local/bin/claude-agent-acp \
