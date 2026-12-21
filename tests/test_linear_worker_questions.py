@@ -144,6 +144,20 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         descriptor.update(state='ready', api_origin=api.api_origin)
         fixture.authority._schedule = MethodType(SessionAuthority._schedule, fixture.authority)
 
+        from hermes_fleet_linear_plugin.api import LinearError
+
+        def board_status():
+            """The task's status, or None while a live native connection briefly locks the board.
+
+            The bridge reports that lock as a retryable read and retries it on its next pass; this
+            wait does the same. Any other read failure still fails the test."""
+            try:
+                return fixture.board.get(task_id).status
+            except LinearError as exc:
+                if exc.retryable:
+                    return None
+                raise
+
         async def run_worker(request_id, until_status):
             """The dispatcher's claim and a real managed worker run, until the task reaches ``until_status``."""
             with fixture.board.conn() as conn:
@@ -161,7 +175,7 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
             await fixture.authority.submit(actor, Submission(request_id, ref,
                 {'text': f'work kanban task {task.id}', 'finite': True}, 'queue'))
             try:
-                await fixture.until(lambda: fixture.board.get(task_id).status == until_status)
+                await fixture.until(lambda: board_status() == until_status)
                 await fixture.until(lambda: ref.session_id not in getattr(fixture.authority, '_managed_workers', {}))
             except BaseException:
                 print("MODEL_REQUEST_COUNT", len(requests))
