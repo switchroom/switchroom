@@ -45,6 +45,10 @@ It adds audio only when all of these hold; otherwise the reply is returned uncha
   is skipped by default; the mobile app and any client that declares no kind get the clip. The label
   is self-declared, only decides whether a clip is useful, and grants nothing. A turn submitted
   before the client's first handshake lands carries no label and gets the clip;
+- a person submitted the turn: Kanban wakes, background-process notices and delegation results (core's
+  `turn_origin()` is set) never get a clip, and a turn core cannot classify is left as it is;
+- the reply is not a silence marker (`[SILENT]`, `NO_REPLY`, or a reply closed by one), judged by core's own
+  detector, because a clip appended after the marker would stop core hiding it;
 - the turn is not a voice-mode or live-voice turn (the app already speaks those);
 - the reply is non-empty and has no audio `MEDIA:` tag or `[[audio_as_voice]]` of its own (a reply that
   already carries either is left as it is);
