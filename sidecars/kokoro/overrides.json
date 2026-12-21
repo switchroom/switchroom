@@ -143,6 +143,20 @@
       "heard": [
         "veet"
       ]
+    },
+    {
+      "match": "Qantas",
+      "ci": true,
+      "phonemes": "kwˈɔntəs",
+      "was": "kˈæntəz (\"can-tez\": no /w/, wrong vowel; speech-to-text heard \"Canta's\" or \"Cantus\") (HF-943)",
+      "heard": [
+        "qantas"
+      ],
+      "say": [
+        "I flew Qantas from Melbourne to Sydney.",
+        "Our Qantas flight was delayed at the airport.",
+        "Ken works with Qantas."
+      ]
     }
   ]
 }
