@@ -6,9 +6,10 @@ Local Kokoro speech for Hermes: a TTS provider (`kokoro`) and a transcription pr
 
 ## Reply audio (opt-in)
 
-The Hermes mobile app and Desktop show a reply's audio player when the reply ends with
-`[[audio_as_voice]]` and a `MEDIA:<path>` line, but Hermes never speaks `voice.auto_tts` for an
-app chat. This setting makes the plugin append that clip to every typed app reply.
+The Hermes mobile app shows a reply's audio player when the reply ends with a `MEDIA:<path>` line,
+but Hermes never speaks `voice.auto_tts` for an app chat. This setting makes the plugin append that
+clip to typed app replies. The line is a bare `MEDIA:<path>`: the `[[audio_as_voice]]` marker only
+tells messaging adapters (Telegram) to send a voice note, and Desktop would show it as literal text.
 
 ```yaml
 plugins:
@@ -19,6 +20,7 @@ plugins:
       reply_audio:
         enabled: true      # default off
         max_seconds: 60    # 5-120; the clip covers about the first 60 s (~150 words) of the reply
+        clients: [mobile, unknown]   # default; kinds: mobile, desktop, webapp, tui, unknown
 ```
 
 How it works:
@@ -35,10 +37,17 @@ How it works:
 It adds audio only when all of these hold; otherwise the reply is returned unchanged:
 
 - `reply_audio.enabled` is `true`;
-- the turn is an app chat (the agent's platform is `desktop`: the mobile app and Desktop). Telegram,
+- the turn is an app chat (the agent's platform is `desktop`, which the mobile app and Desktop share). Telegram,
   Slack, Discord, A2A, cron, Kanban, sub-agents and the CLI/TUI are never touched;
+- the client that submitted the turn is in `reply_audio.clients`. The kind is the label the client
+  declares on connect (`turn_client()["kind"]`; `unknown` when it declared none). Hermes Desktop
+  declares `desktop` (`webapp` behind the browser bridge) and already has its own Read aloud, so it
+  is skipped by default; the mobile app and any client that declares no kind get the clip. The label
+  is self-declared, only decides whether a clip is useful, and grants nothing. A turn submitted
+  before the client's first handshake lands carries no label and gets the clip;
 - the turn is not a voice-mode or live-voice turn (the app already speaks those);
-- the reply is non-empty and has no audio `MEDIA:` tag or `[[audio_as_voice]]` of its own;
+- the reply is non-empty and has no audio `MEDIA:` tag or `[[audio_as_voice]]` of its own (a reply that
+  already carries either is left as it is);
 - the sidecar answers with Ogg audio within 20 seconds.
 
 A missing sidecar setting, a refused or failed synthesis and a timeout all leave the text reply
