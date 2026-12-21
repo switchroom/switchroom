@@ -14,13 +14,21 @@ Streaming speech: a Fleet sidecar whose ``/healthz`` lists ``"pcm"`` in
 path (CLI/TUI speaker, desktop read-aloud) starts speaking on the first
 rendered batch. An older sidecar, or an OpenAI-compatible server, leaves
 ``streams_pcm`` false and Hermes keeps whole-file ``synthesize()``.
+
+Reply audio (opt-in): the official Hermes apps have no per-message play button, and Hermes
+never speaks ``voice.auto_tts`` for an app chat. With
+``plugins.config.kokoro-voice.reply_audio.enabled: true`` a ``transform_llm_output`` hook
+(registered without ``hold_stream``, so text still streams) appends a Kokoro clip of the
+reply as ``[[audio_as_voice]]`` + ``MEDIA:<path>``. See ``README.md``.
 """
 from __future__ import annotations
 
 import http.client
 import json
+import logging
 import mimetypes
 import os
+import re
 import threading
 import time
 import uuid
@@ -42,6 +50,7 @@ _CAPABILITY_TTL_S = 60.0
 # The sidecar runs one synthesis at a time with a short queue, and Hermes
 # prefetches up to three sentences, so a "busy" answer is retried briefly.
 _BUSY_RETRY_DELAYS_S = (0.25, 0.5, 1.0, 2.0)
+logger = logging.getLogger(__name__)
 _capability_lock = threading.Lock()
 _capability: Dict[str, Any] = {"key": None, "at": 0.0, "pcm": False}
 
@@ -241,18 +250,24 @@ class KokoroProvider(TTSProvider):
             if carry:
                 raise RuntimeError("Kokoro sidecar PCM stream ended mid-sample")
 
-    def synthesize(self, text: str, output_path: str, *, voice: Optional[str] = None, speed: Optional[float] = None, **_: Any) -> str:
+    def render_ogg(self, text: str, *, voice: Optional[str] = None, speed: Optional[float] = None,
+                   timeout: float = 90.0) -> bytes:
+        """Ogg/Opus bytes for ``text`` from the configured sidecar (raises on any failure)."""
         chosen, rate = self._voice_and_rate(voice, speed)
         if _openai_compatible():
             # "opus" is Ogg Opus, which Telegram voice notes require.
             body = json.dumps({"model": "kokoro", "input": text, "voice": chosen, "speed": rate,
                                "response_format": "opus"}).encode()
-            status, audio = _post("/audio/speech", body, "application/json")
+            status, audio = _post("/audio/speech", body, "application/json", timeout=timeout)
         else:
             body = json.dumps({"text": text, "voice": chosen, "speed": rate, "format": "ogg"}).encode()
-            status, audio = _post("/tts", body, "application/json")
+            status, audio = _post("/tts", body, "application/json", timeout=timeout)
         if status != 200 or not audio.startswith(b"OggS"):
             raise RuntimeError("Kokoro sidecar returned invalid audio")
+        return audio
+
+    def synthesize(self, text: str, output_path: str, *, voice: Optional[str] = None, speed: Optional[float] = None, **_: Any) -> str:
+        audio = self.render_ogg(text, voice=voice, speed=speed)
         target = Path(output_path).with_suffix(".ogg")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(audio)
@@ -312,6 +327,143 @@ class KokoroSidecarSTTProvider(TranscriptionProvider):
             return {"success": False, "transcript": "", "provider": self.name, "error": f"{type(exc).__name__}: {exc}"}
 
 
+# --- Reply audio -------------------------------------------------------------------------
+
+PLUGIN_ID = "kokoro-voice"
+HOOK = "transform_llm_output"
+# Surfaces that are a human app chat. ``agent.platform`` of a Desktop or mobile app session is the
+# frozen launch policy's platform, ``desktop``; Telegram, Slack, A2A, cron, Kanban, sub-agents and
+# the CLI/TUI carry their own names and are never in this set.
+APP_PLATFORMS = frozenset({"desktop"})
+DEFAULT_MAX_SECONDS = 60
+MIN_MAX_SECONDS = 5
+MAX_MAX_SECONDS = 120
+# Kokoro at the plugin's default speed speaks about two and a half words a second.
+WORDS_PER_SECOND = 2.5
+# Hard bound on the whole synthesis: the hook never delays the text reply longer than this.
+SYNTH_TIMEOUT_S = 20.0
+_AUDIO_MEDIA_RE = re.compile(r"MEDIA:\s*\S*\.(?:ogg|opus|mp3|wav|m4a|aac|flac)\b", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
+
+
+def _reply_audio_settings() -> tuple[bool, int]:
+    """``(enabled, max_seconds)`` from ``plugins.config.kokoro-voice.reply_audio``; off by default."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        plugins = (load_config_readonly() or {}).get("plugins") or {}
+        block = ((plugins.get("config") or {}).get(PLUGIN_ID) or {}).get("reply_audio")
+    except Exception:
+        return False, DEFAULT_MAX_SECONDS
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return False, DEFAULT_MAX_SECONDS
+    raw = block.get("max_seconds", DEFAULT_MAX_SECONDS)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return True, DEFAULT_MAX_SECONDS
+    return True, int(min(MAX_MAX_SECONDS, max(MIN_MAX_SECONDS, raw)))
+
+
+def _is_voice_turn() -> bool:
+    """True when the executing turn is spoken (voice mode or a live voice call): the app already
+    speaks that reply, so a second clip would be a duplicate. Read from the turn's own surface."""
+    try:
+        from gateway import session_surface
+
+        committed = session_surface._surface_turn.get() or {}
+        return bool(committed.get("voice_turn")) or committed.get("surface") == "voice-live"
+    except Exception:
+        return False
+
+
+def _cap_for_speech(text: str, max_seconds: int) -> str:
+    """The head of ``text`` that fits ``max_seconds`` of speech, cut at a sentence end when one
+    falls in the second half of the budget, else at a word boundary."""
+    limit = max(1, int(max_seconds * WORDS_PER_SECOND))
+    words = list(re.finditer(r"\S+", text))
+    if len(words) <= limit:
+        return text.strip()
+    head = text[: words[limit - 1].end()]
+    ends = [m.end() for m in _SENTENCE_END_RE.finditer(head)]
+    if ends and ends[-1] >= len(head) // 2:
+        return head[: ends[-1]].strip()
+    return head.strip()
+
+
+def _output_dir() -> Path:
+    """The profile's audio output directory, the one ``text_to_speech`` writes into."""
+    try:
+        from tools.tts_tool import _default_output_dir
+
+        return Path(_default_output_dir())
+    except Exception:
+        from hermes_constants import get_hermes_dir
+
+        return Path(get_hermes_dir("cache/audio", "audio_cache"))
+
+
+def _render_within(text: str, timeout: float) -> bytes | None:
+    """Ogg bytes for ``text`` or None, never taking longer than ``timeout`` seconds in total."""
+    outcome: Dict[str, Any] = {}
+
+    def _work() -> None:
+        try:
+            outcome["audio"] = KokoroProvider().render_ogg(text, timeout=timeout)
+        except Exception as exc:
+            outcome["error"] = type(exc).__name__
+
+    worker = threading.Thread(target=_work, name="kokoro-reply-audio", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        logger.warning("%s: reply audio timed out after %gs; the text reply is unchanged", PLUGIN_ID, timeout)
+        return None
+    if "error" in outcome:
+        logger.warning("%s: reply audio failed (%s); the text reply is unchanged", PLUGIN_ID, outcome["error"])
+        return None
+    return outcome.get("audio")
+
+
+def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any) -> str | None:
+    """``transform_llm_output``: append a Kokoro clip of an app chat's reply, or return None.
+
+    A pure append (``response_text`` is the prefix of the result), so the text a client already
+    streamed stays valid and only the audio tag follows. Every skip and every failure returns
+    None, which leaves the reply untouched.
+    """
+    try:
+        enabled, max_seconds = _reply_audio_settings()
+        if not enabled or str(platform or "").strip().lower() not in APP_PLATFORMS:
+            return None
+        if not isinstance(response_text, str) or not response_text.strip():
+            return None
+        if "[[audio_as_voice]]" in response_text or _AUDIO_MEDIA_RE.search(response_text):
+            return None
+        if _is_voice_turn():
+            return None
+        from speech.synthesis.text_normalize import prepare_spoken_text
+
+        spoken = _cap_for_speech(prepare_spoken_text(response_text, max_chars=None), max_seconds)
+        if not spoken:
+            return None
+        audio = _render_within(spoken, SYNTH_TIMEOUT_S)
+        if not audio:
+            return None
+        target = _output_dir() / f"reply_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.ogg"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(audio)
+        return f"{response_text}\n\n[[audio_as_voice]]\nMEDIA:{target}"
+    except Exception as exc:  # a reply is never lost to its audio
+        logger.warning("%s: reply audio skipped (%s)", PLUGIN_ID, type(exc).__name__)
+        return None
+
+
 def register(ctx):
     ctx.register_tts_provider(KokoroProvider())
     ctx.register_transcription_provider(KokoroSidecarSTTProvider())
+    try:
+        from hermes_cli.plugins import VALID_HOOKS
+    except Exception:
+        VALID_HOOKS = (HOOK,)
+    if HOOK in VALID_HOOKS:
+        # No hold_stream: the text streams as usual and the audio tag is appended after it.
+        ctx.register_hook(HOOK, reply_audio_transform)

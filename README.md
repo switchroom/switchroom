@@ -212,7 +212,7 @@ Coding agents should start at [`AGENTS.md`](AGENTS.md). Product scope is [`refer
 - [`docs/upstream-patch-test.md`](docs/upstream-patch-test.md) — daily re-apply of an overlay's Hermes Agent patches on the latest upstream; never deploys
 - [`docs/secret-reference-audit.md`](docs/secret-reference-audit.md) — check each agent reads only its own 1Password references; never resolves a value
 - [`plugins/linear/`](plugins/linear/) — optional Linear integration on core Kanban (staged, disabled)
-- [`plugins/kokoro-voice/`](plugins/kokoro-voice/) — optional local Kokoro sidecar TTS
+- [`plugins/kokoro-voice/`](plugins/kokoro-voice/README.md) — optional local Kokoro sidecar TTS, with opt-in reply audio for app chats
 - [`recipes/`](recipes/) — opt-in Compose recipes: gated A2A, reviewed artifact publishing ([acceptance run](docs/opt-in-recipes-acceptance.md))
 - [`plugins/screen-handoff/`](plugins/screen-handoff/) — optional `screen_handoff` tool: a link to the agent's Bot Screen, plus automatic take-back when a user messages the agent
 - [`plugins/kanban-worker-priority/`](plugins/kanban-worker-priority/) — optional renice of Kanban workers via `on_kanban_worker_spawned`
