@@ -21,7 +21,7 @@
       "name": "hermes-quota-plugin",
       "path": "vendor/hermes-quota-plugin",
       "repository": "https://github.com/mekenthompson/hermes-quota-plugin.git",
-      "commit": "41fea5a9e1c57e2eae43e9b0e2b4c9f80dfd6f2a",
+      "commit": "762b6fdafefe906b69571ecc35834e92ce6f3311",
       "license": "MIT",
       "upstream": "https://github.com/rarf/hermes-quota-plugin",
       "provides": [

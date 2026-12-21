@@ -127,7 +127,7 @@ commit or with local changes:
 | Entry | Commit | Licence | Provides |
 | --- | --- | --- | --- |
 | `hermes-fleet` | the image's revision | MIT | skill pack, `plugins/` |
-| `hermes-quota-plugin` | `41fea5a9e1c57e2eae43e9b0e2b4c9f80dfd6f2a` | MIT | `quota` |
+| `hermes-quota-plugin` | `762b6fdafefe906b69571ecc35834e92ce6f3311` | MIT | `quota` |
 | `hermes-session-reset-policy` | `493df020496d2782d3fe15308cc3b6672c2224c4` | MIT | `session-reset-policy` |
 
 The Fleet checkout follows the image, so the skills and Fleet plugins come
