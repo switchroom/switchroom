@@ -1188,7 +1188,17 @@ class Kanban:
             with closing(self.kc.connect(board=self.board)) as conn:
                 yield conn
         except (OSError, sqlite3.Error) as exc:
+            self.raise_if_busy(exc)
             raise LinearError("Existing native storage is unavailable; inspect it before native operations", retryable=False) from exc
+    def raise_if_busy(self, exc: BaseException) -> None:
+        """A SQLite lock held by another native connection is contention, not damage: raise it retryable.
+
+        Uses Core's own busy test for its Kanban connections. Callers retry a retryable error on their next
+        pass; only missing, damaged or ambiguous storage is the non-retryable "inspect it" refusal."""
+        from hermes_cli.kanban_db_connect import _is_busy_error
+        if _is_busy_error(exc):
+            raise LinearError("Native board is busy (SQLite lock held by another native connection); retry",
+                              retryable=True) from exc
     @contextmanager
     def history_conn(self, path: Path, *, snapshot: bool = False, validate: bool = False):
         """SQLite supplies the read snapshot, including WAL and external locks.
@@ -1224,6 +1234,8 @@ class Kanban:
                             _native_validated[key] = (after, time.monotonic())
                 yield conn
         except (OSError, ValueError, TypeError, OverflowError, IndexError, KeyError, RecursionError, sqlite3.Error) as exc:
+            # The bounded wait above still holds inspection behind a live lock; the lock is not evidence of loss.
+            self.raise_if_busy(exc)
             raise LinearError("Existing native history is unavailable; inspect it before admitting replacement work", retryable=False) from exc
     def for_board(self, board: str):
         """An inspected existing board with the same verified executor; never create it."""

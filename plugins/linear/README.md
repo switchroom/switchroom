@@ -512,7 +512,8 @@ empty board; a fresh named-board setup may still have no synthesized default dat
 Plugin restart preserves missing, empty, damaged or unreadable existing native data. Native
 operations inspect through the host's tracked read-only SQLite connections and read
 transactions. SQLite supplies consistent committed snapshots and preserves transaction
-locks across processes; contention refuses inspection after a finite timeout. Reads never
+locks across processes; contention holds inspection after a finite timeout as a retryable
+busy error (Core's own busy test), never as missing or damaged history. Reads never
 initialize, migrate, repair or change committed database, WAL or event data. SQLite may
 create or update its standard `-shm` WAL-index cache and empty `-wal` bookkeeping file.
 Startup never initializes an existing file. Authorized issue reads remain available even

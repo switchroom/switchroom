@@ -363,10 +363,11 @@ connection.close()
             writer.execute("BEGIN EXCLUSIVE")
             self.assertEqual(self.competing_writer(database), "locked")
             started = time.monotonic()
-            with self.assertRaises(native.LinearError):
+            with self.assertRaises(native.LinearError) as held:
                 with self.board.history_conn(database, snapshot=True):
                     self.fail("EXCLUSIVE native lock must refuse inspection")
             self.assertLess(time.monotonic() - started, 1)
+            self.assertTrue(held.exception.retryable)  # a lock is contention, never missing history
             result = json.loads(chat.handle(self.bridge, {"action": "status", "issue": native.ISSUE}, context))
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["issue"]["id"], native.ISSUE)
@@ -375,6 +376,37 @@ connection.close()
             self.assertEqual(self.competing_writer(database), "locked")
             writer.rollback()
         self.assertEqual(self.competing_writer(database), "acquired")
+
+    def test_a_transient_wal_lock_is_a_retryable_read_and_the_next_read_succeeds(self):
+        # A WAL board briefly locked by another native connection (as when the last one to close checkpoints)
+        # is busy, not unavailable: reads and the write path report it retryable, then succeed once it clears.
+        _, task_id = self.existing()
+        database = Path(native.kb.kanban_db_path(board="default"))
+        with closing(sqlite3.connect(database, isolation_level=None)) as holder:
+            self.assertEqual(holder.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+            holder.execute("BEGIN IMMEDIATE")
+            holder.execute("UPDATE tasks SET title=title WHERE id=?", (task_id,))
+            holder.execute("COMMIT")  # exclusive locking mode keeps the file lock after the commit
+            with self.assertRaises(native.LinearError) as read:
+                self.board.get(task_id)
+            self.assertTrue(read.exception.retryable)
+            with self.assertRaises(native.LinearError) as write:
+                with self.board.conn():
+                    self.fail("a locked board must not be handed to native connect")
+            self.assertTrue(write.exception.retryable)
+            holder.execute("PRAGMA locking_mode=NORMAL")
+            holder.execute("SELECT count(*) FROM tasks").fetchone()  # the next access releases the file lock
+        self.assertEqual(self.board.get(task_id).id, task_id)
+
+    def test_damaged_history_stays_a_non_retryable_refusal(self):
+        _, task_id = self.existing()
+        database = Path(native.kb.kanban_db_path(board="default"))
+        with closing(sqlite3.connect(database, isolation_level=None)) as writer:
+            writer.execute("DROP TABLE task_comments")
+        with self.assertRaises(native.LinearError) as damaged:
+            self.board.get(task_id)
+        self.assertFalse(damaged.exception.retryable)
 
     def test_source_reader_is_tracked_against_native_raw_file_access(self):
         self.existing()
