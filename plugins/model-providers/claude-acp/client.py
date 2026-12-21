@@ -51,8 +51,8 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.354 (latest and next channels; stable is 2.1.352). Opus 5.5 remains the existing opus / opus[1m] slot.
-# The adapter does not offer claude-opus-5-5. Do not add that API id as an alias.
+# Reviewed 2.1.354 (latest and next channels; stable is 2.1.352). Opus 5.6 is the existing opus / opus[1m] slot.
+# The adapter does not offer claude-opus-5-6. Do not add that API id as an alias.
 _REVIEWED_CLAUDE_CODE_VERSION = "2.1.354"
 _REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5"
 _SESSION_PERMISSION_MODE = "default"  # never "auto" or "bypassPermissions"
