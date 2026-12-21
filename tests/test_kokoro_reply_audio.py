@@ -39,6 +39,16 @@ class ReplyAudioTests(unittest.TestCase):
         self.sidecar = FakeSidecar()
         self.addCleanup(self.sidecar.close)
         self.valid_hooks = ("transform_llm_output", "post_llm_call")
+        self.origin = None  # core's turn_origin(): None for a turn a person submitted
+        silence = ("[SILENT]", "SILENT", "NO_REPLY", "NO REPLY")
+
+        def is_silent(text):  # stand-in for core's marker detector: exact marker, padding ignored
+            return isinstance(text, str) and " ".join(text.split()).upper().replace("[ ", "[").replace(" ]", "]") in silence
+
+        def strip_trailing(text):  # stand-in: a marker closing a real reply on its own line
+            head, _, tail = text.rstrip().rpartition("\n")
+            return head.rstrip() if head.strip() and is_silent(tail) else text
+
         tts = _module("agent.tts_provider", TTSProvider=type("TTSProvider", (), {}))
         stt = _module("agent.transcription_provider", TranscriptionProvider=type("TranscriptionProvider", (), {}))
         modules = {
@@ -48,6 +58,10 @@ class ReplyAudioTests(unittest.TestCase):
             "hermes_cli": _module("hermes_cli"),
             "hermes_cli.config": _module("hermes_cli.config", load_config_readonly=lambda: self.config),
             "hermes_cli.plugins": _module("hermes_cli.plugins", VALID_HOOKS=self.valid_hooks),
+            "hermes_cli.plugin_session": _module("hermes_cli.plugin_session", turn_origin=lambda: self.origin),
+            "gateway.response_filters": _module(
+                "gateway.response_filters",
+                is_intentional_silence_response=is_silent, strip_trailing_silence_marker=strip_trailing),
             "speech": _module("speech"),
             "speech.synthesis": _module("speech.synthesis"),
             # Hermes' own cleanup is a deterministic strip; keep it observable and non-trivial.
@@ -169,6 +183,43 @@ class ReplyAudioTests(unittest.TestCase):
     def test_client_read_through_the_core_accessor_when_present(self) -> None:
         sys.modules["gateway.session_surface"].surface_turn_client = lambda: {"name": "hermes-desktop", "kind": "desktop"}
         self.assertIsNone(self.run_hook())
+
+    def test_silent_replies_are_left_untouched(self) -> None:
+        for text in ("[SILENT]", "  [SILENT]\n", "[ SILENT ]", "\n\n  NO_REPLY  \n", "no_reply",
+                     "Done, nothing to add.\n\n[SILENT]"):
+            self.assertIsNone(self.run_hook(text), repr(text))
+        self.assertEqual(self.sidecar.requests, [])
+        self.assertIsNotNone(self.run_hook("The word silent appears in this sentence."))
+
+    def test_silence_check_failing_leaves_the_reply_alone(self) -> None:
+        sys.modules.pop("gateway.response_filters")
+        self.assertIsNone(self.run_hook())
+
+    def test_turns_hermes_started_are_left_untouched(self) -> None:
+        for origin in ("kanban_wake", "process_notification", "delegation_result", "something_new"):
+            self.origin = origin
+            self.assertIsNone(self.run_hook(), origin)
+        self.assertEqual(self.sidecar.requests, [])
+        self.origin = None
+        self.assertIsNotNone(self.run_hook())
+
+    def test_kanban_wake_is_skipped_even_for_an_unlabelled_client(self) -> None:
+        self.origin = "kanban_wake"
+        self.surface.set(None)
+        self.assertIsNone(self.run_hook("Task t_1 finished: all green."))
+
+    def test_unclassifiable_turn_is_left_untouched(self) -> None:
+        def broken():
+            raise RuntimeError("no turn bound")
+
+        sys.modules["hermes_cli.plugin_session"].turn_origin = broken
+        self.assertIsNone(self.run_hook())
+
+    def test_human_mobile_and_unknown_client_turns_still_get_audio(self) -> None:
+        self._client(name="hermes-mobile", kind="mobile")
+        self.assertIsNotNone(self.run_hook())
+        self.surface.set(None)
+        self.assertIsNotNone(self.run_hook())
 
     def test_empty_reply_and_existing_audio_are_skipped(self) -> None:
         for text in ("", "   \n", None, 5):

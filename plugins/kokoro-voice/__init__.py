@@ -391,6 +391,30 @@ def _turn_client_kind() -> str:
         return "unknown"
 
 
+def _is_machinery_turn() -> bool:
+    """True when Hermes itself started this turn (a Kanban wake, a background process notice, an async
+    delegation result) or core cannot say who did. Core names the producer as ``turn_origin()``; a
+    turn a person submitted has none. Fails closed: with no answer the reply is left untouched."""
+    try:
+        from hermes_cli.plugin_session import turn_origin
+
+        return turn_origin() is not None
+    except Exception:
+        return True
+
+
+def _is_silent_reply(text: str) -> bool:
+    """True for a bare silence marker (``[SILENT]``, ``NO_REPLY``) or a reply closed by one: core
+    suppresses the first outright and strips the second, and either stops matching once a ``MEDIA:``
+    line follows it. Uses core's own detector; fails closed when it is unavailable."""
+    try:
+        from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
+
+        return is_intentional_silence_response(text) or strip_trailing_silence_marker(text) != text
+    except Exception:
+        return True
+
+
 def _is_voice_turn() -> bool:
     """True when the executing turn is spoken (voice mode or a live voice call): the app already
     speaks that reply, so a second clip would be a duplicate. Read from the turn's own surface."""
@@ -462,9 +486,13 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
         enabled, max_seconds, clients = _reply_audio_settings()
         if not enabled or str(platform or "").strip().lower() not in APP_PLATFORMS:
             return None
+        if _is_machinery_turn():
+            return None
         if _turn_client_kind() not in clients:
             return None
         if not isinstance(response_text, str) or not response_text.strip():
+            return None
+        if _is_silent_reply(response_text):
             return None
         if "[[audio_as_voice]]" in response_text or _AUDIO_MEDIA_RE.search(response_text):
             return None
