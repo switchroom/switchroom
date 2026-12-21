@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import select
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -381,13 +381,7 @@ connection.close()
         # A WAL board briefly locked by another native connection (as when the last one to close checkpoints)
         # is busy, not unavailable: reads and the write path report it retryable, then succeed once it clears.
         _, task_id = self.existing()
-        database = Path(native.kb.kanban_db_path(board="default"))
-        with closing(sqlite3.connect(database, isolation_level=None)) as holder:
-            self.assertEqual(holder.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-            holder.execute("PRAGMA locking_mode=EXCLUSIVE")
-            holder.execute("BEGIN IMMEDIATE")
-            holder.execute("UPDATE tasks SET title=title WHERE id=?", (task_id,))
-            holder.execute("COMMIT")  # exclusive locking mode keeps the file lock after the commit
+        with self.board_locked(task_id):
             with self.assertRaises(native.LinearError) as read:
                 self.board.get(task_id)
             self.assertTrue(read.exception.retryable)
@@ -395,9 +389,78 @@ connection.close()
                 with self.board.conn():
                     self.fail("a locked board must not be handed to native connect")
             self.assertTrue(write.exception.retryable)
+        self.assertEqual(self.board.get(task_id).id, task_id)
+
+    @contextmanager
+    def board_locked(self, task_id):
+        """Another native connection holds the board's file lock (WAL exclusive locking mode) until exit."""
+        database = Path(native.kb.kanban_db_path(board="default"))
+        with closing(sqlite3.connect(database, isolation_level=None)) as holder:
+            self.assertEqual(holder.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+            holder.execute("BEGIN IMMEDIATE")
+            holder.execute("UPDATE tasks SET title=title WHERE id=?", (task_id,))
+            holder.execute("COMMIT")
+            yield
             holder.execute("PRAGMA locking_mode=NORMAL")
             holder.execute("SELECT count(*) FROM tasks").fetchone()  # the next access releases the file lock
-        self.assertEqual(self.board.get(task_id).id, task_id)
+
+    def test_a_lock_stays_retryable_when_core_has_no_busy_test(self):
+        # Core's busy test is private; if it moves, the bridge's own SQLite test decides and the lock
+        # still surfaces as a retryable LinearError, never as an ImportError escaping the caller.
+        _, task_id = self.existing()
+        from hermes_fleet_linear_plugin.bridge import sqlite_busy
+        with patch.dict(sys.modules, {"hermes_cli.kanban_db_connect": None}):
+            self.assertTrue(sqlite_busy(sqlite3.OperationalError("database is locked")))
+            self.assertFalse(sqlite_busy(sqlite3.OperationalError("no such table: tasks")))
+            self.assertFalse(sqlite_busy(ValueError("database is locked")))
+            with self.board_locked(task_id):
+                with self.assertRaises(native.LinearError) as read:
+                    self.board.get(task_id)
+            self.assertTrue(read.exception.retryable)
+            self.assertIsInstance(read.exception.__cause__, sqlite3.OperationalError)
+
+    def test_a_lock_during_a_native_write_is_retryable(self):
+        # The lock lands after conn()'s read-only preflight passed, as native connect opens the board: the
+        # write path's own handler reports it retryable rather than as unavailable storage.
+        _, task_id = self.existing()
+        preflight, stack, locked = self.board.read_conn, ExitStack(), []
+
+        @contextmanager
+        def lock_after_preflight(*args, **kwargs):
+            with preflight(*args, **kwargs) as conn:
+                yield conn
+            if kwargs.get("validate"):
+                stack.enter_context(self.board_locked(task_id))
+                locked.append(True)
+
+        with stack, patch.object(self.board, "read_conn", lock_after_preflight), \
+                patch.dict(os.environ, HERMES_KANBAN_BUSY_TIMEOUT_MS="50"):
+            with self.assertRaises(native.LinearError) as write:
+                with self.board.conn() as conn:
+                    native.kb.add_comment(conn, task_id, "operator", "written under a lock")
+            self.assertEqual(locked, [True])  # the other connection held the lock once the preflight passed
+        self.assertTrue(write.exception.retryable)
+        self.assertIsInstance(write.exception.__cause__, sqlite3.OperationalError)
+        self.assertEqual(self.fixture.comments(task_id), [])
+
+    def test_flush_keeps_an_essential_row_pending_behind_a_board_lock_then_sends_it(self):
+        _, task_id = self.existing()
+        self.assign()
+        self.assertEqual(self.store.get(native.ISSUE)["task_id"], task_id)
+        self.bridge.flush()
+        now = time.time()
+        row_id = self.store.enqueue("comment", {"issue_id": native.ISSUE, "task_id": task_id,
+                                                "body": "Native note behind a lock"}, at=now)
+        with self.board_locked(task_id):
+            self.bridge.clock = lambda: now
+            self.bridge.flush(only_id=row_id)
+        held = self.store.outbox_row(row_id)
+        self.assertEqual((held["state"], held["attempts"]), ("pending", 1))
+        self.assertGreater(held["next_at"], now)
+        self.bridge.clock = lambda: held["next_at"] + 1
+        self.bridge.flush(only_id=row_id)
+        self.assertEqual(self.store.outbox_row(row_id)["state"], "sent")
 
     def test_damaged_history_stays_a_non_retryable_refusal(self):
         _, task_id = self.existing()

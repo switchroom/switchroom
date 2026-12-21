@@ -1092,6 +1092,22 @@ def hold_kind(kanban) -> str:
     """The adapter's creation hold (``Kanban.hold_kind``); an adapter without one parks blocked as before."""
     choose = getattr(kanban, "hold_kind", None)
     return choose() if callable(choose) else "blocked"
+def sqlite_busy(exc: BaseException) -> bool:
+    """Whether ``exc`` is SQLite contention: Core's own busy test for its Kanban connections when Core has it,
+    else SQLite's BUSY/LOCKED result code or message. Never raises, so the caller's own error still surfaces."""
+    try:
+        from hermes_cli.kanban_db_connect import _is_busy_error
+    except ImportError:
+        _is_busy_error = None
+    if _is_busy_error is not None:
+        try:
+            return bool(_is_busy_error(exc))
+        except Exception:  # noqa: BLE001 - a changed Core helper must not replace the caller's error
+            pass
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    message = str(exc).lower()
+    return ((getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF) in (5, 6) or "locked" in message or "busy" in message
 class Kanban:
     """Adapter over core Kanban's public functions; one short-lived connection per call."""
     def __init__(self, board: str | None = None, *, profile: str | None = None,
@@ -1193,12 +1209,10 @@ class Kanban:
     def raise_if_busy(self, exc: BaseException) -> None:
         """A SQLite lock held by another native connection is contention, not damage: raise it retryable.
 
-        Uses Core's own busy test for its Kanban connections. Callers retry a retryable error on their next
-        pass; only missing, damaged or ambiguous storage is the non-retryable "inspect it" refusal."""
-        from hermes_cli.kanban_db_connect import _is_busy_error
-        if _is_busy_error(exc):
-            raise LinearError("Native board is busy (SQLite lock held by another native connection); retry",
-                              retryable=True) from exc
+        Callers retry a retryable error on their next pass; only missing, damaged or ambiguous storage is
+        the non-retryable "inspect it" refusal."""
+        if sqlite_busy(exc):
+            raise LinearError("The task board is busy for a moment; try again shortly.", retryable=True) from exc
     @contextmanager
     def history_conn(self, path: Path, *, snapshot: bool = False, validate: bool = False):
         """SQLite supplies the read snapshot, including WAL and external locks.
