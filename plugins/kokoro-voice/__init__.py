@@ -19,7 +19,7 @@ Reply audio (opt-in): the official Hermes apps have no per-message play button, 
 never speaks ``voice.auto_tts`` for an app chat. With
 ``plugins.config.kokoro-voice.reply_audio.enabled: true`` a ``transform_llm_output`` hook
 (registered without ``hold_stream``, so text still streams) appends a Kokoro clip of the
-reply as ``[[audio_as_voice]]`` + ``MEDIA:<path>``. See ``README.md``.
+reply as a bare ``MEDIA:<path>`` line. See ``README.md``.
 """
 from __future__ import annotations
 
@@ -336,6 +336,11 @@ HOOK = "transform_llm_output"
 # the CLI/TUI carry their own names and are never in this set.
 APP_PLATFORMS = frozenset({"desktop"})
 DEFAULT_MAX_SECONDS = 60
+# Client kinds (``turn_client()["kind"]``, a label the client declares) that get a clip. ``unknown``
+# is a client that announced no kind. Hermes Desktop announces ``desktop`` (``webapp`` behind the
+# browser bridge) and has its own Read aloud, so it is off by default; the mobile app is on.
+CLIENT_KINDS = frozenset({"mobile", "desktop", "webapp", "tui", "unknown"})
+DEFAULT_CLIENTS = frozenset({"mobile", "unknown"})
 MIN_MAX_SECONDS = 5
 MAX_MAX_SECONDS = 120
 # Kokoro at the plugin's default speed speaks about two and a half words a second.
@@ -346,21 +351,44 @@ _AUDIO_MEDIA_RE = re.compile(r"MEDIA:\s*\S*\.(?:ogg|opus|mp3|wav|m4a|aac|flac)\b
 _SENTENCE_END_RE = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
 
 
-def _reply_audio_settings() -> tuple[bool, int]:
-    """``(enabled, max_seconds)`` from ``plugins.config.kokoro-voice.reply_audio``; off by default."""
+def _reply_audio_settings() -> tuple[bool, int, frozenset[str]]:
+    """``(enabled, max_seconds, clients)`` from ``plugins.config.kokoro-voice.reply_audio``; off by default."""
     try:
         from hermes_cli.config import load_config_readonly
 
         plugins = (load_config_readonly() or {}).get("plugins") or {}
         block = ((plugins.get("config") or {}).get(PLUGIN_ID) or {}).get("reply_audio")
     except Exception:
-        return False, DEFAULT_MAX_SECONDS
+        return False, DEFAULT_MAX_SECONDS, DEFAULT_CLIENTS
     if not isinstance(block, dict) or block.get("enabled") is not True:
-        return False, DEFAULT_MAX_SECONDS
+        return False, DEFAULT_MAX_SECONDS, DEFAULT_CLIENTS
+    clients = DEFAULT_CLIENTS
+    raw_clients = block.get("clients")
+    if isinstance(raw_clients, (list, tuple)):
+        named = {str(item).strip().lower() for item in raw_clients} & CLIENT_KINDS
+        if named:
+            clients = frozenset(named)
     raw = block.get("max_seconds", DEFAULT_MAX_SECONDS)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return True, DEFAULT_MAX_SECONDS
-    return True, int(min(MAX_MAX_SECONDS, max(MIN_MAX_SECONDS, raw)))
+        return True, DEFAULT_MAX_SECONDS, clients
+    return True, int(min(MAX_MAX_SECONDS, max(MIN_MAX_SECONDS, raw))), clients
+
+
+def _turn_client_kind() -> str:
+    """The declared kind of the client that submitted this turn, ``unknown`` when it named none.
+    A self-declared label (never authentication); here it only decides whether a clip is useful."""
+    try:
+        from gateway import session_surface
+
+        reader = getattr(session_surface, "surface_turn_client", None)
+        if reader is not None:
+            client = reader()
+        else:
+            client = (session_surface._surface_turn.get() or {}).get("client")
+        kind = str((client or {}).get("kind") or "").strip().lower()
+        return kind if kind in CLIENT_KINDS else "unknown"
+    except Exception:
+        return "unknown"
 
 
 def _is_voice_turn() -> bool:
@@ -431,8 +459,10 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
     None, which leaves the reply untouched.
     """
     try:
-        enabled, max_seconds = _reply_audio_settings()
+        enabled, max_seconds, clients = _reply_audio_settings()
         if not enabled or str(platform or "").strip().lower() not in APP_PLATFORMS:
+            return None
+        if _turn_client_kind() not in clients:
             return None
         if not isinstance(response_text, str) or not response_text.strip():
             return None
@@ -451,7 +481,7 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
         target = _output_dir() / f"reply_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.ogg"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(audio)
-        return f"{response_text}\n\n[[audio_as_voice]]\nMEDIA:{target}"
+        return f"{response_text}\n\nMEDIA:{target}"
     except Exception as exc:  # a reply is never lost to its audio
         logger.warning("%s: reply audio skipped (%s)", PLUGIN_ID, type(exc).__name__)
         return None

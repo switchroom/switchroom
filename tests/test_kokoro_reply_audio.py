@@ -1,6 +1,6 @@
 """kokoro-voice reply audio: the opt-in ``transform_llm_output`` hook, against a fake Fleet sidecar.
 
-The hook appends a Kokoro clip to an app chat's reply as ``[[audio_as_voice]]`` + ``MEDIA:<path>``.
+The hook appends a Kokoro clip to an app chat's reply as a bare ``MEDIA:<path>`` line (no ``[[audio_as_voice]]``).
 Core pieces the hook reads (config, text cleanup, the turn's surface, the audio directory) are
 stand-ins; the sidecar is real HTTP over loopback, so the plugin's own client is under test.
 """
@@ -82,10 +82,11 @@ class ReplyAudioTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertTrue(result.startswith(REPLY))  # pure append: the streamed text stays a prefix
         suffix = result[len(REPLY):]
-        self.assertRegex(suffix, r"^\n\n\[\[audio_as_voice\]\]\nMEDIA:" + str(self.audio_dir) + r"/reply_[0-9_a-f]+\.ogg$")
+        self.assertRegex(suffix, r"^\n\nMEDIA:" + str(self.audio_dir) + r"/reply_[0-9_a-f]+\.ogg$")
         path = Path(suffix.rsplit("MEDIA:", 1)[1])
         self.assertEqual(path.read_bytes(), b"OggSdata")
         self.assertEqual(self.sidecar.requests[-1]["format"], "ogg")
+        self.assertNotIn("[[audio_as_voice]]", result)
 
     def test_spoken_text_comes_from_hermes_cleanup(self) -> None:
         self.run_hook("**Done.** It worked.")
@@ -133,6 +134,41 @@ class ReplyAudioTests(unittest.TestCase):
         worker.start()
         worker.join()
         self.assertIsNone(outcome["result"])
+
+    def _client(self, **label) -> None:
+        self.surface.set({"surface": "desktop", "client": label})
+
+    def test_desktop_and_webapp_clients_are_skipped_by_default(self) -> None:
+        for label in ({"name": "hermes-desktop", "kind": "desktop"}, {"name": "hermes-webapp", "kind": "webapp"}):
+            self._client(**label)
+            self.assertIsNone(self.run_hook(), label)
+        self.assertEqual(self.sidecar.requests, [])
+
+    def test_mobile_and_unlabelled_clients_get_audio_by_default(self) -> None:
+        self._client(name="hermes-mobile", kind="mobile")
+        self.assertIsNotNone(self.run_hook())
+        self._client(name="some-client")  # a label with no kind
+        self.assertIsNotNone(self.run_hook())
+        self.surface.set(None)  # a client that announced nothing
+        self.assertIsNotNone(self.run_hook())
+
+    def test_clients_option_selects_kinds(self) -> None:
+        settings = self.config["plugins"]["config"]["kokoro-voice"]["reply_audio"]
+        settings["clients"] = ["desktop", "Webapp"]
+        self._client(name="hermes-desktop", kind="desktop")
+        self.assertIsNotNone(self.run_hook())
+        self._client(name="hermes-mobile", kind="mobile")
+        self.assertIsNone(self.run_hook())
+        for junk in ([], ["nonsense"], "desktop", 5):  # unusable values fall back to the default
+            settings["clients"] = junk
+            self.assertIsNotNone(self.run_hook(), junk)
+            self._client(name="hermes-desktop", kind="desktop")
+            self.assertIsNone(self.run_hook(), junk)
+            self._client(name="hermes-mobile", kind="mobile")
+
+    def test_client_read_through_the_core_accessor_when_present(self) -> None:
+        sys.modules["gateway.session_surface"].surface_turn_client = lambda: {"name": "hermes-desktop", "kind": "desktop"}
+        self.assertIsNone(self.run_hook())
 
     def test_empty_reply_and_existing_audio_are_skipped(self) -> None:
         for text in ("", "   \n", None, 5):
