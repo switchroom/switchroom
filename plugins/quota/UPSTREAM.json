@@ -1,5 +1,5 @@
 {
-  "commit": "41fea5a9e1c57e2eae43e9b0e2b4c9f80dfd6f2a",
+  "commit": "762b6fdafefe906b69571ecc35834e92ce6f3311",
   "files_sha256": {
     "LICENSE": "c612fc0d101daab30434abbe1c23681e8bb21ff8c16cbc903137f94980ab0333",
     "__init__.py": "3ad08cea6931b3a3063f3f28739b3deddd376ef7622ebb756d933251a5478503",
@@ -37,7 +37,7 @@
     "quota_providers/deepseek.py": "efb0ce53cd9e7f3682c2a2d525e740edae6e7146843e90cd2e97f3794b373479",
     "quota_providers/experientiallabs.py": "19252548ced67344a8c782aa2e0fbc6a14df4212129d59b6b0e38acd254496d1",
     "quota_providers/grok.py": "4aac0341005ea45dfbd9d7839502ed9ca24a85890ec51d5bfa17c34b712ca158",
-    "quota_providers/grok_cli.py": "bd68b06e19a4f82081bbf8d0779e9be337497e61d6e4b24c5bc20f44763924c1",
+    "quota_providers/grok_cli.py": "594ce367c1f217b9922f16e88ef789d4b2b7262054c19866d0d15af1d9294cbb",
     "quota_providers/history_identity.py": "f4e008c12aef4043cfc196bb58b7fb854147b408623f69df048cfb7cf4badb08",
     "quota_providers/kimi.py": "96ab9f17c1fe0288900359246cb36f6edf400a4accec3b78f445ecbafa20aa8d",
     "quota_providers/minimax.py": "61f61af0e8731b3ae84827de2d1dfbf317391a3d3298ba4ca7b2aaf3fa47a88a",
@@ -77,7 +77,7 @@
   "path": ".",
   "provenance_note": "commit and tree are carried on a downstream fork of this repository; the tree hash pins the exact bytes",
   "repository": "https://github.com/rarf/hermes-quota-plugin.git",
-  "tree": "ece9e2aa1b52de0532c74604294c439534e112ba",
+  "tree": "56c9a04242760a655eb137b20897b141b2796bc8",
   "upstream_files_sha256": {
     "quota_providers/__init__.py": "04bc892df571ab450a37702a2e87eb72463e384dcbd139b96d690ce6a717c13e",
     "quota_providers/antigravity.py": "cb2148d418e5ec32f03d1e0de48c8790009c70027ca89e73b19304f412b8f819",
