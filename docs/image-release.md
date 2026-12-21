@@ -104,12 +104,12 @@ This workflow performs **no production deployment**. It does not modify profile 
 
 ## Claude ACP compatibility
 
-ACP `0.119.0` uses Claude Agent SDK `0.3.347` and ACP SDK `2.15.0`. Any other
+ACP `0.119.0` uses Claude Agent SDK `0.3.353` and ACP SDK `2.15.0`. Any other
 lockfile bumps in the same change (for example `@anthropic-ai/sdk`) are
 transitive from ACP's own dependencies, not separate pins. The launcher
 continues to select the separately pinned Claude Code `2.1.354` executable. On
-that release the ACP `opus[1m]` slot remains the existing Opus slot; the adapter
-does not offer `claude-opus-5-5`. `allowDangerouslySkipPermissions` stays
+that release the ACP `opus[1m]` slot remains the existing Opus slot, which is now
+Opus 5.6 (`sonnet` is Sonnet 5.6); the adapter does not offer `claude-opus-5-6`. `allowDangerouslySkipPermissions` stays
 false, and ACP 0.105 still removes `bypassPermissions` from the mode catalog
 when that opt-out is set. ACP starts new sessions in Claude Code's `auto` mode when no
 `permissions.defaultMode` is set, and Claude Code 2.1.354 ends headless runs with
