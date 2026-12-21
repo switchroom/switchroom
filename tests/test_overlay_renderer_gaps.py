@@ -36,6 +36,7 @@ EXTRA_SCHEMA = """\
   headers_like.flags: dict[bool|str]
   mcp_servers.example: dict
   headers_like.name: str
+  headers_like.seconds: float
 """
 
 
@@ -97,6 +98,15 @@ class OverlayRendererGapTests(unittest.TestCase):
                 self.assertEqual(rendered.config["display"]["platforms"]["chat"]["tool_progress"], value)
         self.rejects("values:\n  display.platforms.chat.tool_progress: 3\n", "type mismatch")
         self.rejects("values:\n  display.platforms.chat.tool_progress: [a]\n", "type mismatch")
+
+    def test_float_leaf(self) -> None:
+        for literal, value in (("1.5", 1.5), ("3", 3), ("0.25", 0.25)):
+            with self.subTest(value=literal):
+                rendered = self.render(f"values:\n  headers_like.seconds: {literal}\n")
+                self.assertEqual(rendered.config["headers_like"]["seconds"], value)
+        for bad in ("true", "'1.5'", "[1.5]"):
+            with self.subTest(bad=bad):
+                self.rejects(f"values:\n  headers_like.seconds: {bad}\n", "expected float")
 
     def test_typed_dict_leaves(self) -> None:
         rendered = self.render(

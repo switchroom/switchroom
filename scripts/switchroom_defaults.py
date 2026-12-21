@@ -31,7 +31,7 @@ RECIPE_FILE = "fleet-config.yaml"
 RECIPE_KEYS = {"granted_providers", "plans", "defaults"}
 MAX_INPUT_BYTES = 1024 * 1024
 
-SCHEMA_TYPES = {"str", "bool", "int", "bool|str", "list[str]", "list[provider]", "dict"}
+SCHEMA_TYPES = {"str", "bool", "int", "float", "bool|str", "list[str]", "list[provider]", "dict"}
 # ``dict[T]`` or ``dict[T|null]``: a mapping, nested to any depth, whose every leaf value is a T.
 # ``|null`` also lets a leaf value be an explicit null ("no value for this").
 TYPED_DICT = re.compile(r"dict\[(str|bool|int|bool\|str)(\|null)?\]")
@@ -515,6 +515,7 @@ def _check_type(path: str, value: Any, kind: str) -> None:
         "str": lambda v: type(v) is str,
         "bool": lambda v: type(v) is bool,
         "int": lambda v: type(v) is int,
+        "float": lambda v: type(v) in (int, float),
         "list[str]": lambda v: isinstance(v, list) and all(type(i) is str and i for i in v),
         "list[provider]": lambda v: isinstance(v, list) and all(
             isinstance(i, dict) and set(i) == {"provider", "model"}

@@ -67,7 +67,7 @@ plan leads each task role is in [Choose your plans](choose-your-plans.md).
 
 ### Schema types, secret references, preserved and removed leaves
 
-- **Types** in `schema.yaml`: `str`, `bool`, `int`, `bool|str` (a leaf that
+- **Types** in `schema.yaml`: `str`, `bool`, `int`, `float` (an int or a decimal, never a bool), `bool|str` (a leaf that
   takes either, such as a `true` or a mode name), `list[str]`,
   `list[provider]`, `dict` (nested mapping, no nulls), and typed dicts
   `dict[T]` where `T` is `str`, `bool`, `int` or `bool|str`: every value at any
