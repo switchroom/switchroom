@@ -130,6 +130,12 @@ def configure_environment(home: Optional[Path] = None) -> None:
     cfg = _camofox_cfg()
     if not str(cfg.get("user_id") or "").strip() and not (os.environ.get("CAMOFOX_USER_ID") or "").strip():
         os.environ["CAMOFOX_USER_ID"] = camoufox_local.DEFAULT_USER_ID
+    if user_id() == camoufox_local.DEFAULT_USER_ID:
+        # Detect only: the identity picks the Camofox profile (cookies, sign-ins), so changing it here
+        # would silently start a fresh profile. Agents sharing one Camofox must each set their own.
+        logger.warning("camoufox-desktop: Camofox identity is the shared default %r; set browser.camofox.user_id "
+                       "(or CAMOFOX_USER_ID) to a per-agent value such as <agent>-main so agents never share "
+                       "a browser profile", camoufox_local.DEFAULT_USER_ID)
 
 
 def _is_fenced(tool_name: str, args: Any) -> bool:

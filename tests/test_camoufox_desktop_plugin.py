@@ -170,6 +170,16 @@ class PluginTests(unittest.TestCase):
         self.assertGreaterEqual(len(os.environ["CAMOFOX_API_KEY"]), 32)
         self.assertEqual(os.environ["CAMOFOX_USER_ID"], "hermes-agent")
 
+    def test_the_shared_default_identity_is_reported_once_at_start_and_kept(self):
+        os.environ.pop("CAMOFOX_USER_ID", None)
+        with self.assertLogs(self.plugin.logger.name, level="WARNING") as logs:
+            self.plugin.configure_environment(self.home)
+        self.assertEqual([line for line in logs.output if "shared default" in line].__len__(), 1)
+        self.assertEqual(os.environ["CAMOFOX_USER_ID"], "hermes-agent")  # detect only: the profile is unchanged
+        os.environ["CAMOFOX_USER_ID"] = "ops-main"
+        with self.assertNoLogs(self.plugin.logger.name, level="WARNING"):
+            self.plugin.configure_environment(self.home)
+
     def test_existing_key_and_explicit_identity_are_kept(self):
         key_file = self.home / "camofox-browser" / "access-key"
         key_file.parent.mkdir(parents=True)

@@ -55,6 +55,11 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
   draws its fingerprint on its first launch after the upgrade, so a Google login made earlier needs
   one more sign-in. `CAMOFOX_FINGERPRINT_FILE` moves the file (or points several profiles at one
   identity); set it empty to get a new random fingerprint on every launch again. Idle-stop stays on.
+- The Camofox user id picks the browser profile (cookies, sign-ins). It comes from
+  `browser.camofox.user_id`, else `CAMOFOX_USER_ID`, else the shared default `hermes-agent`. When the
+  default is in use the plugin logs one warning at start, and changes nothing: switching it would start a
+  fresh profile and lose sign-ins. Set a per-agent value such as `<agent>-main` wherever agents share a
+  Camofox.
 - Graceful stop needs time on both sides. Inside the container s6 waits up to 50 s
   (`S6_SERVICES_GRACETIME`) and the server gives itself 40 s. Outside it, Docker's default stop
   timeout is 10 s before SIGKILL, so give the agent service `stop_grace_period: 60s` or more (the

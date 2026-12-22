@@ -1,5 +1,5 @@
 name: camoufox-desktop
-version: 0.5.0
+version: 0.5.1
 description: >
   Bot Desktop glue for the official camofox plugin and the image's local camofox-browser
   service: the camofox browser tools and browser_vault writes wait while a human holds Take over,
