@@ -1,16 +1,16 @@
 {
-  "commit": "b108680f0c515bd6702ade0cccee3c8a657fd288",
+  "commit": "f8af18119e300bcc4bc6afaa49058ece21fc52d2",
   "files_sha256": {
     "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
     "README.md": "50ff9e811079f4b04f655c5149d30e1c159df2ecd7a070c5488a8acacd5fd89d",
     "__init__.py": "5cca7414c569535c227ead728ba6f3435141f0ba68d4c3b6f68bf4da88bf75d3",
     "camofox_cli.py": "5d23649d617836dfba0d5ef65472a8d877a22a588f71384b58d6f0c8ddb6e5e0",
-    "camofox_client.py": "42d92df26453b2e4e346db604f4054af107d179bb5fbdbd6ea53b86ef9ea39ec",
-    "camofox_policy.py": "4e421bd056f318fe3c850e31046a6cd1d50b015b2bbe41a81f1b24bf8fdb8e35",
+    "camofox_client.py": "0a6743e323a64364af1bfbf655de0c7b59fb75b1aa9e312a794c955865a99a29",
+    "camofox_policy.py": "5c11bca31db8f4da880a7bf710b997aaba9d40450b2e42442cad0c7766a82bc3",
     "camofox_schemas.py": "b929fd2d15a505bdd9eb630f280199b99096410ec6400020be87fc44f75b2562",
-    "camofox_tools.py": "db20b1d5c3323e502068e57a2ff8fe244d11774799468137a8e20a2cbf51267e",
+    "camofox_tools.py": "722edd2499a69fe33ec2ceb48908ddbc729ebfaf6a19b3eb46fbf4270fab9342",
     "camofox_vault.py": "0ceea73ac7d98c4583a55be7a74efba16de67200d3574b2f6c3d2fe3a8a58527",
-    "plugin.yaml": "099bd5c316788da1e61ec830f9b3421990cb6ff43906098d403295d81f573730"
+    "plugin.yaml": "b8e8e461c0cc452a2783ef5b31c4738ecefc0112c660ba25a04d5611d85a48aa"
   },
   "license": "MIT",
   "license_file": "LICENSE",
@@ -19,31 +19,21 @@
     "pytest.ini",
     "tests/"
   ],
-  "patches": [
-    {
-      "description": "Read browser.camofox and browser.command_timeout through Core's merged read-only config (defaults, profile config.yaml, managed scope) instead of read_raw_config(), which skips the managed scope, so a managed-only browser.camofox.user_id is honoured (HF-936). Purely additive: each touched file has one block between 'hermes-fleet patch: managed-config' and 'end hermes-fleet patch: managed-config' marker lines; removing that block and the blank lines after it restores the upstream bytes.",
-      "files": [
-        "camofox_client.py",
-        "camofox_policy.py",
-        "camofox_tools.py"
-      ],
-      "id": "managed-config"
-    }
-  ],
+  "patches": [],
   "path": "camofox",
   "repository": "https://github.com/NousResearch/hermes-official-plugins.git",
-  "tree": "b963b7ec74046b71629e86e788bbe8c90e1b9865",
+  "tree": "87bbbf28a87fa1215f8501dd3b50e131661c3b02",
   "upstream_files_sha256": {
     "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
     "README.md": "50ff9e811079f4b04f655c5149d30e1c159df2ecd7a070c5488a8acacd5fd89d",
     "__init__.py": "5cca7414c569535c227ead728ba6f3435141f0ba68d4c3b6f68bf4da88bf75d3",
     "camofox_cli.py": "5d23649d617836dfba0d5ef65472a8d877a22a588f71384b58d6f0c8ddb6e5e0",
-    "camofox_client.py": "2b4bd607e2061eaf72ab592a17c2f144775a435b683fd07f9ee8b61adcdb9338",
+    "camofox_client.py": "0a6743e323a64364af1bfbf655de0c7b59fb75b1aa9e312a794c955865a99a29",
     "camofox_policy.py": "5c11bca31db8f4da880a7bf710b997aaba9d40450b2e42442cad0c7766a82bc3",
     "camofox_schemas.py": "b929fd2d15a505bdd9eb630f280199b99096410ec6400020be87fc44f75b2562",
-    "camofox_tools.py": "a0c088ab713207f7da13ca235dcb5a7e3beeb4fb8a7341eaddb19d4f0ab84db2",
+    "camofox_tools.py": "722edd2499a69fe33ec2ceb48908ddbc729ebfaf6a19b3eb46fbf4270fab9342",
     "camofox_vault.py": "0ceea73ac7d98c4583a55be7a74efba16de67200d3574b2f6c3d2fe3a8a58527",
-    "plugin.yaml": "099bd5c316788da1e61ec830f9b3421990cb6ff43906098d403295d81f573730"
+    "plugin.yaml": "b8e8e461c0cc452a2783ef5b31c4738ecefc0112c660ba25a04d5611d85a48aa"
   },
-  "version": "1.2.2"
+  "version": "1.2.3"
 }
