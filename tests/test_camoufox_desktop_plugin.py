@@ -49,7 +49,12 @@ class FakeLease:
         self.holder, self.epoch = self.AGENT, 1
 
     def get(self):
-        return types.SimpleNamespace(holder=self.holder, epoch=self.epoch)
+        return types.SimpleNamespace(holder=self.holder, epoch=self.epoch, since=None, reason=None)
+
+    def release(self, who, unless_human=True):  # screen_handoff's take_back
+        if self.holder == self.HUMAN and not unless_human:
+            self.holder, self.epoch = self.AGENT, self.epoch + 1
+        return self.get()
 
     def take_over(self):
         self.holder, self.epoch = self.HUMAN, self.epoch + 1
@@ -77,6 +82,12 @@ class FakeRuntime:
 
     def published_env(self):
         return dict(self.env)
+
+    def is_running(self):  # screen_handoff's status and link
+        return self.started > 0
+
+    def start(self):
+        self.started += 1
 
 
 class FakeRegistry:
