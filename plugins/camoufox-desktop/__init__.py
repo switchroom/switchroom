@@ -130,9 +130,30 @@ def configure_environment(home: Optional[Path] = None) -> None:
     cfg = _camofox_cfg()
     if not str(cfg.get("user_id") or "").strip() and not (os.environ.get("CAMOFOX_USER_ID") or "").strip():
         os.environ["CAMOFOX_USER_ID"] = camoufox_local.DEFAULT_USER_ID
-    if user_id() == camoufox_local.DEFAULT_USER_ID:
-        # Detect only: the identity picks the Camofox profile (cookies, sign-ins), so changing it here
-        # would silently start a fresh profile. Agents sharing one Camofox must each set their own.
+
+
+def _browser_identity() -> str:
+    """The Camofox identity the browser tools use, in the camofox plugin's own order: env or secret
+    scope first, then ``browser.camofox.user_id``, else the shared default."""
+    try:
+        from agent.secret_scope import get_secret
+        env = (get_secret("CAMOFOX_USER_ID", "") or "").strip()
+    except Exception:  # noqa: BLE001 - an older core: the process env is the scope
+        env = (os.environ.get("CAMOFOX_USER_ID") or "").strip()
+    return env or str(_camofox_cfg().get("user_id") or "").strip() or camoufox_local.DEFAULT_USER_ID
+
+
+def warn_if_shared_identity() -> None:
+    """Detect only, once at start: the identity picks the Camofox profile (cookies, sign-ins), so
+    changing it here would silently start a fresh profile. Agents sharing one Camofox must each set
+    their own."""
+    if not (os.environ.get("CAMOFOX_URL") or "").strip():
+        return  # no local service: the camofox plugin picks per-task identities itself
+    try:
+        shared = _browser_identity() == camoufox_local.DEFAULT_USER_ID
+    except Exception:  # noqa: BLE001 - advisory only
+        return
+    if shared:
         logger.warning("camoufox-desktop: Camofox identity is the shared default %r; set browser.camofox.user_id "
                        "(or CAMOFOX_USER_ID) to a per-agent value such as <agent>-main so agents never share "
                        "a browser profile", camoufox_local.DEFAULT_USER_ID)
@@ -574,6 +595,7 @@ def _middleware_supported(ctx) -> bool:
 
 def register(ctx) -> None:
     configure_environment()
+    warn_if_shared_identity()
     ctx.register_hook("pre_tool_call", pre_tool_call)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("on_session_end", on_session_end)

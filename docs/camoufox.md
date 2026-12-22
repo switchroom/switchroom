@@ -55,8 +55,8 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
   draws its fingerprint on its first launch after the upgrade, so a Google login made earlier needs
   one more sign-in. `CAMOFOX_FINGERPRINT_FILE` moves the file (or points several profiles at one
   identity); set it empty to get a new random fingerprint on every launch again. Idle-stop stays on.
-- The Camofox user id picks the browser profile (cookies, sign-ins). It comes from
-  `browser.camofox.user_id`, else `CAMOFOX_USER_ID`, else the shared default `hermes-agent`. When the
+- The Camofox user id picks the browser profile (cookies, sign-ins). The browser tools take it from
+  `CAMOFOX_USER_ID` (env or secret scope), else `browser.camofox.user_id`, else the shared default `hermes-agent`. When the
   default is in use the plugin logs one warning at start, and changes nothing: switching it would start a
   fresh profile and lose sign-ins. Set a per-agent value such as `<agent>-main` wherever agents share a
   Camofox.
