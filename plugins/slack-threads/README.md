@@ -24,8 +24,9 @@ Slack thread hygiene for stock Hermes, through public plugin seams only. Off unl
   (`reply_expected`). Some shares Core rebuilds itself, such as video, also reach Core first and
   are skipped there.
 - Under `plugins.isolation: host`, Core refuses platform handlers. The plugin then logs a warning and keeps only
-  the dispatch check, which is not enough: un-mentioned commands, strangers' thread replies in listed free channels
-  and thread-root replays get through. Use in-process isolation.
+  the dispatch check, which is not enough. These get through: un-mentioned commands in unlisted channels and
+  group DMs; un-mentioned replies (edits and commands too) in threads the agent is not part of, in listed
+  free-response channels; and thread-root replays in free-response channels and group DMs. Use in-process isolation.
 - Leave the key unset to keep Core's behaviour. An empty list means no channel participates. A
   value that is not a list or a string is logged and treated as an empty list. If the key is set
   while `strict_mention` or `thread_require_mention` is still on, a warning is logged, because

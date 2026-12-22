@@ -273,6 +273,8 @@ def register(ctx: Any) -> None:
     try:
         ctx.register_platform_handler("slack", wire)
     except Exception as exc:  # noqa: BLE001 - e.g. refused under host isolation; Core disposes a failed plugin
-        # Keep the dispatch backstop rather than fail the whole plugin. It is partial: un-mentioned commands,
-        # strangers' replies in listed free channels and thread-root replays get through without the middleware.
-        logger.warning("slack-threads: platform handler not registered (%s); only the dispatch check runs (partial gating; use in-process plugins)", exc)
+        # Keep the dispatch backstop rather than fail the whole plugin. It is partial: without the middleware,
+        # un-mentioned commands in unlisted channels and group DMs, un-mentioned replies in threads the agent is
+        # not part of in listed free channels, and thread-root replays in free channels get through.
+        logger.warning("slack-threads: platform handler not registered (%s); only the dispatch check runs "
+                       "(partial gating; use in-process plugins)", exc)
