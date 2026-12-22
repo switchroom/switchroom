@@ -374,6 +374,36 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("unlisted-stop", [event.message_id for event in self.events])
         self.assertEqual(self.inbox_row("unlisted-stop")[2], "pending")
 
+    async def test_input_claimed_before_a_restart_drain_runs_instead_of_getting_the_drain_notice(self):
+        """A Linear input Core receipted (its webhook is ACKed, so Linear never re-sends it) and claimed
+        before a restart drain began must run, not be answered with the drain notice and settled unrun."""
+        from gateway.run_inbound_hooks import GatewayInboundHooksMixin
+        from gateway.session_authority import SessionAuthority
+        from gateway.session_results import execution_result
+        ran, turned_away = [], []
+        async def turn(event):
+            # The drain begins after the claim committed and before the turn reaches the runner's drain gate.
+            self.runner._draining = True
+            self.runner._status_action_gerund = lambda: "restarting"
+            self.runner._hm_quick_command = lambda command: (command, None)  # no quick commands in this host
+            # Core's own drain gate, as the runner's _handle_message applies it before any turn.
+            handled, reply, _ = await GatewayInboundHooksMixin._hm_dispatch_quick_and_plugin_commands(
+                self.runner, event, event.source, None)
+            if handled:
+                turned_away.append(reply)
+                execution_result.get()["result"] = {"completed": True, "final_response": reply}
+                return reply
+            ran.append(event.message_id)
+            execution_result.get()["result"] = {"completed": True, "final_response": "Checked."}
+            return "Checked."
+        self.model = turn
+        self.authority._schedule = MethodType(SessionAuthority._schedule, self.authority)
+        await self.deliver("claimed-before-drain", "Check the rollout, please.")
+        await self.until(lambda: self.rows() and self.rows()[0]["status"] == "terminal")
+        self.assertEqual(self.inbox_row("claimed-before-drain")[2], "imported")  # acknowledged: never re-sent
+        self.assertEqual(turned_away, [])
+        self.assertEqual(len(ran), 1)
+
     async def test_fresh_authorized_discussion_reads_and_replies_without_thawing_old_effect_fence(self):
         from gateway.session_authority import SessionAuthority
         from gateway.session_results import execution_result

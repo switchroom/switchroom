@@ -1162,7 +1162,16 @@ def create_adapter(config, running):
 
         async def on_processing_start(self, event):
             """Opts in to the executor's bracket of producer-admitted turns, so their
-            ``on_processing_complete`` runs (``_followup_processing_hooks_apply``)."""
+            ``on_processing_complete`` runs (``_followup_processing_hooks_apply``).
+
+            It also marks the input admitted before any drain. A Linear input reaches this bracket
+            only through Core's claim of its committed row, and admission refuses once a drain
+            begins; its webhook is already acknowledged (``_admitted``), so Linear never re-sends
+            it. Core marks only its own internal wakes that way (``execute_admission``), so without
+            this a restart drain starting between the claim and the turn would answer the person
+            with the drain notice and settle the input unrun. Marked, the drain runs it once, as it
+            runs a turn already in flight."""
+            event._admitted_before_drain = True
 
         async def on_processing_complete(self, event, outcome):
             self._close_steps(event.source.chat_id, event.source.thread_id, event.message_id)
