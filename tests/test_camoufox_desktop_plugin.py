@@ -170,6 +170,40 @@ class PluginTests(unittest.TestCase):
         self.assertGreaterEqual(len(os.environ["CAMOFOX_API_KEY"]), 32)
         self.assertEqual(os.environ["CAMOFOX_USER_ID"], "hermes-agent")
 
+    def shared_warnings(self, *, env=None, config=None):
+        if env is None:
+            os.environ.pop("CAMOFOX_USER_ID", None)
+        else:
+            os.environ["CAMOFOX_USER_ID"] = env
+        cfg = {} if config is None else {"user_id": config}
+        with mock.patch.object(self.plugin, "_camofox_cfg", return_value=cfg), \
+                self.assertLogs(self.plugin.logger.name, level="INFO") as logs:
+            self.plugin.logger.info("probe")
+            self.plugin.warn_if_shared_identity()
+        return len([line for line in logs.output if "shared default" in line])
+
+    def test_the_shared_default_identity_is_reported_in_the_browser_tools_order(self):
+        # Env or secret scope first, then browser.camofox.user_id, else the default (the camofox plugin's order).
+        cases = ((None, None, 1), (None, "hermes-agent", 1), (None, "ops-main", 0), ("ops-main", "hermes-agent", 0),
+                 ("hermes-agent", "ops-main", 1), ("ops-main", None, 0))
+        for env, config, expected in cases:
+            with self.subTest(env=env, config=config):
+                self.assertEqual(self.shared_warnings(env=env, config=config), expected)
+        os.environ.pop("CAMOFOX_URL")
+        self.assertEqual(self.shared_warnings(), 0)  # no local service: nothing to share
+
+    def test_the_warning_is_once_at_start_and_changes_nothing(self):
+        os.environ.pop("CAMOFOX_USER_ID", None)
+        os.environ.pop("CAMOFOX_API_KEY", None)
+        with mock.patch.object(self.plugin, "_camofox_cfg", return_value={}), \
+                self.assertLogs(self.plugin.logger.name, level="INFO") as logs:
+            self.plugin.logger.info("probe")
+            self.plugin.register(HandoffCtx())
+            self.plugin.configure_environment(self.home)  # the access-key retry path re-runs this
+            self.plugin.configure_environment(self.home)
+        self.assertEqual(len([line for line in logs.output if "shared default" in line]), 1)
+        self.assertEqual(os.environ["CAMOFOX_USER_ID"], "hermes-agent")  # detect only: the profile is unchanged
+
     def test_existing_key_and_explicit_identity_are_kept(self):
         key_file = self.home / "camofox-browser" / "access-key"
         key_file.parent.mkdir(parents=True)
