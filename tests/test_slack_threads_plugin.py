@@ -78,14 +78,14 @@ class MiddlewareTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def run_middleware(self, body, context=None, channels=None):
+    def run_middleware(self, body, context=None, channels=None, adapter=None):
         calls = []
         async def next_():
             calls.append(True)
             return "passed"
         settings = {} if channels is None else {"thread_participation_channels": channels}
         with mock.patch.object(plugin, "_settings", return_value=settings):
-            result = asyncio.run(plugin.drop_thread_parent_bookkeeping(body, next_, context))
+            result = asyncio.run(plugin.middleware_for(adapter)(body, next_, context))
         return result, calls
 
     def test_bookkeeping_is_acknowledged_without_reaching_a_listener(self):
@@ -132,18 +132,63 @@ class MiddlewareTests(unittest.TestCase):
         self.assertEqual(self.run_middleware(self.reply(), channels=None), ("passed", [True]))  # rule off
 
     def test_mention_patterns_leave_thread_replies_to_core(self):
-        app = SimpleNamespace(use=lambda fn: None)
-        plugin.wire(app, SimpleNamespace(config=SimpleNamespace(extra={"mention_patterns": ["hey agent"]})))
-        self.addCleanup(plugin._MENTION_PATTERNS.__setitem__, 0, False)
-        self.assertEqual(self.run_middleware(self.reply(), channels=[CHANNEL]), ("passed", [True]))
+        with_config = SimpleNamespace(config=SimpleNamespace(extra={"mention_patterns": ["hey agent"]}))
+        with_method = SimpleNamespace(_slack_mention_patterns=lambda: ["compiled"])
+        for adapter in (with_config, with_method):
+            with self.subTest(adapter=adapter):
+                self.assertEqual(self.run_middleware(self.reply(), channels=[CHANNEL], adapter=adapter),
+                                 ("passed", [True]))
+        with mock.patch.dict("os.environ", {"SLACK_MENTION_PATTERNS": "hey agent"}):
+            self.assertEqual(self.run_middleware(self.reply(), channels=[CHANNEL]), ("passed", [True]))
+
+    def test_each_app_keeps_its_own_adapter(self):
+        apps = [SimpleNamespace(used=[]), SimpleNamespace(used=[])]
+        for app in apps:
+            app.use = app.used.append
+        patterned = SimpleNamespace(_slack_mention_patterns=lambda: ["compiled"])
+        plain = SimpleNamespace(_slack_mention_patterns=lambda: [])
+        plugin.wire(apps[0], patterned)
+        plugin.wire(apps[1], plain)
+        self.assertIs(apps[0].used[0].slack_threads_adapter, patterned)
+        self.assertIs(apps[1].used[0].slack_threads_adapter, plain)
+
+    def test_a_listed_free_channel_applies_cores_wake_rules(self):
+        calls = []
+
+        def adapter(free, wake):
+            async def should_wake(**kw):
+                calls.append(kw)
+                return wake
+            return SimpleNamespace(_slack_is_free_channel=lambda channel: free, _should_wake_on_unmentioned_message=should_wake)
+
+        result, listener = self.run_middleware(self.reply(channel=CHANNEL, team="T1"), channels=[CHANNEL],
+                                               adapter=adapter(True, False))
+        self.assertEqual((result.status, listener), (200, []))
+        self.assertEqual(calls[-1], {"event_thread_ts": ROOT_TS, "channel_id": CHANNEL, "user_id": USER,
+                                     "is_thread_reply": True, "team_id": "T1", "chat_type": "group"})
+        for free, wake in ((True, True), (False, False)):  # part of the thread, or Core gates it itself
+            with self.subTest(free=free, wake=wake):
+                self.assertEqual(self.run_middleware(self.reply(channel=CHANNEL), channels=[CHANNEL],
+                                                     adapter=adapter(free, wake)), ("passed", [True]))
+        with self.assertLogs(plugin.logger, "WARNING"):  # an older Core: leave it to Core, say so once
+            plugin._WARNED.clear()
+            self.assertEqual(self.run_middleware(self.reply(channel=CHANNEL), channels=[CHANNEL],
+                                                 adapter=SimpleNamespace()), ("passed", [True]))
 
     def test_wire_adds_one_middleware_per_app(self):
         app = SimpleNamespace(used=[])
         app.use = app.used.append
         plugin.wire(app, None)
         plugin.wire(app, None)  # a re-wire of the same app
-        self.assertEqual(app.used, [plugin.drop_thread_parent_bookkeeping])
+        self.assertEqual(len(app.used), 1)
         plugin.wire(None, None)  # no native client: nothing to do
+
+    def test_wire_warns_when_core_flags_would_hide_participation(self):
+        app = SimpleNamespace(use=lambda fn: None)
+        strict = SimpleNamespace(_slack_strict_mention=lambda: True, _slack_thread_require_mention=lambda: False)
+        with mock.patch.object(plugin, "_settings", return_value={"thread_participation_channels": [CHANNEL]}), \
+                self.assertLogs(plugin.logger, "WARNING"):
+            plugin.wire(app, strict)
 
 
 def message(chat_id=CHANNEL, *, thread=True, addressed=None, platform="slack", chat_type="group", channel_type=None):

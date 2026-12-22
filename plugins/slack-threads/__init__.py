@@ -8,20 +8,22 @@
   edit of the root still goes through.
 * Thread participation: with ``plugins.config.slack-threads.thread_participation_channels`` set (and
   the agent's own ``strict_mention`` / ``thread_require_mention`` off), an un-addressed thread reply
-  is kept only in those channels, where Core's own wake rules decide (the agent posted the root, was
-  mentioned in the thread, or has a session there). In every other channel, and in every group DM, a
-  thread reply still needs an @-mention. The same middleware drops a plain thread reply that names
-  no bot user before Core does any work on it (no thread fetch, no "thinking" status);
-  ``pre_gateway_dispatch`` is the backstop for whatever the middleware passes on (edits, a missing
-  bot id, mention patterns, commands), judged on Core's own ``reply_expected``.
+  is kept only in those channels, and there only when Core's own wake rules say the agent is part of
+  the thread (it posted the root, was mentioned in the thread, or has a session there). Core applies
+  those rules itself in channels that need a mention; in a free-response channel the middleware calls
+  them. In every other channel, and in every group DM, a thread reply still needs an @-mention.
+  The middleware is bound to each app's adapter and drops only plain replies that name no bot user,
+  before Core does any work. ``pre_gateway_dispatch`` is the backstop for whatever it passes on
+  (edits, a missing bot id, mention patterns, commands), judged on Core's own ``reply_expected``.
 
-Enabling or disabling the plugin takes effect when the gateway restarts: the middleware stays on the
-running Bolt app until then.
+Disabling the plugin takes effect when the gateway restarts: Core does not remove middleware from a
+running Bolt app.
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -134,39 +136,95 @@ def unaddressed_thread_reply(event: Any, bot_ids: set[str]) -> bool:
     return not any(uid in payload for uid in bot_ids)
 
 
-async def drop_thread_parent_bookkeeping(body: dict, next: Any, context: Any = None) -> Any:  # noqa: A002 - Bolt's name
-    """Bolt global middleware: acknowledge and drop thread-parent bookkeeping and, when the participation
-    rule is on, a plain un-addressed thread reply outside the participation channels; pass everything else."""
-    try:
-        event = body.get("event") if isinstance(body, dict) else None
-        drop = None
-        if is_thread_parent_bookkeeping(event):
-            drop = "thread-parent message_changed"
-        elif not _MENTION_PATTERNS[0] and unaddressed_thread_reply(event, _bot_user_ids(body, context)):
-            if needs_mention(_group_thread(event), str(event.get("channel") or ""), participation_channels()):
-                drop = "un-addressed thread reply"
-        if drop:
-            from slack_bolt.response import BoltResponse
-            logger.debug("slack-threads: dropped %s ts=%s", drop, event.get("ts"))
-            return BoltResponse(status=200, body="")  # acked, so Slack does not retry it
-    except Exception as exc:  # noqa: BLE001 - never block Slack delivery
-        logger.warning("slack-threads: middleware check failed, passing the event on: %s", exc)
-    return await next()
+def _has_mention_patterns(adapter: Any) -> bool:
+    """Whether this agent has wake-word patterns, which only Core can match. Unsure counts as yes."""
+    method = getattr(adapter, "_slack_mention_patterns", None)
+    if callable(method):
+        try:
+            return bool(method())
+        except Exception:  # noqa: BLE001 - unsure: leave the message to Core
+            return True
+    extra = getattr(getattr(adapter, "config", None), "extra", None)
+    return bool((extra or {}).get("mention_patterns") if isinstance(extra, dict) else False) or bool(
+        (os.environ.get("SLACK_MENTION_PATTERNS") or "").strip())
 
 
-# Set by wire(): True when the adapter has mention patterns, which only Core can match.
-_MENTION_PATTERNS = [False]
+async def _core_would_skip_in_free_channel(adapter: Any, event: dict, team_id: str) -> bool:
+    """In a listed channel that admits everything (free response), apply Core's own wake rules to an
+    un-addressed thread reply, as the fork did: keep it only when the agent posted the root, was
+    mentioned in the thread, or has a session there. Elsewhere Core applies those rules itself."""
+    is_free = getattr(adapter, "_slack_is_free_channel", None)
+    should_wake = getattr(adapter, "_should_wake_on_unmentioned_message", None)
+    if not callable(is_free) or not callable(should_wake):
+        _warn_once("slack-threads: this Core has no Slack wake check; listed free channels follow Core")
+        return False
+    channel = str(event.get("channel") or "")
+    if not is_free(channel):
+        return False
+    wake = await should_wake(event_thread_ts=event.get("thread_ts"), channel_id=channel,
+                             user_id=str(event.get("user") or ""), is_thread_reply=True,
+                             team_id=team_id, chat_type="group")
+    return not wake
+
+
+_WARNED: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _WARNED:
+        _WARNED.add(message)
+        logger.warning(message)
+
+
+async def _drops(adapter: Any, body: dict, event: Any, context: Any) -> str | None:
+    if is_thread_parent_bookkeeping(event):
+        return "thread-parent message_changed"
+    channels = participation_channels()
+    if channels is None or not unaddressed_thread_reply(event, _bot_user_ids(body, context)):
+        return None
+    if _has_mention_patterns(adapter):
+        return None
+    if needs_mention(_group_thread(event), str(event.get("channel") or ""), channels):
+        return "un-addressed thread reply"
+    team_id = str(event.get("team") or body.get("team_id") or "")
+    if _group_thread(event) == "channel" and await _core_would_skip_in_free_channel(adapter, event, team_id):
+        return "un-addressed reply in a thread the agent is not part of"
+    return None
+
+
+def middleware_for(adapter: Any):
+    """Bolt global middleware for one Slack app, bound to that app's adapter: acknowledge and drop
+    thread-parent bookkeeping and, when the participation rule is on, a plain un-addressed thread reply
+    the agent must not take; pass everything else on."""
+    async def slack_threads_middleware(body: dict, next: Any, context: Any = None) -> Any:  # noqa: A002 - Bolt's name
+        try:
+            event = body.get("event") if isinstance(body, dict) else None
+            drop = await _drops(adapter, body, event, context)
+            if drop:
+                from slack_bolt.response import BoltResponse
+                logger.debug("slack-threads: dropped %s ts=%s", drop, event.get("ts"))
+                return BoltResponse(status=200, body="")  # acked, so Slack does not retry it
+        except Exception as exc:  # noqa: BLE001 - never block Slack delivery
+            logger.warning("slack-threads: middleware check failed, passing the event on: %s", exc)
+        return await next()
+    slack_threads_middleware.slack_threads_adapter = adapter
+    return slack_threads_middleware
 
 
 def wire(native: Any, adapter: Any) -> None:
-    """``register_platform_handler`` factory: one middleware per Bolt app."""
+    """``register_platform_handler`` factory: one middleware per Bolt app, bound to that app's adapter."""
     if native is None or getattr(native, _WIRED, False):
         return
-    config = getattr(adapter, "config", None)
-    extra = getattr(config, "extra", None)
-    _MENTION_PATTERNS[0] = bool(extra.get("mention_patterns")) if isinstance(extra, dict) else False
-    native.use(drop_thread_parent_bookkeeping)
+    native.use(middleware_for(adapter))
     setattr(native, _WIRED, True)
+    try:
+        if participation_channels() is not None and any(
+                callable(getattr(adapter, name, None)) and getattr(adapter, name)()
+                for name in ("_slack_strict_mention", "_slack_thread_require_mention")):
+            logger.warning("slack-threads: thread_participation_channels is set but strict_mention or "
+                           "thread_require_mention is still on, so Core drops those thread replies first")
+    except Exception:  # noqa: BLE001 - advisory only
+        pass
 
 
 def _thread_reply(raw: Any) -> bool:
