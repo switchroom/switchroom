@@ -547,51 +547,8 @@ def _mask_local_paths(text: str) -> str:
         last = end
     out.append(text[last:])
     return "".join(out)
-# Internal execution vocabulary that belongs in native Kanban history and logs, never in Linear.
-# Deliberately narrow: whole internal phrases and exact identifiers, never a single everyday word
-# (board, task, fence, admission, restart) and never a file or symbol name such as native_input.py.
 _TASK_ID = re.compile(r"\bt_[0-9a-f]{8}\b")
-_TASK_SUBJECT = re.compile(r"^(?P<lead>[*_]*)(?:(?P<owner>[A-Z][\w-]*'s|[Tt]he|[Ii]ts|[Tt]his|[Tt]hat|[Oo]ur|[Mm]y|[Yy]our)\s+)?"
-                           r"(?:[Nn]ative\s+|[Kk]anban\s+)?(?:[Tt]ask\s+)?[*_`]*t_[0-9a-f]{8}[*_`]*(?![\w-])")
-_RUN_NUMBER = re.compile(r"\b[Rr]un #?\d+(?=\)|[,.;:]|'s\b|\s+(?:is|was|lost|failed|crashed|refused|ended|exited|"
-                         r"started|state)\b)")
-_RUN_CONTEXT = re.compile(r"(?i)\b(?:gateway|refused|respawn\w*|worker|admission|fence[sd]?|settle\w*|native)\b")
-_INTERNAL_PHRASE = re.compile(
-    r"(?i)\bquiescence (?:is |was )?(?:not )?prov\w*|\bquiescence_proven\b|\bprevious[- ]execution\b|"
-    r"\b(?:execution|admission|claim|ordering|run)[- ]fence[sd]?\b|\b(?:refused|held|blocked) by the (?:[\w-]+ )?fence\b|"
-    r"\bsettle (?:the |its )?admission\b|\badmission (?:is |was )?(?:still )?(?:not )?(?:unknown|unsettled|settled)\b|"
-    r"\b(?:native_)?admission_not_settled\b|\binspect-cleanup\b|\b(?:native )?[Ss]top event \d+\b")
-_BOARD_PHRASE = re.compile(r"(?i)\s+(?:on|in|from)\s+(?:the\s+)?(?:[*`]*[a-z0-9]+(?:[-_][a-z0-9]+)+[*`]*\s+board\b|"
-                           r"(?:native\s+|kanban\s+)?board\s+[*`]*[a-z0-9]+(?:[-_][a-z0-9]+)+[*`]*)")
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]*_]*\s+")
-# Quote and list markers and a leading label ("**Minute 2:**") belong to the line, not to its first sentence.
-_LINE_LEAD = re.compile(r"^(\s*(?:>\s*)*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:([*_]{1,2})[^*_\n]{1,40}:\2\s+)?)")
-def _internal_sentence(sentence: str) -> bool:
-    words = sentence.replace("`", "")  # Inline code counts only through exact identifiers above.
-    return bool(_TASK_ID.search(words) or _INTERNAL_PHRASE.search(words)
-                or (_RUN_NUMBER.search(words) and _RUN_CONTEXT.search(words)))
-def _outside_code(text: str, change) -> str:
-    """Apply ``change`` to prose only; inline code keeps every character."""
-    out, last = [], 0
-    for lo, hi in _code_spans(text):
-        out += [change(text[last:lo]), text[lo:hi]]
-        last = hi
-    return "".join(out + [change(text[last:])])
-def _internal_parenthetical(match: re.Match) -> str:
-    inner = match.group(0)
-    return "" if (_TASK_ID.search(inner) or _INTERNAL_PHRASE.search(inner)
-                  or re.fullmatch(r"\s*\(\s*[Rr]un #?\d+\s*\)", inner)) else inner
-def _readable_sentence(sentence: str) -> str:
-    """One sentence with task ids, board names and run numbers taken out, or "" when only internals remain."""
-    subject = _TASK_SUBJECT.match(sentence)
-    if subject:
-        owner = subject.group("owner")
-        sentence = subject.group("lead") + (f"{owner} task" if owner else "The task") + sentence[subject.end():]
-    sentence = re.sub(r"\s*\([^()\n]*\)", _internal_parenthetical, sentence)
-    sentence = _BOARD_PHRASE.sub("", sentence)
-    sentence = _outside_code(sentence, lambda prose: re.sub(r"(?<=\S)[ \t]+([,.;:!?])(?=\s|$)", r"\1",
-                                                            re.sub(r"(?<=\S)[ \t]{2,}", " ", prose)))
-    return "" if _internal_sentence(sentence) else sentence
 _ABBREVIATION = re.compile(r"(?:^|\s)(?:\d{1,3}|e\.g|i\.e|vs|etc|Mr|Mrs|Ms|Dr|St|[A-Z])\.$")
 def _split_sentences(text: str) -> list[str]:
     """Sentences of one line, never split inside code or a link."""
@@ -607,45 +564,6 @@ def _split_sentences(text: str) -> list[str]:
         last = match.end()
     parts.append(text[last:])
     return [part for part in parts if part]
-def _readable(text: str) -> str:
-    """Conservative reader filter for agent-written Linear text.
-
-    Only a line that mentions a native task id, a run number next to execution words, or a whole
-    internal phrase (previous-execution fence, quiescence proven, admission not settled) changes;
-    every other line, every fenced code block and every inline code span keeps each character. In
-    a changed line a sentence about the task keeps its meaning ("Task t_1a2b3c4d is blocked"
-    becomes "The task is blocked"), board names and internal asides are dropped, and a sentence
-    that is only internal state goes. Returns "" when nothing readable is left."""
-    if not text or not any(_internal_sentence(line) for line in text.split("\n")):
-        return text
-    out, fence, removed = [], None, False
-    for line in text.split("\n"):
-        marker = re.match(r" {0,3}(```+|~~~+)", line)
-        if fence is not None or marker:
-            out.append(line)
-            if fence is None:
-                fence = marker.group(1)
-            elif marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
-                fence = None
-            continue
-        if not line.strip() and removed and (not out or not out[-1].strip()):
-            continue  # The blank line around a removed line.
-        removed = False
-        if not _internal_sentence(line):
-            out.append(line)
-            continue
-        lead = _LINE_LEAD.match(line).group(1)
-        kept = [part for part in (_readable_sentence(sentence.strip()) for sentence in _split_sentences(line[len(lead):]))
-                if part]
-        if re.sub(r"[\W_]+", "", " ".join(kept)):
-            out.append(lead + " ".join(kept))
-        else:
-            removed = True  # Nothing readable is left, so its marker or label ("**Next:**") goes too.
-    while out and not out[-1].strip():
-        out.pop()
-    while out and not out[0].strip():
-        out.pop(0)
-    return "\n".join(out)
 def _open_fence(text: str) -> bool:
     return sum(1 for line in text.split("\n") if re.match(r" {0,3}```", line)) % 2 == 1
 def _trim_readable(text: str, limit: int) -> str:
@@ -681,12 +599,12 @@ def _full_path_link(match: re.Match) -> str:
         return match.group(0)
     return f"{match.group(1)} (`{target[len('file://'):] if target.startswith('file://') else target}`)"
 def _project_summary(text: str, limit: int = 300, *, one_line: bool = False, keep_paths: bool = False) -> str:
-    """Human-readable result text: secrets redacted, internal ids out, Markdown kept.
+    """Human-readable result text: secrets redacted, Markdown kept.
 
     Local paths become words or file names, except with ``keep_paths``: a closing note names the
     files it changed or read in full (HF-823), only an unopenable local link loses its link."""
     public = _public(text)
-    masked = _readable(_MD_LINK.sub(_full_path_link, public) if keep_paths else _mask_local_paths(public))
+    masked = _MD_LINK.sub(_full_path_link, public) if keep_paths else _mask_local_paths(public)
     if one_line:
         masked = " ".join(masked.split())
     else:
@@ -723,8 +641,7 @@ def _update_line(ident: str, line: str) -> str:
     first, _, rest = line.partition("\n")
     nested = "\n".join(f"  {part}" if part.strip() else "" for part in rest.split("\n")) if rest else ""
     return f"- {ident}: {first}" + (f"\n{nested}" if rest else "")
-# Replies to a Linear session are read by people; internal mechanics stay in logs and Kanban history.
-INTERNAL_ONLY_REPLY = "The agent's update here was only technical detail, which stays in its own logs."
+# The plugin's own notices sometimes carry an internal reason (an exception's text); a person gets the plain one.
 HELD_NOTICE = ("The agent couldn't safely act on this, so nothing changed. An operator needs to check the "
                "task on the agent's board.")
 _INTERNAL_WORDS = re.compile(r"(?i)\b(?:native|reconcil\w*|admission|admit\w*|executor|binding|completion contract|"
@@ -1747,15 +1664,12 @@ class Kanban:
 
 
 class _IssueLock:
-    """A per-issue reporting lock. Time spent blocked on it, because a chat tool or another
-    reporting path holds it, is counted as tick wait, not as the tick's own work."""
+    """A per-issue reporting lock, shared by the reporting tick and chat tools."""
     __slots__ = ("_lock",)
     def __init__(self, lock: threading.RLock) -> None:
         self._lock = lock
     def __enter__(self) -> "_IssueLock":
-        if not self._lock.acquire(blocking=False):
-            with diag.wait_time():
-                self._lock.acquire()
+        self._lock.acquire()
         return self
     def __exit__(self, *exc: object) -> None:
         self._lock.release()
@@ -1764,8 +1678,6 @@ class _IssueLock:
 
 
 class Bridge:
-    # The reporting service's own gauges on its start and health lines (the Linear adapter's presence).
-    service_gauges: Callable[[], dict[str, Any]] = dict
     def __init__(self, store: Store, api: LinearAPI, kanban: Kanban, *, profile: str,
                  settings: dict[str, Any] | None = None,
                  clock: Callable[[], float] = time.time) -> None:
@@ -2220,6 +2132,8 @@ class Bridge:
         except Exception:  # noqa: BLE001 - the plain notice still answers the session
             return None
         body = _done_body(summary, evidence) if summary or evidence else ""
+        # _decline screens what it sends with _plain_notice; an agent-written summary that trips it
+        # must fall back to the plain "already finished" notice, never read as a held action.
         if not body or _INTERNAL_WORDS.search(body):
             return None  # nothing readable to say: the plain notice answers instead
         return body  # deterministic: the reply's stable id is built from it
@@ -4167,7 +4081,7 @@ class Bridge:
         elif event.kind == "checkpoint":
             # An older Core's own checkpoint event: Linear only (that Core sends it to chats itself).
             if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
-                    and payload["request_id"] and (body := _readable(payload["body"]))):
+                    and payload["request_id"] and (body := payload["body"])):
                 # One record: the regular issue comment. A session thought would repeat it.
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
@@ -4175,7 +4089,7 @@ class Bridge:
                 checkpoint := self._binding_adapter(issue_id).checkpoint_text(row["task_id"], event.id)) is not None:
             # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
             # comment. Its chat lines go out from the chat outbox, linked or not.
-            if body := _readable(checkpoint):
+            if body := checkpoint:
                 section = plan_section(body)
                 writes = [plan_note(section) if section else issue_note(body)]
         elif event.kind == "commented" and task_status != "archived":
@@ -4184,8 +4098,8 @@ class Bridge:
             author = str(payload.get("author") or "").strip()
             task = self._binding_adapter(issue_id).get(row["task_id"])
             if author and author == str(getattr(task, "assignee", "") or "").strip() and isinstance(payload.get("len"), int):
-                section = plan_section(_readable(self._binding_adapter(issue_id).comment_text(
-                    row["task_id"], payload.get("author"), payload["len"], int(event.created_at))))
+                section = plan_section(self._binding_adapter(issue_id).comment_text(
+                    row["task_id"], payload.get("author"), payload["len"], int(event.created_at)))
                 if section:
                     writes = [plan_note(section)]
         activity = next((write["content"] for kind, write in writes if kind == "activity"), None)
@@ -6030,8 +5944,7 @@ class Bridge:
     def tick(self, ingress: Path | None = None) -> bool:
         """One reporting pass. True when it did anything (an outcome or a Linear request), so the
         service keeps its short tick; False lets it wait longer for the next change."""
-        started, before = time.monotonic(), diag.activity()
-        diag.tick_begin()
+        before = diag.activity()
         self._ingress_path = ingress
         failure = None
         try:
@@ -6055,7 +5968,6 @@ class Bridge:
         finally:
             if failure is not None:
                 raise failure  # the stage's failure, never one a failing flush would put in its place
-        diag.tick_done(started, lambda: {**self.store.diag_counts(self.clock()), **self.service_gauges()})
         return diag.activity() != before
     def _ingress_between(self) -> None:
         """Between two bindings of a long pass: take a webhook that arrived meanwhile now, not after the pass.

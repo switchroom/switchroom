@@ -710,9 +710,8 @@ class LinearAPI:
     def _graphql(self, query: str, variables: dict[str, Any] | None = None, *,
                  token_provider: Callable[[], str] | None = None,
                  verify_credential: Callable[[Callable[[], str]], tuple[Callable[[], str], str]] | None = None) -> dict[str, Any]:
-        with diag.api_time():  # The reporting tick reports this apart from its local work.
-            with self._request_lock:
-                return self._request(query, variables, token_provider=token_provider, verify_credential=verify_credential)
+        with self._request_lock:
+            return self._request(query, variables, token_provider=token_provider, verify_credential=verify_credential)
     def _request(self, query, variables, *, token_provider, verify_credential):
         if self.clock() < self._pause_state():
             raise RateLimited(self.paused_until)
@@ -735,7 +734,6 @@ class LinearAPI:
                     raise LinearError("Linear credentials unavailable") from exc
                 raise LinearError("Linear credentials unavailable") from None
             try:
-                diag.api_sent()
                 with guard() if guard else nullcontext():
                     try:
                         status, response_headers, raw = self.transport(self.endpoint, body, headers)

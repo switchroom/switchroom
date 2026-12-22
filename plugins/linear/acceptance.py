@@ -12,7 +12,6 @@ import re
 import subprocess
 from typing import Any
 
-from . import diag
 
 
 class Denied(Exception):
@@ -34,9 +33,8 @@ def gh_api(endpoint: str, *, paginate: bool = False) -> Any:
     if paginate:
         command += ["--paginate", "--slurp"]
     try:
-        with diag.external_time():  # the reporting tick shows this apart from its own work
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=30, check=True)
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30, check=True)
     except subprocess.CalledProcessError as exc:
         stderr = exc.stderr or ""
         if "rate limit" in stderr.lower():

@@ -1568,7 +1568,8 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def altered_question_cannot_answer(self, *, legacy=False):
         from tools import clarify_gateway as clarify
-        from hermes_fleet_linear_plugin.bridge import INTERNAL_ONLY_REPLY
+        # The notice an earlier plugin version substituted for a filtered reply.
+        INTERNAL_ONLY_REPLY = "The agent's update here was only technical detail, which stays in its own logs."
         key = self.session_key(await self.start_turn())
         question = "Do you want me to cancel task t_12345678?"
         pending = clarify.register("stored-question", key, question, ["Yes", "No"])
