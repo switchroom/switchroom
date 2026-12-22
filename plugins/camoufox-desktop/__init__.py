@@ -40,7 +40,7 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Optional
 
-from . import camoufox_local, dock, password_scrub, tabs
+from . import camoufox_local, dock, password_scrub, screen_handoff, tabs
 
 logger = logging.getLogger(__name__)
 
@@ -586,16 +586,23 @@ def register(ctx) -> None:
         ctx.register_tool(name=tabs.BROWSER_DRAG_SCHEMA["name"], toolset=CAMOFOX_TOOLSET,
                           schema=tabs.BROWSER_DRAG_SCHEMA, handler=browser_drag_tool, check_fn=_camofox_live,
                           description=tabs.BROWSER_DRAG_SCHEMA["description"], emoji="↔️")
+        if not screen_handoff.standalone_plugin_active():
+            screen_handoff.register(ctx)  # Take over / Hand back: the screen_handoff tool and auto take-back
     if hasattr(ctx, "register_system_prompt_section"):
         try:
             ctx.register_system_prompt_section("camoufox-desktop.browsers", STEERING, position="after_memory")
         except Exception as exc:  # noqa: BLE001 - steering is advisory
             logger.info("camoufox-desktop: steering not registered: %s", exc)
     if (os.environ.get("CAMOFOX_URL") or "").strip():
-        if not _published_env().get("DISPLAY"):
-            _maybe_dock(None)  # screen stopped: a direct, cache-free panel edit is safe now
-        _start_checkpointer(_hermes_home())
-        tabs.start_keepalive()
+        # Start-up side work must not unload the plugin: Core drops every tool and hook a plugin
+        # registered when register() raises, and screen_handoff now lives here too.
+        try:
+            if not _published_env().get("DISPLAY"):
+                _maybe_dock(None)  # screen stopped: a direct, cache-free panel edit is safe now
+            _start_checkpointer(_hermes_home())
+            tabs.start_keepalive()
+        except Exception as exc:  # noqa: BLE001 - logged; the tools stay registered
+            logger.warning("camoufox-desktop: start-up work failed: %s", exc)
 
 
 __all__ = ["register", "pre_tool_call", "pre_llm_call", "configure_environment", "user_id", "browser_middleware",
