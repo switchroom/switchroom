@@ -318,6 +318,9 @@ class SenderTests(unittest.TestCase):
         self.deliver(bridge, "d1", self.event())
         self.assert_no_effect(bridge)
         self.assertEqual([c["body"] for c in bridge.api.issue_progress(ISSUE)["comments"]], ["Use the blue one", "Agent note"])
+        from hermes_fleet_linear_plugin import chat
+        progress = chat._recent_progress(bridge, ISSUE)
+        self.assertEqual((progress["other_authors_omitted"], progress["history_complete"]), (2, False))
         event = self.event(USER, session="session-2", body="Do it")
         self.deliver(bridge, "d2", event)
         [task] = self.kanban.creates

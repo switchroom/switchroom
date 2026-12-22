@@ -37,6 +37,17 @@ class IntakeScenarios(Entry):
             self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=claim.current_run_id, result=result))
         self.reconcile()
 
+    # -- this app's own delegation of untracked work: only an open list lets it start -------------
+    async def test_refused_creatorless_delegation_is_answered_once_and_not_retried(self):
+        self.allowed.add("*")
+        await super().test_refused_creatorless_delegation_is_answered_once_and_not_retried()
+
+    async def test_a_stop_before_the_start_is_answered_once_and_consumed(self):
+        self.allowed.add("*")
+        await super().test_a_stop_before_the_start_is_answered_once_and_consumed()
+
+    test_failure_after_a_refusal_retries_without_posting_it_again = None  # about the adapter's own inbox ACK
+
     # -- what a person sees without a conversation ---------------------------
     async def test_mention_question_stays_a_conversation_and_starts_nothing(self):
         comment = {"id": "c1", "body": "@agent how many directories are there?", "userId": USER, "issueId": ISSUE}

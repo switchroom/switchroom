@@ -40,7 +40,7 @@ class Parked(LinearError):
     """The request waited long enough and its session was told: set the delivery aside for an operator."""
 
 
-def say(bridge: Any, kind: str, issue_id: str, session_id: str, body: str) -> None:
+def say(bridge: Any, kind: str, issue_id: str, session_id: str, body: str) -> str:
     """One immediate thought in the session, posted once per session and ``kind``. Best effort: a thought
     that cannot be posted never holds the request."""
     from .bridge import stable_uuid4
@@ -52,8 +52,10 @@ def say(bridge: Any, kind: str, issue_id: str, session_id: str, body: str) -> No
             "content": {"type": "thought", "body": body}}, at=bridge.clock())
         if queued:
             bridge.flush(only_id=queued)
+        return queued
     except (LinearError, ValueError) as exc:
         diag.warn("content.write", "failed", diag.exc_reason(exc), kind=kind, iss=issue_id, sess=session_id)
+        return ""
 
 
 def overdue(bridge: Any, tries: int, received: float) -> bool:
@@ -152,6 +154,8 @@ def _start(bridge: Any, event: dict[str, Any], issue_id: str, session_id: str, p
         if not told:
             bridge._decline(issue_id, session_id, START_PARKED, activity_id=session_id)
         raise Parked("Delegated work could not be started")
+    diag.warn("session.admit", "held", "admission_failed" if error else "admission_held", iss=issue_id, sess=session_id,
+              attempt=attempts + 1, exc=type(error).__name__ if error else None)
     if person and not told:
         say(bridge, WAIT_KIND, issue_id, session_id, WAITING_RATE if isinstance(error, RateLimited) else WAITING)
     if error is not None:

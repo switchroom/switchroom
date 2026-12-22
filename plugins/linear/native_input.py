@@ -193,9 +193,10 @@ def _work_facts(bridge, issue_id):
 
 def acknowledge(bridge, projected):
     """Post one immediate thought for a new human session, before any model turn. Best effort."""
-    if projected.source in ("delegation", "mention"):
-        say(bridge, "native-session-ack", projected.issue_id, projected.session_id,
-            READING if projected.source == "mention" else STARTING)
+    if projected.source not in ("delegation", "mention"):
+        return ""
+    return say(bridge, "native-session-ack", projected.issue_id, projected.session_id,
+               READING if projected.source == "mention" else STARTING)
 
 
 def _held_start(bridge, delivery, issue_id, session_id, projected, told) -> None:

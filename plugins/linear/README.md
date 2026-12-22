@@ -789,6 +789,19 @@ the exact official snapshot above.
 These are source/backend tests. Desktop, Telegram and Slack client round-trips and deployed
 fleet behavior require separate live acceptance; source tests do not claim that evidence.
 
+### Agent Sessions without a conversation
+
+With the `linear` gateway platform off, the bridge handles every request itself (`intake.py`), with fixed
+replies and no model turn. The reporting service then starts with the plugin instead of with the adapter.
+
+- A delegation is acknowledged at once and starts, links, adopts or resumes the issue's one task. A start that
+  cannot be decided yet says so once, is retried, and is set aside for an operator after about ten minutes.
+- A message, or an @mention, on unfinished work becomes a note its worker reads; it answers a question the
+  work is waiting on. A Stop is retried until the task is verified stopped.
+- An @mention on an issue that is not delegated to the agent, and a message about finished work, get a short
+  answer saying what to do instead: delegate the issue, or open a new one.
+- A request is consumed only once it is decided; while Linear or the board cannot be read it stays in the inbox.
+
 ### Native Agent Session conversations
 
 The optional `linear` gateway platform sends verified Agent Session assignments and
@@ -811,7 +824,7 @@ workspace, no list means nobody, and `specialist_scope.allowed_requester_ids` na
 delegation, message or Stop from anyone else has no effect and is consumed once, logged by type only
 (`session.admit refused sender_not_allowed`): its words reach no model turn, session, memory, task, other
 agent or log, and comments or session messages by anyone not on the list are left out of the issue background
-a task or a chat gets. An issue's own title and description are read whoever wrote them, because an allowed
+a task or a chat gets (a status read counts them as `other_authors_omitted`). An issue's own title and description are read whoever wrote them, because an allowed
 person chose to delegate it. Before this rule, people let in only by `GATEWAY_ALLOWED_USERS` or a pairing
 could also use Linear: add their Linear user ids to the list. A list that cannot be read holds the input for a retry. A follow-up is judged by its own author, never by
 who opened the session, and a delegation whose first activity has another author is refused. The app's own
