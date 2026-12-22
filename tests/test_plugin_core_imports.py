@@ -26,8 +26,6 @@ SHIM = re.compile(r"moved to ``([\w.]+)``")
 
 # Modules a plugin may import when present and must survive without.
 OPTIONAL_MISSING = {
-    # quota/quota_providers/copilot.py: ImportError falls back to `gh auth token`.
-    "hermes_cli.copilot_auth",
     # claude-subscription-directsdk/directsdk_setup.py: Core moved tools.environments to
     # terminal_backends, so on the pinned Core the child-env scrub logs a warning and is off.
     # The plugin is vendored from its upstream with hashed files; the follow-up is tracked on
