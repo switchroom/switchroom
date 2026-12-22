@@ -158,6 +158,29 @@ class PlainNoticeTests(unittest.TestCase):
         leaked = [text for text in texts if INTERNAL.search(text)]
         self.assertEqual(leaked, [])
 
+    def test_finished_work_summary_never_reads_as_held(self):
+        """A session opened on finished work gets the summary, or the plain "already finished" notice
+        when the agent's own words would trip _plain_notice; never HELD_NOTICE."""
+        from unittest import mock
+        task = mock.Mock(status="done", completion_contract="local-only")
+        adapter = mock.Mock()
+        adapter.require_task.return_value = task
+        adapter.evidence_text.return_value = ""
+        stub = mock.Mock(store=None)
+        stub._binding_adapter.return_value = adapter
+        stub._session_completion_status.return_value = "done"
+        row = {"issue_id": "issue-1", "task_id": "t_0000abcd"}
+        with mock.patch(f"{bridge_module.__package__}.outcome.captured_body", return_value=None):
+            for summary, expected in (("Fixed the user profile page; tests pass.", None),
+                                      ("Inspected the logs and fixed the export.", None),
+                                      ("Fixed the export page; tests pass.", "Done. Fixed the export page; tests pass.")):
+                with self.subTest(summary=summary):
+                    adapter.completion_summary.return_value = summary
+                    body = bridge_module.Bridge._finished_notice(stub, row)
+                    self.assertEqual(body, expected)
+                    if body is not None:
+                        self.assertEqual(_plain_notice(body), body)
+
     def test_note_answers_are_plain(self):
         # HF-917: a person's Linear message on live work is answered by one of these fixed thoughts.
         names = ("NOTE_SAVED", "NOTE_RESUMED", "NOTE_STOPPED", "NOTE_PAUSED", "NOTE_ELSEWHERE", "NOTE_EMPTY",

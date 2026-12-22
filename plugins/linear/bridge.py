@@ -547,9 +547,6 @@ def _mask_local_paths(text: str) -> str:
         last = end
     out.append(text[last:])
     return "".join(out)
-# Internal execution vocabulary that belongs in native Kanban history and logs, never in Linear.
-# Deliberately narrow: whole internal phrases and exact identifiers, never a single everyday word
-# (board, task, fence, admission, restart) and never a file or symbol name such as native_input.py.
 _TASK_ID = re.compile(r"\bt_[0-9a-f]{8}\b")
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]*_]*\s+")
 _ABBREVIATION = re.compile(r"(?:^|\s)(?:\d{1,3}|e\.g|i\.e|vs|etc|Mr|Mrs|Ms|Dr|St|[A-Z])\.$")
@@ -2135,8 +2132,10 @@ class Bridge:
         except Exception:  # noqa: BLE001 - the plain notice still answers the session
             return None
         body = _done_body(summary, evidence) if summary or evidence else ""
-        if not body:
-            return None  # nothing to say: the plain notice answers instead
+        # _decline screens what it sends with _plain_notice; an agent-written summary that trips it
+        # must fall back to the plain "already finished" notice, never read as a held action.
+        if not body or _INTERNAL_WORDS.search(body):
+            return None  # nothing readable to say: the plain notice answers instead
         return body  # deterministic: the reply's stable id is built from it
     def _one_owner(self, event: dict[str, Any], issue: dict[str, Any], session_id: str, row: dict | None,
                    *, assignment_prompt: str = "") -> bool:

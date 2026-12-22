@@ -160,7 +160,7 @@ class _State:
         self.window_start = None
         self.window_count = 0
         self.throttled = 0
-        self.activity = 0  # monotonic: counted outcomes that moved something, never reset by summaries
+        self.activity = 0  # monotonic: counted outcomes that moved something, never reset
 
 
 _state = _State()

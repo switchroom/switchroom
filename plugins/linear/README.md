@@ -724,7 +724,7 @@ carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per 
 these lines count toward the same hourly INFO cap as every other line. Per-issue
 INFO stops for the rest of the hour at the cap (200 lines per hour in total), and a single
 `diag.throttled` WARNING records that it happened; a line the cap held still counts toward its
-next `suppressed=N`. Which plugin build runs is in the delivered bundle's `MANIFEST.json`.
+next `suppressed=N`. The delivered bundle's `MANIFEST.json` says which plugin build was delivered; a running gateway keeps the build it started with until it restarts.
 A delegation's deterministic start logs `session.start` (held
 starts say `board_unavailable`, `native_changed` or `bind_refused`), a note on live work
 `session.note`, a re-delegation that lifted a Stop `session.resume`, and each subscription the
