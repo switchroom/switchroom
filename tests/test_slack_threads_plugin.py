@@ -109,7 +109,13 @@ class MiddlewareTests(unittest.TestCase):
         return {"event": event, "authorizations": [{"user_id": BOT, "is_bot": True}]}
 
     def test_an_unaddressed_thread_reply_outside_participation_channels_never_reaches_core(self):
-        for body in (self.reply(), self.reply(channel=CHANNEL, channel_type="mpim"), self.reply(subtype="file_share")):
+        edit = {"event": {"type": "message", "subtype": "message_changed", "channel": "C0ELSEWHERE", "channel_type": "channel",
+                          "ts": "1792391599.1", "message": {"type": "message", "user": USER, "text": "sounds better",
+                                                            "ts": REPLY_TS, "thread_ts": ROOT_TS, "edited": {"ts": "1792391599.0"}},
+                          "previous_message": {"text": "sounds good", "ts": REPLY_TS}},
+                "authorizations": [{"user_id": BOT, "is_bot": True}]}
+        for body in (self.reply(), self.reply(channel=CHANNEL, channel_type="mpim"), self.reply(subtype="file_share"),
+                     self.reply(text="!stop"), self.reply(text="/status"), edit):  # commands and edits as the fork gated them
             with self.subTest(body=body):
                 result, calls = self.run_middleware(body, channels=[CHANNEL])
                 self.assertEqual((result.status, calls), (200, []))
@@ -121,7 +127,6 @@ class MiddlewareTests(unittest.TestCase):
             self.reply(channel=CHANNEL),                                   # a participation channel
             self.reply(text=f"<@{BOT}> look"), self.reply(text=f"hey <@{BOT}|agent>"),
             self.reply(blocks=[{"type": "rich_text", "elements": [{"type": "user", "user_id": BOT}]}]),
-            self.reply(text="!stop"), self.reply(text="/status"),        # commands: Core decides
             self.reply(bot_id="B0OTHER"), self.reply(subtype="message_changed"),
             self.reply(channel="D0DM", channel_type="im"), self.reply(thread_ts=REPLY_TS),  # 1:1 DM, top level
             {**self.reply(), "authorizations": []},                       # bot id unknown
@@ -248,6 +253,17 @@ class RegistrationTests(unittest.TestCase):
         plugin.register(ctx)
         self.assertEqual(ctx.handlers, [("slack", plugin.wire)])
         self.assertEqual(ctx.hooks, [("pre_gateway_dispatch", plugin.on_pre_gateway_dispatch)])
+
+    def test_the_hook_is_registered_even_when_the_platform_seam_fails(self):
+        ctx = SimpleNamespace(hooks=[])
+        ctx.register_hook = lambda name, fn: ctx.hooks.append(name)
+        def refuse(platform, factory):
+            raise RuntimeError("unsupported under host isolation")
+        ctx.register_platform_handler = refuse
+        with self.assertLogs(plugin.logger.name, level="WARNING") as logs:
+            plugin.register(ctx)  # never raises: Core would dispose the hook with the plugin
+        self.assertEqual(ctx.hooks, ["pre_gateway_dispatch"])
+        self.assertIn("platform handler not registered", logs.output[0])
 
     def test_manifest_and_contract(self):
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")

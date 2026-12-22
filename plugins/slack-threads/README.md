@@ -15,15 +15,16 @@ Slack thread hygiene for stock Hermes, through public plugin seams only. Off unl
   rules. Core applies them itself in channels that need a mention; in a free-response channel,
   which Core would otherwise admit in full, the plugin calls them. In every other channel, and in
   every group DM, a thread reply still needs an @-mention.
-- The Bolt middleware, bound to each Slack app's own adapter, drops a plain reply that names no
-  bot user before Core does any work on it. Whatever it is unsure about goes to Core:
-  - edits;
-  - commands such as `!stop`;
+- The Bolt middleware, bound to each Slack app's own adapter, drops a reply that names no bot user
+  before Core does any work on it. That includes an edited reply and a command such as `!stop`,
+  gated the way the fork's adapter gated them. Whatever it is unsure about goes to Core:
   - an agent with mention patterns (config or `SLACK_MENTION_PATTERNS`);
   - an unknown bot id.
   `pre_gateway_dispatch` then skips such a message unless Core marked it addressed
   (`reply_expected`). Some shares Core rebuilds itself, such as video, also reach Core first and
   are skipped there.
+- Under `plugins.isolation: host`, Core refuses platform handlers: the plugin then logs a warning and keeps only the
+  dispatch check, which loses the early drop and the thread-root replay drop. Use in-process isolation.
 - Leave the key unset to keep Core's behaviour. An empty list means no channel participates. A
   value that is not a list or a string is logged and treated as an empty list. If the key is set
   while `strict_mention` or `thread_require_mention` is still on, a warning is logged, because

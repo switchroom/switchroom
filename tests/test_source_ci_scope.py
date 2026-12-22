@@ -40,6 +40,7 @@ class SourceSelectionTests(unittest.TestCase):
         for name, lane in [('test_perplexity_provider.py', None),
                            ('test_linear_active_recovery_scenarios.py', 'linear'),
                            ('test_claude_acp_context.py', 'acp'),
+                           ('test_slack_threads_core_parity.py', 'acp'),
                            ('test_linear_origin_mapping_native.py', 'origin'),
                            ('test_linear_native_worker_delivery_seam.py', 'input')]:
             with self.subTest(name=name):

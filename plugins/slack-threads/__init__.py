@@ -12,9 +12,10 @@
   the thread (it posted the root, was mentioned in the thread, or has a session there). Core applies
   those rules itself in channels that need a mention; in a free-response channel the middleware calls
   them. In every other channel, and in every group DM, a thread reply still needs an @-mention.
-  The middleware is bound to each app's adapter and drops only plain replies that name no bot user,
-  before Core does any work. ``pre_gateway_dispatch`` is the backstop for whatever it passes on
-  (edits, a missing bot id, mention patterns, commands), judged on Core's own ``reply_expected``.
+  The middleware is bound to each app's adapter and drops replies (edited ones and commands too, as
+  the fork's gate did) that name no bot user, before Core does any work. ``pre_gateway_dispatch`` is
+  the backstop for whatever it passes on (a missing bot id, mention patterns), judged on Core's own
+  ``reply_expected``.
 
 Disabling the plugin takes effect when the gateway restarts: Core does not remove middleware from a
 running Bolt app.
@@ -123,13 +124,11 @@ def needs_mention(kind: str | None, chat_id: str, channels: frozenset[str] | Non
 
 def unaddressed_thread_reply(event: Any, bot_ids: set[str]) -> bool:
     """A plain thread reply that cannot be addressed to this bot: its id nowhere in its text or
-    blocks, no command, and the agent has no mention patterns. Anything unsure is left to the hook."""
+    blocks. A leading ``!``/``/`` command counts as plain, as under the fork's gate, which dropped an
+    un-mentioned command in a thread the agent was not part of. Anything unsure is left to the hook."""
     if not isinstance(event, dict) or event.get("type") != "message" or event.get("subtype") not in _PLAIN_SUBTYPES:
         return False
     if not bot_ids or event.get("bot_id") or _group_thread(event) is None:
-        return False
-    text = str(event.get("text") or "").lstrip()
-    if text[:1] in ("!", "/"):
         return False
     # Any appearance of the bot id (``<@U…>`` text, a Block Kit ``user`` element, a quote) is left to Core.
     payload = json.dumps([event.get("text"), event.get("blocks")], ensure_ascii=False)
@@ -176,9 +175,25 @@ def _warn_once(message: str) -> None:
         logger.warning(message)
 
 
+def _edited_reply(event: Any) -> dict | None:
+    """The edited message of a ``message_changed`` as a plain message event, as Core normalises it."""
+    if not isinstance(event, dict) or event.get("type") != "message" or event.get("subtype") != "message_changed":
+        return None
+    message = event.get("message")
+    if not isinstance(message, dict):
+        return None
+    inner = {key: value for key, value in message.items() if key != "subtype"}
+    inner["type"] = "message"
+    for key in ("channel", "channel_type", "team"):
+        if key in event and key not in inner:
+            inner[key] = event[key]
+    return inner
+
+
 async def _drops(adapter: Any, body: dict, event: Any, context: Any) -> str | None:
     if is_thread_parent_bookkeeping(event):
         return "thread-parent message_changed"
+    event = _edited_reply(event) or event  # an edited reply is gated like the reply itself, as in the fork
     channels = participation_channels()
     if channels is None or not unaddressed_thread_reply(event, _bot_user_ids(body, context)):
         return None
@@ -254,5 +269,10 @@ def on_pre_gateway_dispatch(event: Any = None, **_: Any) -> dict | None:
 
 
 def register(ctx: Any) -> None:
-    ctx.register_platform_handler("slack", wire)
     ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)
+    try:
+        ctx.register_platform_handler("slack", wire)
+    except Exception as exc:  # noqa: BLE001 - e.g. refused under host isolation; Core disposes a failed plugin
+        # Keep the dispatch backstop rather than fail the whole plugin: participation still holds, only the
+        # early drop (and the thread-root replay drop) is lost.
+        logger.warning("slack-threads: platform handler not registered (%s); only the dispatch check runs", exc)

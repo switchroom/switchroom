@@ -134,7 +134,7 @@ def _lanes_for(tests):
             lanes['linear'] = True
         if fnmatch.fnmatch(name, 'test_linear_origin*_native.py'):
             lanes['origin'] = True
-        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py'}:
+        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py', 'test_slack_threads_core_parity.py'}:
             lanes['acp'] = True
         if fnmatch.fnmatch(name, 'test_linear_native_*seam.py'):
             lanes['input'] = True
