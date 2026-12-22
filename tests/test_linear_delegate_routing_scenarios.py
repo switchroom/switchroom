@@ -136,7 +136,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
             "agentSession": {"id": session}}
         revoked = self.remote.session_event("prompted", "issue-1", session,
             signal="stop", activity_id=activity, creator=None, at=1)
-        self.assertFalse(self.bridge.handle_webhook(revoked))
+        self.assertTrue(self.bridge.handle_webhook(revoked))  # answered and consumed; the work is untouched
         self.assertEqual(self.board.get(task).current_run_id, running.current_run_id)
         self.assertEqual(self.snapshot(), before)
         self.remote.set_delegate("issue-1", {"id": SELF})

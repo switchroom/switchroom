@@ -1250,12 +1250,16 @@ class ChatEntrustScenarios(unittest.TestCase):
             self.bridge.tick()
         self.assertEqual(self.board.get(task_id).status, "blocked")  # stopped work stays stopped
 
-    def test_linear_stop_on_work_delegated_elsewhere_is_still_refused(self):
+    def test_linear_stop_on_work_delegated_elsewhere_is_answered_and_stops_nothing(self):
         reply = self.ask({"action": "work_on", "issue": ISSUE})
         task_id = reply["native"]["task_id"]
         self.claim(task_id)
         self.authority.issues[ISSUE]["delegate"] = {"id": str(uuid.UUID(int=0x99, version=4))}
-        self.assertFalse(self.stop(ISSUE))
+        self.assertTrue(self.stop(ISSUE))  # consumed, so it can't stop later work either
+        self.assertEqual(self.board.get(task_id).status, "running")
+        self.assertIsNone(self.bridge.store.native_intent(f"stop:{ISSUE}:stop-activity"))
+        self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
+        self.bridge.tick()
         self.assertEqual(self.board.get(task_id).status, "running")
 
     def test_crashed_chat_start_yields_to_a_person_undelegating_it(self):

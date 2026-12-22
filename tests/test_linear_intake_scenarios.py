@@ -10,9 +10,13 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from test_linear_delegation_entry_scenarios import CORE, DelegationEntryScenarios as Entry, ISSUE, USER, kb
+from test_linear_delegation_entry_scenarios import CORE, DelegationEntryScenarios as Entry, ISSUE, USER
 from hermes_fleet_linear_plugin import intake, senders
 from hermes_fleet_linear_plugin.api import LinearError
+
+
+if CORE is None:
+    from hermes_cli import kanban_db as kb
 
 
 @unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
