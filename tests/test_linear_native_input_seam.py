@@ -240,6 +240,15 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
                 "agentSession": {"id": self.SESSION, "issue": {"id": self.ISSUE}, "creatorId": USER},
                 "agentActivity": activity}
 
+    def own_event(self, identity):
+        """This app's own delegation as Linear sends it: no creator, and the app as the first activity's author."""
+        from test_linear_specialist_authorization import VIEWER
+        event = self.event(identity, "", action="created")
+        event["agentSession"].pop("creatorId")
+        event["appUserId"] = VIEWER
+        event["agentActivity"].update(userId=VIEWER, user={"id": VIEWER})
+        return event
+
     async def deliver(self, identity, body, **kwargs):
         raw = json.dumps(self.event(identity, body, **kwargs), separators=(",", ":")).encode()
         with patch("linear_ingress_fixture.time.time", return_value=self.bridge.clock()):
@@ -886,8 +895,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_actorless_assignment_scope_fence_retains_original_delivery(self):
         self.provider.sessions[self.SESSION]["creator"] = None
         self.bridge.store.fence_scope(self.ISSUE, "Retained original authorization fence", at=1)
-        event = self.event("actorless-fenced", "", action="created")
-        event["agentSession"].pop("creatorId")
+        event = self.own_event("actorless-fenced")
         raw = await self.deliver_raw("actorless-fenced", event)
         await self.until(lambda: all(f.done() for f in self.adapter._submitted.values()))
         for _ in range(3):
@@ -906,8 +914,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         with self.board.conn() as conn:
             conn.execute("CREATE TRIGGER fixture_refuse_create BEFORE INSERT ON tasks "
                          "BEGIN SELECT RAISE(ABORT, 'finite native create refusal'); END")
-        event = self.event("actorless-unknown", "", action="created")
-        event["agentSession"].pop("creatorId")
+        event = self.own_event("actorless-unknown")
         raw = await self.deliver_raw("actorless-unknown", event)
         await self.until(lambda: all(f.done() for f in self.adapter._submitted.values()))
         self.assertEqual(self.inbox_row("actorless-unknown")[2], "pending")
@@ -931,8 +938,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         # HF-917 P3: the retry after a lost create response calls create with the same idempotency
         # key and gets the committed task back: one discoverable task, no find_created fallback.
         self.provider.sessions[self.SESSION]["creator"] = None
-        event = self.event("actorless-lost-response", "", action="created")
-        event["agentSession"].pop("creatorId")
+        event = self.own_event("actorless-lost-response")
         create = self.board.create
         created, keys = [], []
         def lost_response(**kwargs):
@@ -969,8 +975,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
 
     async def test_known_pre_cutoff_assignment_is_consumed_without_revival(self):
         self.provider.sessions[self.SESSION]["creator"] = None
-        event = self.event("actorless-stale", "", action="created")
-        event["agentSession"].pop("creatorId")
+        event = self.own_event("actorless-stale")
         self.bridge.activation_cutoff_ms = 2000000000000
         await self.deliver_raw("actorless-stale", event)
         await self.until(lambda: self.inbox_row("actorless-stale")[2] == "imported")
@@ -988,9 +993,7 @@ class NativeInputSeamScenarios(unittest.IsolatedAsyncioTestCase):
         from hermes_cli import kanban_db as kb
         from hermes_fleet_linear_plugin.native_input import ACTORLESS_COORDINATION
         self.provider.sessions[self.SESSION]["creator"] = None
-        event = self.event("unused", "", action="created")
-        event["agentSession"].pop("creatorId")
-        event.pop("agentActivity")
+        event = self.own_event("unused")
         raw = await self.deliver_raw("actorless-delivery", event)
         await self.until(lambda: self.inbox_row("actorless-delivery")[2] == "imported")
         binding = self.bridge.store.native_binding(self.ISSUE)

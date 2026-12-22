@@ -65,6 +65,11 @@ def load_plugin():
     from hermes_fleet_linear_plugin.bridge import Bridge
     Bridge.deliver_contract_real = Bridge._deliver_contract
     Bridge._deliver_contract = lambda self, row, adapter: None
+    # Production reads the operator's sender list from Core's config and allows nobody without one. Scenarios
+    # about other behaviour run as "anyone in the workspace"; test_linear_senders uses the real rule.
+    from hermes_fleet_linear_plugin import senders
+    senders.configured_real = senders.configured
+    senders.configured = lambda: {"*"}
     return module
 
 

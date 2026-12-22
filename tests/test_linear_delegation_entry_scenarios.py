@@ -136,9 +136,13 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
             session["creatorId"] = creator
         if comment is not None:
             session["comment"] = comment
-        return {"type": "AgentSessionEvent", "action": action,
-                "createdAt": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
-                "webhookTimestamp": int(stamp * 1000), "agentSession": session}
+        event = {"type": "AgentSessionEvent", "action": action, "appUserId": VIEWER,
+                 "createdAt": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                 "webhookTimestamp": int(stamp * 1000), "agentSession": session}
+        if creator is None:  # this app's own delegation: no creator, and the app as the first activity's author
+            event["agentActivity"] = {"id": f"first-{session_id}", "agentSessionId": session_id, "userId": VIEWER,
+                                      "user": {"id": VIEWER}, "content": {"type": "prompt", "body": THREAD_ROOT}}
+        return event
 
     def delegation(self, session_id="session-1", *, at=None):
         """What Linear sent for HF-617: a person delegated, no prompt, an authorless thread root."""
@@ -336,6 +340,37 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-1")
 
     # -- one owner, no double run, through the adapter's ingest -------------------------------
+    async def test_own_chat_work_reaches_done_when_only_one_person_is_allowed(self):
+        """An agent only its owner may instruct: its own delegations name nobody and must keep working, from
+        In Progress to Done, while a stranger's Stop on the same work is refused with no effect."""
+        from hermes_fleet_linear_plugin import senders
+        self.enterContext(patch.object(senders, "configured", senders.configured_real))  # Core's own config reader
+        config = self.home / "config.yaml"
+        config.write_text(config.read_text().replace("    enabled: true\n", f"    enabled: true\n    allowed_users: [{USER}]\n", 1))
+        self.assertEqual(senders.configured(), {USER})
+        self.bridge.native_ingress = None  # the reporting service's own route; the adapter shares the rule
+        task_id = self.work_on()
+        def deliver(delivery_id, event):
+            self.inbox.enqueue(self.route, delivery_id, json.dumps(event).encode())
+            self.bridge.ingress_profile = "default"
+            self.bridge.drain_ingress(self.inbox.database)
+            self.assertEqual(self.inbox_status(delivery_id), "imported")
+        deliver("own-echo", self.session_event("echo-session", creator=None))
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "echo-session")
+        self.assertIn("Continuing the existing work on this issue", self.said("echo-session")[-1])
+        with self.board.conn() as conn:
+            claim = kb.claim_task(conn, task_id, claimer="native-test-worker")
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "In Progress")
+        deliver("strangers-stop", self.prompt("echo-session", "stop-1", "Stop", user="stranger", signal="stop"))
+        self.assertEqual(self.board.get(task_id).status, "running")
+        self.assertIsNone(self.bridge.store.native_intent(f"stop:{ISSUE}:stop-1"))
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=claim.current_run_id, result="Counted."))
+        self.reconcile()
+        self.assertEqual(self.authority.state(), "Done")
+        self.assertEqual(self.assert_one_owner(), task_id)
+
     async def test_chat_work_then_own_echo_adopts_the_echo_session_through_ingest(self):
         task_id = self.work_on()
         # This app delegated the issue to itself from chat; Linear opens a creator-less session for it.

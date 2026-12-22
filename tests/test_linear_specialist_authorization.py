@@ -105,6 +105,8 @@ class Authority:
             if self.fail_session:
                 return 503, {}, json.dumps({"errors": [{"message": "fixture unavailable"}]}).encode()
             data = {"agentSession": self.sessions.get(variables["id"])}
+        elif "query RefusalTarget" in query:
+            data = {"agentSession": self.sessions.get(variables["id"])}
         elif "query OutboundAgentActivity" in query:
             data = {"agentActivity": self.activities.get(variables["id"])}
         elif "query AgentAnswerChronology" in query:

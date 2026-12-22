@@ -315,6 +315,9 @@ acts; the receiver's allowlist is an outer gate, not a replacement.
      linear: [linear, kanban]
    ```
 
+   Anyone not on that list is refused: no reply, no work started. To answer them with one fixed
+   message instead, set `refusal_message` in the plugin's settings.
+
 6. **Start it**: `docker compose -f compose.yaml -f compose.sidecars.yaml up -d`. The compose
    file gives each agent its own inbox volume at `/opt/data/workspace/linear`, and only the
    receiver can write to it from outside the agent. Set the plugin's `ingress_profile` only if

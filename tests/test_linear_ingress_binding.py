@@ -134,9 +134,8 @@ class IngressBindingTests(unittest.TestCase):
         self.assertEqual(len(parked), 1, logs.output)
         self.assertIn("reason=non_retryable", parked[0])
         self.assertIn("issue=ABC-9", parked[0])  # the delivery named its issue's key
-        [notice] = [row for row in self.store.pending() if row["kind"] == "comment"]
-        self.assertEqual(notice["payload"]["issue_id"], "issue-guard")
-        self.assertIn("failed three times", notice["payload"]["body"])
+        # Nobody wrote to the agent here, so nobody is told on the issue: the log and `hermes linear` show it.
+        self.assertEqual([row for row in self.store.pending() if row["kind"] == "comment"], [])
 
     def test_failing_stop_retries_sooner_than_ordinary_work(self):
         from unittest.mock import patch

@@ -21,7 +21,7 @@ from . import diag
 log = logging.getLogger(diag.LOGGER_NAME)
 SETTINGS = ("identity", "credentials", "states", "team_states", "completion_contracts", "quiet_minutes", "recheck_minutes",
             "api_url", "board", "ingress_database", "ingress_profile", "state_database", "tick_seconds", "activation_cutoff_ms",
-            "specialist_scope", "workspace_projects")
+            "specialist_scope", "workspace_projects", "refusal_message")
 IDENTITY_TTL = 600.0  # seconds a verified credential->actor/workspace binding is reused for reads
 HISTORY_CURSOR_TTL = 600.0
 def rate_limit_path(state_database: Any, home: Path) -> Path:
@@ -154,6 +154,7 @@ class BoundLinearAPI(LinearAPI):
         def verify(provider):
             result = self._verified_credential(provider, mutation=query.lstrip().startswith("mutation"))
             if (query.lstrip().startswith("mutation") and self.specialist_scope is not None and
+                    not getattr(self._graphql_permit, "refusal", None) and
                     self.specialist_scope.get("requester_basis") == "agent_session"):
                 targets = getattr(self._graphql_permit, "issue_targets", ())
                 if not targets: raise LinearError("Specialist mutation has no issue authority", retryable=False)
@@ -265,10 +266,8 @@ class BoundLinearAPI(LinearAPI):
         self._scoped(issue, issue_id)
         return self._allowed_authors(comments)
     def _allowed_authors(self, items):
-        if self.specialist_scope is not None:
-            allowed = set(self.specialist_scope["allowed_requester_ids"]) | {self.viewer_id()}
-            items = [item for item in items if item.get("user_id") in allowed]
-        return items
+        from . import senders
+        return senders.readable(items, own=self.viewer_id(), scope=self.specialist_scope)
     def _mutation_issue(self, issue_id):
         issue = self.issue(issue_id)
         if not isinstance(issue_id, str) or not issue_id.strip() or issue.get("id") != issue_id:
@@ -387,6 +386,27 @@ class BoundLinearAPI(LinearAPI):
             self._mutation_issue(issue_id)
         with self._permit_specialist_operation([issue_id], session_id=session_id):
             return super().create_activity(client_id, session_id, content, ephemeral=ephemeral, **signal)
+
+    def create_refusal(self, client_id, session_id, issue_id, content):
+        """The operator's fixed answer to a sender who may not instruct this agent: the one write that needs no
+        allowed requester. It reads ids only, never the refused words, and writes only to this app's own
+        session on that issue, inside the configured teams and projects."""
+        query = ("query RefusalTarget($id: String!) { agentSession(id: $id) { id appUser { id } "
+                 "issue { id team { id key } project { id } } } }")
+        with self._scope(depth=getattr(self._graphql_permit, "depth", 0) + 1, refusal=True):
+            session = self.graphql(query, {"id": session_id}).get("agentSession") or {}
+            issue = session.get("issue") or {}
+            team, project = issue.get("team") or {}, issue.get("project") or {}
+            scope = self.specialist_scope or {}
+            teams, projects = scope.get("allowed_team_ids"), scope.get("allowed_project_ids")
+            if (session.get("id") != session_id or (session.get("appUser") or {}).get("id") != self.identity["viewer_id"]
+                    or not issue_id or issue.get("id") != issue_id
+                    or self.identity.get("teams") and not {team.get("id"), team.get("key")} & set(self.identity["teams"])
+                    or self.identity.get("projects") and project.get("id") not in self.identity["projects"]
+                    or teams is not None and team.get("id") not in teams
+                    or projects is not None and project.get("id") not in projects):
+                raise LinearError("Refusal target is not this app's session in scope", retryable=False)
+            return super().create_activity(client_id, session_id, content)
 
     def create_project_update(self, client_id, project_id, body, *, issue_ids=None):
         if self.specialist_scope is not None:
