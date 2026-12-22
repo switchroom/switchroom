@@ -3,12 +3,13 @@
 
 Since 22 Dec 2026, about half of the Agent and Fleet image pushes to ghcr.io have failed partway
 through with a bare ``unknown blob``. That text is Docker's ``distribution.ErrBlobUnknown``. On the
-runners' Docker 28.0.4 (overlay2 store) the push client raises it when GHCR answers 404 to
-the HEAD that Docker sends straight after GHCR accepted a layer upload (``httpBlobUpload.Commit``:
-PUT, then ``Stat``) or a cross-repository mount. In other words the registry has not yet caught
-up with its own write. Docker's per-layer retry treats that error as final (``retryOnError`` returns
-``DoNotRetry``). A second push from the same daemon finds the committed layers with an ordinary
-HEAD and uploads only what is left.
+runners' Docker 28.0.4 (overlay2 store) the push client raises it when GHCR answers 404 to the HEAD
+that Docker sends straight after GHCR accepted an upload: ``httpBlobUpload.Commit`` is a PUT and
+then ``Stat``, for every layer and for the image config. In other words the registry has not yet
+caught up with its own write. Docker's per-layer retry treats that error as final
+(``retryOnError`` returns ``DoNotRetry``), and the config upload has no retry at all. A second push
+from the same daemon finds the layers it finished with a plain HEAD; it uploads again the one whose
+check failed, and any not yet sent.
 
 This script retries only when that exact line ends the output, up to ``--attempts`` times with a
 growing backoff. Any other failure (denied, manifest invalid, network, a registry-side
@@ -29,7 +30,7 @@ TRANSIENT = "unknown blob"
 
 def _push(ref: str) -> tuple[int, str]:
     proc = subprocess.Popen(["docker", "push", ref], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1)
+                            text=True, errors="replace", bufsize=1)
     assert proc.stdout is not None
     lines = []
     for line in proc.stdout:
@@ -46,7 +47,7 @@ def _transient(output: str) -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("ref")
-    parser.add_argument("--attempts", type=int, default=3)
+    parser.add_argument("--attempts", type=int, default=4)
     parser.add_argument("--backoff-seconds", type=float, default=15.0,
                         help="wait before retry n is n times this")
     args = parser.parse_args(argv)

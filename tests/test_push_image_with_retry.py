@@ -99,6 +99,8 @@ class PushImageWithRetryTests(unittest.TestCase):
     def test_docker_exit_status_is_kept(self) -> None:
         result, _ = self.run_push({"status": 125, "stdout": "", "stderr": "unknown blob\n"}, attempts=1)
         self.assertEqual(result.returncode, 125)
+        result, calls = self.run_push({"status": 125, "stdout": "", "stderr": "denied\n"}, SUCCESS)
+        self.assertEqual((result.returncode, len(calls)), (125, 1))
 
     def test_publish_push_goes_through_the_retry_and_preflight_never_pushes(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
