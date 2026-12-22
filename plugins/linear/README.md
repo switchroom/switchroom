@@ -715,7 +715,7 @@ For example, a refused status write says `reason=updated_after_source` or `reaso
 The same code is also kept on the outbox row as `outcome_reason` or `failure_reason`, so it
 outlives log rotation.
 
-Volume: at idle the plugin writes nothing; `service.start` records the tick and recheck intervals.
+Volume: at idle the plugin writes nothing; `service.start` records the tick and recheck intervals and, with native input on, whether the Linear adapter is connected (`adapter=present|absent`).
 A WARNING repeats at most once per 15 minutes per issue and reason, and the next one
 carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per hour. Each
 `linear` tool call logs one `tool.result` line whose `reason` is the reply's code
