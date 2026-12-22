@@ -137,7 +137,7 @@ def take(bridge: Any, event: dict[str, Any], attempts: int, received: float,
         words = mention_comment(supplied, bridge._own_viewer(), person) if person else ""
         if words:
             if (bridge.note(issue["id"], session_id, session_id, words)
-                    or bridge.store.native_intent(f"comment:{issue['id']}:{session_id}")):
+                    or bridge._noted_before(issue["id"], session_id)):
                 return True  # passed on now, or by an earlier delivery of this mention
             if not bridge.store.get(issue["id"]) and (issue.get("delegate") or {}).get("id") != bridge._own_viewer():
                 bridge._decline(issue["id"], session_id, NOT_DELEGATED, activity_id=session_id)

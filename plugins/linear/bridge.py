@@ -2362,20 +2362,26 @@ class Bridge:
         if not marker:
             self._decline(issue["id"], session_id, "This note couldn't be matched to its Linear message, so it wasn't passed on. Please send it again.")
             return
-        if self.note(issue["id"], session_id, marker, body) or self.store.native_intent(f"comment:{issue['id']}:{marker}"):
+        if self.note(issue["id"], session_id, marker, body) or self._noted_before(issue["id"], marker):
             return  # passed on now, or already while the work was live
         if wait:  # its work has not started yet: answering now would drop the message
-            raise LinearError("The work this message is about has not started yet")
-        if not row:
+            raise senders.Unlinked("The work this message is about has not started yet")
+        if not row and (issue.get("delegate") or {}).get("id") == self._own_viewer():
+            self._decline(issue["id"], session_id, "The work on this issue hasn't started, so your note wasn't passed on. Send it again once it starts.")
+        elif not row:
             self._decline(issue["id"], session_id, "There is no task for this issue yet, so your note wasn't passed on. Delegate the issue to the agent to start work.")
         elif row.get("origin") != "native":
             self._decline(issue["id"], session_id, "This issue has older work from a previous setup that needs a check first. Nothing was started or resumed; an operator needs to look at it.")
-        elif self._binding_adapter(issue["id"]).require_task(row["task_id"]).status == "done":
-            self._decline(issue["id"], session_id, "Work on this issue has already finished, so your note wasn't passed on. "
-                                                   "Open a new issue if more is needed.")
-        else:
+        elif self.closed_in_linear(issue["id"], row["task_id"]):
             self._decline(issue["id"], session_id, "The agent isn't working on this issue any more, so your note wasn't passed on. "
                                                    "Delegate the issue again to start fresh work.")
+        else:
+            self._decline(issue["id"], session_id, "Work on this issue has already finished, so your note wasn't passed on. "
+                                                   "Open a new issue if more is needed.")
+
+    def _noted_before(self, issue_id: str, marker: str) -> bool:
+        """An earlier delivery of this message reached the task. A note only prepared may never have been written."""
+        return (self.store.native_intent(f"comment:{issue_id}:{marker}") or {}).get("state") == "applied"
 
     def _decline(self, issue_id: str, session_id: str, body: str, *, activity_id: str = "", kind: str = "response") -> None:
         """Answer a session we will not act on, so Linear shows why instead of an unresponsive agent.
@@ -3477,7 +3483,7 @@ class Bridge:
         if delegate_id not in (None, self.api.viewer_id()):
             self._decline(row["issue_id"], session_id, "This issue is now delegated to someone else, so the agent "
                           "didn't act on this Stop.", activity_id=activity_id)
-            return diag.because("not_delegate")
+            return diag.because("not_delegate", True, "refused")  # answered: it must not stop later work
         if stamp < float(row["last_updated_at"]):
             return diag.because("superseded", True)
         try:

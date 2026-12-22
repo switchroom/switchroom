@@ -102,6 +102,41 @@ class IntakeScenarios(Entry):
         self.bridge.drain_ingress(self.inbox.database, retry_now=True)
         self.assertEqual((self.board.get(task_id).status, self.inbox_status("stop")), ("blocked", "imported"))
 
+    async def test_a_stop_on_an_issue_given_to_someone_else_is_answered_and_never_stops_later_work(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        self.authority.issues[ISSUE]["delegate"] = {"id": "another-agent"}
+        await self.ingest(self.prompt("session-1", "stop-1", "Stop", signal="stop"), "stop")
+        self.assertEqual(self.inbox_status("stop"), "imported")
+        self.assertIn("didn't act on this Stop", self.activities("session-1")[-1][1])
+        self.assertEqual(self.board.get(task_id).status, "ready")
+
+    async def test_a_message_prepared_but_never_written_is_answered_not_lost(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        comment = {"id": "c1", "body": "@agent use staging", "userId": USER, "issueId": ISSUE}
+        requests = {"note": self.prompt("session-1", "n1", "Use blue."),
+                    "mention": self.session_event("mention-session", comment=comment)}
+        with patch.object(self.board, "comment", side_effect=LinearError("board busy")):
+            for name, event in requests.items():
+                with self.assertRaises(LinearError):
+                    await self.ingest(event, name)
+        self.finish(task_id)
+        for name, event in requests.items():
+            await self.ingest(event, name)
+        self.assertEqual(self.comments(task_id), [])
+        self.assertIn("your note wasn't passed on", self.activities("session-1")[-1][1])
+        self.assertEqual(self.activities("mention-session")[-1][0], "response")
+
+    async def test_a_message_after_the_finished_task_was_archived_says_to_open_a_new_issue(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        self.finish(task_id)
+        with self.board.conn() as conn:
+            self.assertTrue(kb.archive_task(conn, task_id))
+        await self.ingest(self.prompt("session-1", "n1", "Hello?"), "note")
+        self.assertIn("Open a new issue", self.activities("session-1")[-1][1])
+
     async def test_a_stop_still_works_after_the_delegate_was_removed(self):
         await self.ingest(self.delegation())
         task_id = self.assert_one_owner()
