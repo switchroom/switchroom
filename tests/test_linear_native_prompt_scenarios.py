@@ -623,10 +623,9 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(approval.has_blocking_approval(key))
         await self.until_posted(2)  # Core's timeout notice still posts.
         await self.start_typing_refresh()
-        await asyncio.sleep(0.2)
+        await self.wait_for_step_condition(lambda: any(p["content"]["type"] == "action" for p in self.posted))
         self.assertNotIn(native.ISSUE, self.adapter._typing_paused)
         self.assertNotIn((native.ISSUE, native.SESSION), self.adapter._step_paused)
-        self.assertIn("action", [p["content"]["type"] for p in self.posted])
 
     @requires_status_metadata
     async def test_real_approval_answer_resumes_core_typing_and_posts_a_live_step(self):
