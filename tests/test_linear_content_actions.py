@@ -427,9 +427,6 @@ class ContentActionTests(unittest.TestCase):
         cron = self.cron_context()
         refused = [
             {'action': 'work_on', 'issue': 'ABC-1', 'id': str(uuid.uuid4())},
-            {'action': 'take_over', 'issue': 'ABC-1', 'id': str(uuid.uuid4())},
-            {'action': 'resume_owner', 'issue': 'ABC-1', 'id': str(uuid.uuid4())},
-            {'action': 'hand_off', 'issue': 'ABC-1', 'to': 'peer', 'id': str(uuid.uuid4())},
             {'action': 'track', 'issue': 'ABC-1', 'task_id': 't_1'},
             {'action': 'followup', 'issue': 'ABC-1', 'body': 'go', 'id': str(uuid.uuid4())},
             {'action': 'delegate_self', 'issue': 'ABC-1', 'id': str(uuid.uuid4()), 'expected_delegate_id': None,

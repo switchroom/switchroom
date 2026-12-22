@@ -1,6 +1,6 @@
 """HF-928: every linked task gets the same reporting contract, however its work started.
 
-A task the plugin creates (Linear assignment, ``work_on``, ``create_issue`` with ``start_work``, ``take_over``)
+A task the plugin creates (Linear assignment, ``work_on``, ``create_issue`` with ``start_work``)
 carries the contract in its body. Any other linked task (``kanban_create`` then ``track``, a child card, an
 existing chat task found by an assignment) gets it once per binding as a native comment. A closing summary
 without Delivered / Evidence / Remaining is flagged on the issue rather than published as the result.

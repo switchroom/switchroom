@@ -12,9 +12,6 @@ on and check it works. It has two parts:
    in Linear and it picks the work up. **This also needs the webhook receiver** from the starter
    overlay's sidecars, and a public HTTPS URL for it (a tunnel or reverse proxy).
 
-[Part 3](#part-3-handoff-between-two-agents) covers taking work over from another agent, which
-also runs without the receiver.
-
 All names, IDs and keys below are synthetic (`ABC-123`, `Example-A`, `example-...`). Replace them
 with your own in your overlay, never in this repository. How the plugin behaves once it runs is in
 [`plugins/linear/README.md`](../plugins/linear/README.md); the model behind it is in
@@ -352,42 +349,6 @@ What is proven so far: the receiver's checks above are covered by unit tests ove
 `docker compose config` accepts the layered files. Not yet checked: the receiver in running
 containers against a live Linear workspace, so the Agent Session panel showing progress
 (step 8) is what the plugin is built to do, not yet something this guide has observed.
-
-## Part 3: handoff between two agents
-
-"Take over ABC-123 from Example-A" works without the receiver. Each agent keeps its own OAuth app;
-neither borrows the other's credentials. The taking agent asks the owner over A2A to pause its
-work and stop being the delegate, then starts the work here once Linear shows the owner is no
-longer the delegate. Both agents need core's A2A set up: the taking agent lists the owner under
-`a2a_agents` (its client tools), and the owner runs the A2A platform. On the taking agent
-(`Example-B`):
-
-```yaml
-        takeover:
-          name: Example-B
-          agents:
-            - name: Example-A
-              delegate_id: example-a-app-user-id   # Example-A's viewer.id
-              a2a: example-a                       # Example-A's name under a2a_agents
-              wait_seconds: 120
-```
-
-On the owner (`Example-A`), list who may take work over from it, by `takeover.name` and the peer
-name its A2A requests authenticate as (its `A2A_PEER_TOKENS` name):
-
-```yaml
-        takeover:
-          name: Example-A
-          allow:
-            - name: Example-B
-              a2a: example-b
-```
-
-Give every agent a distinct `takeover.name`. Without these blocks `take_over` refuses and changes
-nothing. The older `command` key is no longer read; an entry with only `command` is dropped.
-Keep `wait_seconds` above about 90: the owner waits up to 45 seconds for its stopped run to end.
-The full flow and its limits are in
-[Take over from another agent](../plugins/linear/README.md#take-over-from-another-agent).
 
 ## Troubleshooting
 
