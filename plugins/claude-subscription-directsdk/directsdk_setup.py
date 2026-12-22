@@ -196,6 +196,10 @@ def _cli_version(exe, env):
         return None
     key = (os.path.realpath(exe), stat.st_mtime_ns, stat.st_size)
     if key not in _cli_versions:
+        # hermes-fleet patch: version-probe-env
+        # Most callers resolve the CLI from Hermes' own environment, so the probe gets a scrubbed copy.
+        env = scrub_hermes_internal_env(drop_api_credentials(dict(env)))
+        # end hermes-fleet patch: version-probe-env
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8",
                                  errors="replace", timeout=5, env=env, **no_window_kwargs()).stdout
@@ -295,6 +299,12 @@ def drop_api_credentials(env):
     """Drop, in place, what Claude Code must not inherit from Hermes: API keys and secret-source bootstrap tokens."""
     for key in (*API_CREDENTIAL_ENV, *secret_source_bootstrap_env()):
         env.pop(key, None)
+    # hermes-fleet patch: vault-auth-env
+    # 1Password's other ways into the vault: the Connect server login and `op signin` sessions.
+    for key in list(env):
+        if key.upper() in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SESSION") or key.upper().startswith("OP_SESSION_"):
+            del env[key]
+    # end hermes-fleet patch: vault-auth-env
     return env
 
 

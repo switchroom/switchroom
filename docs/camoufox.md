@@ -86,7 +86,7 @@ adds the Bot Desktop behaviour without patching it:
 - While the screen is in use (its `activity` stamp is under two intervals old), the agent's session
   is checkpointed every 5 minutes (`CAMOFOX_CHECKPOINT_SECONDS`, `0` turns it off), so idle-stop,
   which comes long after the last use, does not lose a login. One process per profile does this.
-- If the lease cannot be read, the camofox tools are refused (`screen_control_unknown`) rather than
+- If the lease cannot be read, or core has no Bot Desktop module, the camofox tools are refused (`screen_control_unknown`) rather than
   risk typing over a human; Chromium `browser_exec` still works.
 - Password fields stay out of the model's context. The Camofox snapshot prints every input's value,
   and the camofox plugin only scrubs vault values and token-like text, so a password a human typed

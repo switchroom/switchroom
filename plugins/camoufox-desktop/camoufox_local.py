@@ -10,6 +10,7 @@ matter which side starts first. Only the service repairs an empty or short key; 
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import secrets
@@ -120,3 +121,12 @@ class Client:
     def checkpoint(self, user_id: str) -> None:
         """Ask the server to persist the user's cookies now (the response body is discarded)."""
         self.request("GET", f"/sessions/{urllib.parse.quote(user_id)}/storage_state", timeout=60)
+
+
+def bot_desktop(name: str) -> Any:
+    """Core's Bot Desktop module ``name`` (``lease``, ``runtime``, ``browser``), at its current path or the one before
+    core moved it to ``bots``. Raises when neither imports."""
+    try:
+        return importlib.import_module(f"bots.desktop.{name}")
+    except ImportError:
+        return importlib.import_module(f"tools.bot_desktop.{name}")

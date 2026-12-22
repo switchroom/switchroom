@@ -1,5 +1,5 @@
-"""The closed-client and defer-prompt-cache-spec downstream patches are retired; the one recorded patch is
-scrub-module-path (HF-793 follow-up).
+"""The closed-client and defer-prompt-cache-spec downstream patches are retired; the recorded patches are
+scrub-module-path (HF-793 follow-up), vault-auth-env and version-probe-env.
 
 Until upstream 0.4.0 a call on a closed ``Client`` raised ``RuntimeError('Claude client is closed')``, which Hermes'
 error classifier filed as an unknown error, so the cached closed client was never evicted. The fleet carried
@@ -57,15 +57,16 @@ UPSTREAM_CACHE_SPEC = "profile.prompt_cache_spec = 'anthropic_spec'\n"
 
 
 class RetiredPatchTests(unittest.TestCase):
-    """Only the scrub-module-path patch is recorded; the closed-client and defer-prompt-cache-spec patches stay retired."""
+    """Only the scrub-module-path, vault-auth-env and version-probe-env patches are recorded; the closed-client and defer-prompt-cache-spec patches stay retired."""
 
     def setUp(self) -> None:
         self.upstream = json.loads((PLUGIN / "upstream.json").read_text(encoding="utf-8"))
 
     def test_only_the_recorded_patches_are_present(self) -> None:
         patches = self.upstream["patches"]
-        self.assertEqual([p["id"] for p in patches], ["scrub-module-path"])
-        self.assertEqual(patches[0]["files"], ["directsdk_setup.py"])
+        self.assertEqual([p["id"] for p in patches], ["scrub-module-path", "vault-auth-env", "version-probe-env"])
+        for patch in patches:
+            self.assertEqual(patch["files"], ["directsdk_setup.py"])
         vendored = {
             str(path.relative_to(PLUGIN)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in PLUGIN.rglob("*")
@@ -80,13 +81,16 @@ class RetiredPatchTests(unittest.TestCase):
         tree = "".join(f"{name} {digest}\n" for name, digest in sorted(recorded.items()))
         self.assertEqual(hashlib.sha256(tree.encode("utf-8")).hexdigest(), self.upstream["tree_sha256"])
 
-    def test_removing_the_patch_block_restores_the_upstream_bytes(self) -> None:
+    def test_removing_the_patch_blocks_restores_the_upstream_bytes(self) -> None:
         text = (PLUGIN / "directsdk_setup.py").read_text(encoding="utf-8")
-        block = re.compile(
-            r"^[^\n]*hermes-fleet patch: scrub-module-path\n.*?^[^\n]*end hermes-fleet patch: scrub-module-path\n",
-            re.S | re.M)
-        restored, count = block.subn(lambda _m: UPSTREAM_SCRUB_IMPORT, text, count=1)
-        self.assertEqual(count, 1)
+        restored = text
+        # The other two patches only add lines, so their blocks restore to nothing.
+        for patch, upstream in (("scrub-module-path", UPSTREAM_SCRUB_IMPORT), ("vault-auth-env", ""),
+                                ("version-probe-env", "")):
+            block = re.compile(
+                rf"^[^\n]*hermes-fleet patch: {patch}\n.*?^[^\n]*end hermes-fleet patch: {patch}\n", re.S | re.M)
+            restored, count = block.subn(lambda _m, upstream=upstream: upstream, restored, count=1)
+            self.assertEqual(count, 1, patch)
         self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(),
                          self.upstream["upstream_files_sha256"]["directsdk_setup.py"])
 
