@@ -26,14 +26,6 @@ from . import camofox_client as client
 from .camofox_vault import secret_transport_ok
 from . import camofox_policy as policy
 
-# --- hermes-fleet patch: managed-config (recorded in UPSTREAM.json) ---
-# Core's read_raw_config() returns only the profile config.yaml and skips the managed scope, so a
-# browser.camofox.user_id (or any other browser key) set by the fleet's managed config was ignored
-# and page tools fell back to per-task hermes_<digest> cookie jars (HF-936). Behavioural reads
-# use the merged loader; every call site below only reads the result.
-from hermes_cli.config import load_config_readonly as read_raw_config  # noqa: F811
-# --- end hermes-fleet patch: managed-config ---
-
 logger = logging.getLogger(__name__)
 
 VISION_TASK = "camofox_vision"
@@ -72,20 +64,25 @@ def _navigate_tab(task_id: Optional[str], browser_url: str) -> tuple[dict[str, A
     """Open ``browser_url`` in the task's tab (creating it if missing) → ``(session, response)``.
     A 404 (the server garbage-collected the tab) or 410 (Camofox >= 1.17 after a browser restart)
     means the cached tab id is dead: recreate instead of failing every call from now on."""
-    session = client.get_session(task_id)
-    if session["tab_id"]:
+    retried = False
+    while True:
+        session, created = client.ensure_tab(task_id, browser_url)
+        if created:
+            return session, {**created, "tab_created": True}
+        # Another navigation may have created the tab while we waited.
+        tab_id = session["tab_id"]
         try:
             data = client.post(client.tab_path(session, "navigate"),
                                {"userId": session["user_id"], "url": browser_url}, timeout=60)
             return session, data
         except requests.HTTPError as e:
-            if e.response is None or e.response.status_code not in (404, 410):
+            if retried or e.response is None or e.response.status_code not in (404, 410):
                 raise
             logger.warning("Camofox tab %s returned %s — tab is gone. Creating a fresh tab.",
-                           session["tab_id"], e.response.status_code)
-            session["tab_id"] = None
-    session, created = client.ensure_tab(task_id, browser_url)
-    return session, {**created, "tab_created": True}
+                           tab_id, e.response.status_code)
+            retried = True
+            if session["tab_id"] == tab_id:
+                session["tab_id"] = None
 
 
 def _blank_after_navigation(requested_url: str, final_url: str) -> bool:
