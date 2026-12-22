@@ -106,6 +106,7 @@ class SlackThreadsCoreParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = tempfile.TemporaryDirectory()
+        cls.saved_home = os.environ.get("HERMES_HOME")
         os.environ.setdefault("HERMES_HOME", cls.home.name)
         sys.path.insert(0, SOURCE)
         from gateway.config import PlatformConfig
@@ -123,6 +124,8 @@ class SlackThreadsCoreParityTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         sys.path.remove(SOURCE)
+        if cls.saved_home is None:
+            os.environ.pop("HERMES_HOME", None)
         cls.home.cleanup()
 
     def adapter(self, flags_on: bool, *, stock: bool):

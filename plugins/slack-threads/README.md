@@ -23,6 +23,8 @@ Slack thread hygiene for stock Hermes, through public plugin seams only. Off unl
   `pre_gateway_dispatch` then skips such a message unless Core marked it addressed
   (`reply_expected`). Some shares Core rebuilds itself, such as video, also reach Core first and
   are skipped there.
+- Under `plugins.isolation: host`, Core refuses platform handlers: the plugin then logs a warning and keeps only the
+  dispatch check, which loses the early drop and the thread-root replay drop. Use in-process isolation.
 - Leave the key unset to keep Core's behaviour. An empty list means no channel participates. A
   value that is not a list or a string is logged and treated as an empty list. If the key is set
   while `strict_mention` or `thread_require_mention` is still on, a warning is logged, because

@@ -260,9 +260,10 @@ class RegistrationTests(unittest.TestCase):
         def refuse(platform, factory):
             raise RuntimeError("unsupported under host isolation")
         ctx.register_platform_handler = refuse
-        with self.assertRaises(RuntimeError):
-            plugin.register(ctx)
+        with self.assertLogs(plugin.logger.name, level="WARNING") as logs:
+            plugin.register(ctx)  # never raises: Core would dispose the hook with the plugin
         self.assertEqual(ctx.hooks, ["pre_gateway_dispatch"])
+        self.assertIn("platform handler not registered", logs.output[0])
 
     def test_manifest_and_contract(self):
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")

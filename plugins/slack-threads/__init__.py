@@ -269,5 +269,10 @@ def on_pre_gateway_dispatch(event: Any = None, **_: Any) -> dict | None:
 
 
 def register(ctx: Any) -> None:
-    ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)  # first: the backstop survives a failing seam
-    ctx.register_platform_handler("slack", wire)
+    ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)
+    try:
+        ctx.register_platform_handler("slack", wire)
+    except Exception as exc:  # noqa: BLE001 - e.g. refused under host isolation; Core disposes a failed plugin
+        # Keep the dispatch backstop rather than fail the whole plugin: participation still holds, only the
+        # early drop (and the thread-root replay drop) is lost.
+        logger.warning("slack-threads: platform handler not registered (%s); only the dispatch check runs", exc)
