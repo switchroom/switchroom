@@ -571,7 +571,8 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         with patch("tools.approval_context._get_approval_timeout", return_value=0):
             expired = await asyncio.to_thread(self.request_approval, key, "rm -rf dist/")
         self.assertFalse(expired["resolved"])
-        await self.until_posted(3)
+        await self.until_posted(4)  # Two cards, the timeout notice, then the still-pending first card again.
+        await self.cards_sent()
         self.assertTrue(approval.has_blocking_approval(key))
         self.assertIn(native.ISSUE, self.adapter._typing_paused)
         self.assertIn((native.ISSUE, native.SESSION), self.adapter._step_paused)
@@ -623,10 +624,9 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(approval.has_blocking_approval(key))
         await self.until_posted(2)  # Core's timeout notice still posts.
         await self.start_typing_refresh()
-        await asyncio.sleep(0.2)
+        await self.wait_for_step_condition(lambda: any(p["content"]["type"] == "action" for p in self.posted))
         self.assertNotIn(native.ISSUE, self.adapter._typing_paused)
         self.assertNotIn((native.ISSUE, native.SESSION), self.adapter._step_paused)
-        self.assertIn("action", [p["content"]["type"] for p in self.posted])
 
     @requires_status_metadata
     async def test_real_approval_answer_resumes_core_typing_and_posts_a_live_step(self):
@@ -635,6 +635,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(approval.unregister_gateway_notify, key)
         waiter = asyncio.create_task(asyncio.to_thread(self.request_approval, key))
         await self.until_posted(1)
+        await self.cards_sent()
         self.assertIn(native.ISSUE, self.adapter._typing_paused)
         await self.deliver("approval-answer", "approve")
         result = await self.answer_later(key, waiter, approval.unregister_gateway_notify)
@@ -678,6 +679,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         await self.until_posted(1)
         question_waiter = asyncio.create_task(asyncio.to_thread(self.request_clarify, key))
         await self.until_posted(2)
+        await self.cards_sent()
         selected = next(option["value"] for option in self.posted[1]["signalMetadata"]["options"]
                         if option["label"] == "staging")
         await self.deliver("clarify-answer", selected)
@@ -689,6 +691,12 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         await self.start_typing_refresh()
         await self.until_posted(4)
         self.assertEqual(self.posted[-1]["content"]["type"], "action")
+
+    async def cards_sent(self):
+        """Every post is recorded as sent. The transport shows a post before that, and the plugin still has a
+        follow-up check to make then: answering in between makes it post one more line."""
+        ids = [p["id"] for p in self.posted]
+        await self.wait_for_step_condition(lambda: all(self.store.outbox_row(i)["state"] == "sent" for i in ids))
 
     async def wait_for_step_condition(self, predicate):
         async with asyncio.timeout(10):
@@ -755,6 +763,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.to_thread(self.request_clarify, key)
         self.assertFalse(result[1])
         await self.until_posted(3)
+        await self.cards_sent()
         self.assertTrue(clarify.has_pending(key))
         self.assertEqual(self.posted[-1]["content"], original["content"])
         self.assertEqual(self.posted[-1]["signalMetadata"], original["signalMetadata"])
@@ -779,6 +788,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.to_thread(self.request_clarify, key)
         self.assertFalse(result[1])
         await self.until_posted(3)
+        await self.cards_sent()
         self.assertEqual(self.posted[-1]["content"], original["content"])
         self.assertEqual(self.posted[-1]["signalMetadata"], original["signalMetadata"])
         await self.start_typing_refresh()
@@ -933,6 +943,7 @@ class NativePromptScenarios(unittest.IsolatedAsyncioTestCase):
         await self.until_posted(1)
         second = asyncio.create_task(asyncio.to_thread(self.request_clarify, key))
         await self.until_posted(2)
+        await self.cards_sent()
         # Two simultaneous cards have ambiguous plain-text routing. Settle the exact
         # older request through Core, then answer the still-visible newest question.
         older = clarify.get_pending_for_session(key, include_choice_prompts=True)
