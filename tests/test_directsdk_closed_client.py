@@ -1,5 +1,5 @@
-"""The closed-client and defer-prompt-cache-spec downstream patches are retired; the recorded patches are
-scrub-module-path (HF-793 follow-up), vault-auth-env and version-probe-env.
+"""The closed-client, defer-prompt-cache-spec and scrub-module-path downstream patches are retired; the recorded
+patches are vault-auth-env and version-probe-env.
 
 Until upstream 0.4.0 a call on a closed ``Client`` raised ``RuntimeError('Claude client is closed')``, which Hermes'
 error classifier filed as an unknown error, so the cached closed client was never evicted. The fleet carried
@@ -13,6 +13,10 @@ follows (``profile.prompt_cache_spec = 'anthropic_spec'``), because the Agent pi
 core times this route's cache by Anthropic's rules (a read restarts the 5m or 1h tier the reply proved, and the window
 ends) instead of an assumed 30-minute renewal on a ``process://`` host that never goes cold. The pinned-core side of
 that seam is checked in ``tests/test_plugin_core_imports.py``.
+
+scrub-module-path tried ``terminal_backends.local_env_policy`` before upstream's ``tools.environments.local_env_policy``.
+Core's move shim still serves the old path, so the upstream import is the scrub; ``tests/test_plugin_core_imports.py``
+proves on the pinned Core that it resolves and strips Hermes' credentials.
 """
 
 from __future__ import annotations
@@ -45,26 +49,18 @@ def _load_directsdk():
     return module
 
 
-UPSTREAM_SCRUB_IMPORT = (
-    "    try:\n"
-    "        from tools.environments.local_env_policy import (\n"
-    "            _ALWAYS_STRIP_FOLDED, _HERMES_PROVIDER_ENV_FORCE_PREFIX, _home_declared_key_env,\n"
-    "            _is_hermes_internal_secret, _is_provider_env_blocklisted, _registry_adapter_secret_env)\n"
-)
-
-
 UPSTREAM_CACHE_SPEC = "profile.prompt_cache_spec = 'anthropic_spec'\n"
 
 
 class RetiredPatchTests(unittest.TestCase):
-    """Only the scrub-module-path, vault-auth-env and version-probe-env patches are recorded; the closed-client and defer-prompt-cache-spec patches stay retired."""
+    """Only the vault-auth-env and version-probe-env patches are recorded; the closed-client, defer-prompt-cache-spec and scrub-module-path patches stay retired."""
 
     def setUp(self) -> None:
         self.upstream = json.loads((PLUGIN / "upstream.json").read_text(encoding="utf-8"))
 
     def test_only_the_recorded_patches_are_present(self) -> None:
         patches = self.upstream["patches"]
-        self.assertEqual([p["id"] for p in patches], ["scrub-module-path", "vault-auth-env", "version-probe-env"])
+        self.assertEqual([p["id"] for p in patches], ["vault-auth-env", "version-probe-env"])
         for patch in patches:
             self.assertEqual(patch["files"], ["directsdk_setup.py"])
         vendored = {
@@ -84,9 +80,8 @@ class RetiredPatchTests(unittest.TestCase):
     def test_removing_the_patch_blocks_restores_the_upstream_bytes(self) -> None:
         text = (PLUGIN / "directsdk_setup.py").read_text(encoding="utf-8")
         restored = text
-        # The other two patches only add lines, so their blocks restore to nothing.
-        for patch, upstream in (("scrub-module-path", UPSTREAM_SCRUB_IMPORT), ("vault-auth-env", ""),
-                                ("version-probe-env", "")):
+        # Both patches only add lines, so their blocks restore to nothing.
+        for patch, upstream in (("vault-auth-env", ""), ("version-probe-env", "")):
             block = re.compile(
                 rf"^[^\n]*hermes-fleet patch: {patch}\n.*?^[^\n]*end hermes-fleet patch: {patch}\n", re.S | re.M)
             restored, count = block.subn(lambda _m, upstream=upstream: upstream, restored, count=1)
@@ -109,6 +104,9 @@ class RetiredPatchTests(unittest.TestCase):
             if "tests" in path.parts or path.name == "directsdk_setup.py":
                 continue
             self.assertNotIn("hermes-fleet patch", path.read_text(encoding="utf-8"), path.name)
+        setup = (PLUGIN / "directsdk_setup.py").read_text(encoding="utf-8")
+        self.assertEqual(sorted(set(re.findall(r"(?<!end )hermes-fleet patch: ([\w-]+)", setup))),
+                         ["vault-auth-env", "version-probe-env"])
 
     def test_a_client_keeps_accepting_calls_after_close(self) -> None:
         sdk = _load_directsdk()

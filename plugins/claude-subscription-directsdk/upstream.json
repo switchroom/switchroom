@@ -18,7 +18,7 @@
     "concurrency.py": "bf8085bc39432c783c7f38ba163161c77f92f9a8e163754b9a381d8be82aa1b4",
     "conftest.py": "297e44337b4b865a13201eacf92d1b12048611bdcbc8077ee08d105fa24b3b78",
     "directsdk.py": "5f03c97c5c6a12e54c991b534e5afdfb03e1ceb3eb1b4d4d12b474f246ddc4d9",
-    "directsdk_setup.py": "24269fc100a9a41dafa723fbe432a4ae95fff9d6efd701d123fe2a1922c9c7ab",
+    "directsdk_setup.py": "8e89f7bbf74b711dd2ff6b2442009ebb3e59cb10850e7831c8a8d0f40aa3f303",
     "evals/ci.sh": "ecad02f40cb2c900dcf1bbb73c8c9525121d6bbf92acf83f447354e462eb8edd",
     "evals/directsdk_admission.py": "a7db470c314dfe3237a5f536ef9c5064fe8c619cdc16665f0d06ddf2481f4c13",
     "evals/directsdk_cache_wire.py": "45efe1bf80e92a4a1fd3550ee9d13f1fa7a041659f01aa868ee989df68a4985d",
@@ -204,14 +204,6 @@
     "tests/test_windows_no_window.py": "d1177e8c5831624fc7df198f319e85a4b508429ec981d5283dd07aa8cb7ae4df"
   },
   "patches": [
-    {
-      "id": "scrub-module-path",
-      "description": "Core moved its child-env spawn policy from tools.environments.local_env_policy to terminal_backends.local_env_policy; the old import then failed and the scrub in scrub_hermes_internal_env fell open, so Claude Code children inherited the Hermes environment. It now tries terminal_backends.local_env_policy first and falls back to the old path. One marked block in directsdk_setup.py; replacing it with the three upstream lines (try, the tools.environments import, its name list) restores the upstream bytes (upstream_files_sha256).",
-      "files": [
-        "directsdk_setup.py"
-      ],
-      "upstream_candidate": true
-    },
     {
       "id": "vault-auth-env",
       "description": "drop_api_credentials removed only the service-account bootstrap tokens, so 1Password's Connect login (OP_CONNECT_HOST, OP_CONNECT_TOKEN) and op signin sessions (OP_SESSION, OP_SESSION_<account>) reached every Claude Code child. Core strips the same names from its own children (_is_op_vault_auth in terminal_backends/local_env_policy.py). One marked block in drop_api_credentials that only adds lines; deleting it restores the upstream bytes.",
