@@ -378,8 +378,7 @@ class SendCostScenarios(unittest.TestCase):
         self.reporter.flush()
 
     def note(self, body):
-        self.native(lambda conn: native.kb.add_comment(conn, self.task_id, "worker", body, human_checkpoint=True,
-                                                       request_id=str(uuid.uuid4())))
+        self.native(lambda conn: self.fixture.checkpoint(conn, self.task_id, "worker", body))
         self.report()
 
     def test_a_reported_lifecycle_costs_at_most_seven_requests_per_applied_write(self):
