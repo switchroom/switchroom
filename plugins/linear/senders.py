@@ -4,11 +4,14 @@ A refused input ends here. Its words are never passed on: not to a model turn, a
 another agent or a log, and not later as background on the issue (``readable``). At most the operator's own fixed ``refusal_message`` goes back, once per Agent Session."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 from . import diag
 from .api import LinearError, RateLimited
 
+MANAGED_DIR = "/etc/hermes"  # Hermes' managed config, unless the launch environment names another folder
 REFUSAL_LIMIT = 2000  # characters of the operator's refusal message
 UNOWNED_WAIT_S = 600.0  # this app's own delegation waits this long for its work to be linked here
 
@@ -26,17 +29,27 @@ class Unlinked(LinearError):
 
 def _pinned() -> Any:
     """The list an administrator pinned in Hermes' managed config, which the agent cannot edit, or None. It
-    beats the environment, which the agent can set. A managed file that cannot be read raises (retryable)."""
-    from hermes_cli.managed_scope import load_managed_config
+    beats everything the agent can set. The file is read here, not through Core's reader: settings an agent's
+    own ``.env`` can carry (a config backend, the test flag) make that one report an empty managed config.
+    ``HERMES_MANAGED_DIR`` is safe to follow, since Core takes it from the launch environment only. Any doubt
+    about the file raises (retryable)."""
+    from hermes_yaml import safe_load
+    path = Path(os.environ.get("HERMES_MANAGED_DIR", "").strip() or MANAGED_DIR) / "config.yaml"
     try:
-        value: Any = load_managed_config(strict=True)
+        value: Any = safe_load(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except Exception as exc:
         raise LinearError("The managed Linear sender allowlist could not be read") from exc
-    for key in ("platforms", "linear"):
-        value = value.get(key) if isinstance(value, dict) else None
-    if not isinstance(value, dict) or "allowed_users" not in value:
-        return None
-    return [] if value["allowed_users"] is None else value["allowed_users"]
+    for key in ("platforms", "linear", "allowed_users"):
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise LinearError("The managed Linear sender allowlist could not be read")
+        if key not in value:
+            return None
+        value = value[key]
+    return [] if value is None else value
 
 
 def configured() -> set[str]:
