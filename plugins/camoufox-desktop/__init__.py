@@ -170,14 +170,29 @@ def _maybe_dock(published: Optional[dict[str, str]] = None) -> None:
     logger.info("camoufox-desktop: dock icon %s", result)
 
 
+def _maybe_fenced(tool_name: Any) -> bool:
+    """By name alone, when the real check failed: could this call type over a human? Errs towards yes."""
+    name = str(tool_name or "")
+    return name == "browser_vault" or name in CAMOFOX_TOOLS or (
+        name.startswith("browser_") and name not in CHROMIUM_TOOLS)
+
+
 def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
-    if session_id and task_id:
-        with _lock:
-            _task_of[session_id] = task_id
-    if tool_name == "screen_handoff" and isinstance(args, dict) and args.get("action") == "link":
-        _mark_waiting(session_id)
-        return None
-    if not _is_fenced(tool_name, args):
+    try:
+        if session_id and task_id:
+            with _lock:
+                _task_of[session_id] = task_id
+        if tool_name == "screen_handoff" and isinstance(args, dict) and args.get("action") == "link":
+            _mark_waiting(session_id)
+            return None
+        fenced = _is_fenced(tool_name, args)
+    except Exception as exc:  # noqa: BLE001 - never escape to core; fail closed for a browser tool
+        if not _maybe_fenced(tool_name):
+            logger.warning("camoufox-desktop: pre_tool_call bookkeeping failed: %s", exc)
+            return None
+        logger.error("camoufox-desktop: pre_tool_call fence check failed, browser tool refused: %s", exc)
+        return _unknown_control(exc)
+    if not fenced:
         return None
     try:
         lease, runtime = camoufox_local.bot_desktop("lease"), camoufox_local.bot_desktop("runtime")

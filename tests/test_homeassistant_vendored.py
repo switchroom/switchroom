@@ -1,4 +1,4 @@
-"""The Home Assistant platform plugin is vendored unmodified and mounted, never baked."""
+"""The Home Assistant platform plugin is the official catalog copy, vendored unmodified and mounted, never baked."""
 
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ PLUGIN = ROOT / "plugins" / "homeassistant"
 class VendoredHomeAssistantTests(unittest.TestCase):
     def test_plugin_is_vendored_unmodified(self) -> None:
         upstream = json.loads((PLUGIN / "UPSTREAM.json").read_text(encoding="utf-8"))
-        self.assertEqual(upstream["repository"], "https://github.com/NousResearch/hermes-homeassistant.git")
+        self.assertEqual(upstream["repository"], "https://github.com/NousResearch/hermes-official-plugins.git")
+        self.assertEqual(upstream["path"], "homeassistant")
         self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
-        self.assertEqual(upstream["version"], "2.0.1")
+        self.assertEqual(upstream["version"], "2.0.6")
         self.assertEqual(upstream["patches"], [])
         self.assertEqual(upstream["license"], "MIT")
         on_disk = sorted(p.name for p in PLUGIN.iterdir() if p.is_file())
@@ -26,7 +27,7 @@ class VendoredHomeAssistantTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(hashlib.sha256((PLUGIN / name).read_bytes()).hexdigest(), digest)
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn("version: 2.0.1", manifest)
+        self.assertIn("version: 2.0.6", manifest)
         # A platform adapter: deployment mounts it under plugins/platforms/ so it loads as built-in
         # code (in-process under plugins.isolation: host) and core scrubs its declared secrets.
         self.assertIn("kind: platform", manifest)
