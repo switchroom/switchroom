@@ -295,6 +295,12 @@ def drop_api_credentials(env):
     """Drop, in place, what Claude Code must not inherit from Hermes: API keys and secret-source bootstrap tokens."""
     for key in (*API_CREDENTIAL_ENV, *secret_source_bootstrap_env()):
         env.pop(key, None)
+    # hermes-fleet patch: vault-auth-env
+    # 1Password's other ways into the vault: the Connect server login and `op signin` sessions.
+    for key in list(env):
+        if key.upper() in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SESSION") or key.upper().startswith("OP_SESSION_"):
+            del env[key]
+    # end hermes-fleet patch: vault-auth-env
     return env
 
 

@@ -236,9 +236,25 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.runtime.touched, 0)
         self.assertIsNone(self.plugin.pre_tool_call("terminal", {"command": "ls"}, session_id="s1"))
 
-    def test_no_bot_desktop_support_means_no_fence(self):
-        with mock.patch.dict(sys.modules, {"tools.bot_desktop": None}):
+    def test_an_unimportable_lease_fails_closed(self):
+        with mock.patch.dict(sys.modules, {"bots": None, "bots.desktop": None, "tools.bot_desktop": None}):
+            with self.assertLogs(level="ERROR"):
+                blocked = self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1")
+            self.assertEqual(blocked["action"], "block")
+            self.assertEqual(json.loads(blocked["message"])["code"], "screen_control_unknown")
+            self.assertIsNone(self.plugin.pre_tool_call("terminal", {"command": "ls"}, session_id="s1"))
+            self.assertIsNone(self.plugin.pre_tool_call("browser_exec", {}, session_id="s1"))
+
+    def test_the_fence_reads_the_lease_at_its_current_core_path(self):
+        desktop = types.ModuleType("bots.desktop")
+        desktop.lease, desktop.runtime = self.lease, self.runtime
+        bots = types.ModuleType("bots")
+        bots.desktop = desktop
+        with mock.patch.dict(sys.modules, {"bots": bots, "bots.desktop": desktop, "tools.bot_desktop": None}):
             self.assertIsNone(self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1"))
+            self.lease.take_over()
+            blocked = self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1")
+        self.assertEqual(json.loads(blocked["message"])["code"], "human_has_control")
 
     def test_a_key_unreadable_at_register_is_picked_up_on_the_next_call(self):
         key_file = self.home / "camofox-browser" / "access-key"

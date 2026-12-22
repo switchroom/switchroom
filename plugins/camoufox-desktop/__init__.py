@@ -170,20 +170,29 @@ def _maybe_dock(published: Optional[dict[str, str]] = None) -> None:
     logger.info("camoufox-desktop: dock icon %s", result)
 
 
-def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
+def _desktop_modules() -> tuple[Any, Any]:
+    """Core's ``(lease, runtime)``, at their current path or the one before the move to ``bots``."""
     try:
-        if session_id and task_id:
-            with _lock:
-                _task_of[session_id] = task_id
-        if tool_name == "screen_handoff" and isinstance(args, dict) and args.get("action") == "link":
-            _mark_waiting(session_id)
-            return None
-        if not _is_fenced(tool_name, args):
-            return None
+        from bots.desktop import lease, runtime
+    except ImportError:
         from tools.bot_desktop import lease, runtime
-    except Exception as exc:  # noqa: BLE001 - no Bot Desktop support here: nobody can take over
-        logger.warning("camoufox-desktop: pre_tool_call: %s", exc)
+    return lease, runtime
+
+
+def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
+    if session_id and task_id:
+        with _lock:
+            _task_of[session_id] = task_id
+    if tool_name == "screen_handoff" and isinstance(args, dict) and args.get("action") == "link":
+        _mark_waiting(session_id)
         return None
+    if not _is_fenced(tool_name, args):
+        return None
+    try:
+        lease, runtime = _desktop_modules()
+    except Exception as exc:  # noqa: BLE001 - fail closed: core moved or broke the lease, so a human may hold it
+        logger.error("camoufox-desktop: Bot Desktop lease unavailable, browser tools refused: %s", exc)
+        return _unknown_control(exc)
     try:
         started = time.monotonic()
         screen_was_up = bool(_published_env().get("DISPLAY"))
@@ -200,9 +209,7 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
         return _block("human_has_control", str(exc))
     except Exception as exc:  # noqa: BLE001 - fail closed: the agent must not type over a human
         logger.warning("camoufox-desktop: lease check failed: %s", exc)
-        return _block("screen_control_unknown",
-                      f"Could not confirm that the agent holds the Bot Desktop ({exc}); not acting. "
-                      "Use browser_exec, or ask the human to check the Bot Screen.")
+        return _unknown_control(exc)
     try:
         runtime.touch_activity()
         _maybe_dock(_published_env())
@@ -213,6 +220,12 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
 
 def _block(code: str, error: str) -> dict:
     return {"action": "block", "message": json.dumps({"success": False, "code": code, "error": error})}
+
+
+def _unknown_control(exc: Exception) -> dict:
+    return _block("screen_control_unknown",
+                  f"Could not confirm that the agent holds the Bot Desktop ({exc}); not acting. "
+                  "Use browser_exec, or ask the human to check the Bot Screen.")
 
 
 def _retry_access_key() -> None:
