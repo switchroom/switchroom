@@ -344,7 +344,10 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         """An agent only its owner may instruct: its own delegations name nobody and must keep working, from
         In Progress to Done, while a stranger's Stop on the same work is refused with no effect."""
         from hermes_fleet_linear_plugin import senders
-        self.enterContext(patch.object(senders, "configured", lambda: {USER}))
+        self.enterContext(patch.object(senders, "configured", senders.configured_real))  # Core's own config reader
+        config = self.home / "config.yaml"
+        config.write_text(config.read_text().replace("    enabled: true\n", f"    enabled: true\n    allowed_users: [{USER}]\n", 1))
+        self.assertEqual(senders.configured(), {USER})
         self.bridge.native_ingress = None  # the reporting service's own route; the adapter shares the rule
         task_id = self.work_on()
         def deliver(delivery_id, event):

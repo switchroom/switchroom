@@ -266,10 +266,8 @@ class BoundLinearAPI(LinearAPI):
         self._scoped(issue, issue_id)
         return self._allowed_authors(comments)
     def _allowed_authors(self, items):
-        if self.specialist_scope is not None:
-            allowed = set(self.specialist_scope["allowed_requester_ids"]) | {self.viewer_id()}
-            items = [item for item in items if item.get("user_id") in allowed]
-        return items
+        from . import senders
+        return senders.readable(items, own=self.viewer_id(), scope=self.specialist_scope)
     def _mutation_issue(self, issue_id):
         issue = self.issue(issue_id)
         if not isinstance(issue_id, str) or not issue_id.strip() or issue.get("id") != issue_id:

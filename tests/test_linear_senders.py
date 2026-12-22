@@ -52,8 +52,14 @@ class SenderTests(unittest.TestCase):
         module.load_config_readonly = lambda: self.config
         package = types.ModuleType("hermes_cli")
         package.config = module
+        shared = types.ModuleType("gateway.platforms._shared")  # Core's helpers; the real ones run in the scenarios
+        shared.platform_gate_env = lambda name: os.environ.get(name, "").strip()
+        shared.decode_json_list_literal = lambda raw: json.loads(raw) if isinstance(raw, str) and raw[:1] == "[" else raw
+        gateway, platforms = types.ModuleType("gateway"), types.ModuleType("gateway.platforms")
+        gateway.platforms, platforms._shared = platforms, shared
         environment = {key: value for key, value in os.environ.items() if key != "LINEAR_ALLOWED_USERS"}
-        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module}),
+        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "gateway": gateway,
+                                                  "gateway.platforms": platforms, "gateway.platforms._shared": shared}),
                         patch.dict(os.environ, environment, clear=True),
                         patch.object(senders, "configured", senders.configured_real)):
             patcher.start()
@@ -137,6 +143,8 @@ class SenderTests(unittest.TestCase):
             with self.assertRaises(LinearError) as raised:  # unreadable: the input waits, never passes, never lost
                 allowed()
             self.assertTrue(raised.exception.retryable)
+        self.config = {"platforms": {"linear": {"allowed_users": json.dumps([USER])}}}  # as `hermes config set` writes it
+        self.assertEqual((allowed(), allowed(STRANGER)), (True, False))
         self.config = {"platforms": {"linear": {"enabled": False, "allowed_users": ["*"]}}}  # read with the platform off
         self.assertTrue(allowed(STRANGER))
         self.assertFalse(allowed(VIEWER))  # never this agent's own app, whatever the list says
@@ -207,7 +215,9 @@ class SenderTests(unittest.TestCase):
                         self.assertEqual(self.row("d1"), ("imported", 1))  # final: no retry
                         self.assert_no_effect(bridge)
                         [reply] = self.replies()
-                        self.assertEqual((reply["content"]["type"], reply["content"]["body"]), ("response", REPLY))
+                        # Only the person who opened the session may end it.
+                        self.assertEqual((reply["content"]["type"], reply["content"]["body"]),
+                                         ("response" if action == "created" else "thought", REPLY))
                         [line] = [line for line in logs.output if "sender_not_allowed" in line]
                         self.assertIn(f"kind={signal or action}", line)
                         text = "\n".join(logs.output)
@@ -270,14 +280,67 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(len(self.replies()), 1)
         self.assertTrue(event)
 
-    def test_a_reply_in_the_session_live_work_reports_to_does_not_close_it(self):
+    def test_a_refused_person_never_ends_someone_elses_open_session(self):
+        def reply(opener=USER, *, answered=False, task=None):
+            self.setUp()
+            bridge = self.bridge()
+            event = self.event(action="prompted")
+            event["agentSession"].update(creatorId=opener, creator={"id": opener})
+            if answered:
+                bridge.store.enqueue("activity", {"issue_id": ISSUE, "session_id": SESSION, "unlinked_content": True,
+                    "content_action": True, "content": {"type": "response", "body": "Answered."}}, at=0)
+                with bridge.store._tx() as db:
+                    db.execute("UPDATE outbox SET state='sent', hold_reason=NULL")
+            if task:
+                bridge.store.bind_native(ISSUE, "task-1", "synthetic", "default", owner_ref=SESSION, at=0)
+            with patch.object(bridge, "pump_kanban"), patch.object(bridge, "recheck"), patch.object(bridge, "_recover_stops"), \
+                    patch.object(bridge, "_native_task", lambda _issue: (None, types.SimpleNamespace(status=task))), \
+                    patch.object(bridge, "_session_completion_pending", lambda _row: False), patch.object(bridge, "flush"):
+                self.deliver(bridge, "d1", event)
+            [sent] = self.replies()
+            self.assertEqual(self.kanban.comments, [])
+            return sent["content"]["type"]
+        self.assertEqual(reply(), "thought")  # their open conversation or question
+        self.assertEqual(reply(answered=True), "response")  # already answered: end it again, or it says "Thinking..."
+        self.assertEqual(reply(STRANGER), "response")  # the refused person's own session
+        self.assertEqual(reply(task="running"), "thought")
+        self.assertEqual(reply(answered=True, task="running"), "thought")
+        self.assertEqual(reply(answered=True, task="done"), "response")
+
+    def test_refused_words_never_come_back_as_background_on_the_issue(self):
+        """A refused @mention stays on the issue as a comment; an allowed person then delegates that issue."""
+        def comment(body, user, at):
+            return {"id": f"comment-{at}", "body": body, "createdAt": f"2026-01-01T00:00:0{at}Z", "user": user and {"id": user, "name": "N"}}
+        self.authority.comments[ISSUE] = [comment("Use the blue one", USER, 1), comment(SECRET_WORDS, STRANGER, 2),
+                                          comment("Agent note", VIEWER, 3), comment(SECRET_WORDS, None, 4)]
+        self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
+        bridge = self.bridge(platform=False)
+        self.deliver(bridge, "d1", self.event())
+        self.assert_no_effect(bridge)
+        self.assertEqual([c["body"] for c in bridge.api.issue_progress(ISSUE)["comments"]], ["Use the blue one", "Agent note"])
+        event = self.event(USER, session="session-2", body="Do it")
+        self.deliver(bridge, "d2", event)
+        [task] = self.kanban.creates
+        self.assertIn("Use the blue one", task["body"])
+        self.assertNotIn("PINEAPPLE", json.dumps(self.kanban.creates) + self.stored())
+        good, self.config = self.config, FailedRead(self.config)
+        with self.assertRaises(LinearError):  # an unreadable list shows nobody's words
+            bridge.api.issue_thread(ISSUE)
+        self.config = {"platforms": {"linear": {"allowed_users": ["*"]}}}
+        self.assertEqual(len(bridge.api.issue_thread(ISSUE)), 4)
+
+    def test_an_odd_typed_refused_input_is_consumed_and_never_blocks_the_inbox(self):
         bridge = self.bridge()
-        bridge.store.bind_native(ISSUE, "task-1", "synthetic", "default", owner_ref=SESSION, at=0)
-        with patch.object(bridge, "pump_kanban"), patch.object(bridge, "recheck"), patch.object(bridge, "_recover_stops"):
-            self.deliver(bridge, "d1", self.event(action="prompted"))
-        [reply] = self.replies()
-        self.assertEqual(reply["content"]["type"], "thought")
-        self.assertEqual(self.kanban.comments, [])
+        for number, change in enumerate(({"agentActivity": "x"}, {"agentActivity": ["x"]}, {"agentSession": "x"},
+                                         {"agentSession": ["x"]}, {"agentSession": {"id": SESSION, "issue": "x", "creatorId": STRANGER}},
+                                         {"agentSession": {"id": 7, "issue": {"id": ["x"]}, "creatorId": STRANGER}})):
+            for action in ("created", "prompted"):
+                delivery = f"odd-{number}-{action}"
+                self.deliver(bridge, delivery, {**self.event(action=action), **change})
+                self.assertEqual(self.row(delivery), ("imported", 1), delivery)
+        self.assertNotIn("PINEAPPLE", self.stored())
+        self.deliver(bridge, "good", self.event(USER, session="session-2"))
+        self.assertIn("good", self.routed)
 
     # -- people and the agent's own work pass ------------------------------
     def test_an_allowed_person_and_this_apps_own_tracked_work_pass(self):
@@ -316,8 +379,11 @@ class SenderTests(unittest.TestCase):
         bridge.store.bind_native(ISSUE, "task-1", "synthetic", "default", owner_ref="chat", at=0)
         event = self.event(STRANGER)
         event["agentSession"].update(creator=None, creatorId=None)
-        with self.assertRaises(senders.SenderRefused):
-            bridge._specialist_session_event(event, ISSUE, SESSION)
+        event.update(self.event(None, first=VIEWER))
+        self.authority.sessions[SESSION]["creator"] = {"id": STRANGER}
+        self.deliver(bridge, "d1", event)
+        self.assertEqual((self.row("d1"), len(self.replies())), (("imported", 1), 1))
+        self.assertEqual((self.kanban.creates, self.kanban.comments), ([], []))
 
     def test_an_unreadable_list_holds_the_input_until_it_reads_again(self):
         good, self.config = self.config, FailedRead(self.config)

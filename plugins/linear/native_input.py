@@ -98,7 +98,8 @@ class NativeInput:
     def channel_context(self):
         lines = [f"Linear issue: {self.issue_id}", f"Agent Session: {self.session_id}"]
         if self.source == "mention":
-            lines.append("This session started from an @mention in a Linear comment; the message is that comment. "
+            lines.append("This session started from an @mention in a Linear comment; the message is that comment, "
+                         "unless it says someone else wrote it. "
                          "If it asks a question, answer it in this thread. Start or change work only when the "
                          "comment asks for work.")
         elif self.source == "delegation":

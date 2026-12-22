@@ -285,7 +285,7 @@ class BridgePathTests(DiagCase):
         inbox = Path(tempfile.mkdtemp(dir=self.enterContext(tempfile.TemporaryDirectory()))) / "ingress.db"
         route = Route("agent-a", "alpha", "/webhook/alpha", inbox.parent / "unused", inbox)
         event = {"type": "AgentSessionEvent", "action": "created", "webhookId": "evt-1",
-                 "agentSession": {"id": "sess-1", "issue": {"id": ISSUE}}}
+                 "agentSession": {"id": "sess-1", "creatorId": "person-1", "issue": {"id": ISSUE}}}
         IngressStore(inbox).enqueue(route, "evt-1", json.dumps(event).encode())
         calls, outcomes = [], [True, True, LinearError("receiver interrupted"), True, True]
         def native(delivery):

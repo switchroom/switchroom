@@ -681,7 +681,7 @@ class NativeFrontdoorTests(unittest.TestCase):
             plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
             event = {"type": "AgentSessionEvent", "action": "prompted", "createdAt": "2026-12-05T12:15:05Z",
                      "agentSession": {"id": "session-1", "issue": {"id": "issue-1", "identifier": "ABC-1"}},
-                     "agentActivity": {"id": "activity-1", "content": {"body": "Status?"}}}
+                     "agentActivity": {"id": "activity-1", "userId": "person-1", "content": {"body": "Status?"}}}
             producer.enqueue(Route("default", "default", "/unused", self.home / "unused-secret", inbox),
                              "session-event-1", json.dumps(event).encode())
             until = time.monotonic() + 10

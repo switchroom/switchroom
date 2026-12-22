@@ -810,7 +810,10 @@ enabled. The list is `LINEAR_ALLOWED_USERS`, else `platforms.linear.allowed_user
 workspace, no list means nobody, and `specialist_scope.allowed_requester_ids` narrows it further. A
 delegation, message or Stop from anyone else has no effect and is consumed once, logged by type only
 (`session.admit refused sender_not_allowed`): its words reach no model turn, session, memory, task, other
-agent or log. A list that cannot be read holds the input for a retry. A follow-up is judged by its own author, never by
+agent or log, and comments or session messages by anyone not on the list are left out of the issue background
+a task or a chat gets. An issue's own title and description are read whoever wrote them, because an allowed
+person chose to delegate it. Before this rule, people let in only by `GATEWAY_ALLOWED_USERS` or a pairing
+could also use Linear: add their Linear user ids to the list. A list that cannot be read holds the input for a retry. A follow-up is judged by its own author, never by
 who opened the session, and a delegation whose first activity has another author is refused. The app's own
 delegation has no creator and names this app (`identity.viewer_id`) as recipient and author; it is accepted
 when its issue's work is tracked here, and otherwise refused after ten minutes unless the list is `*`. A
@@ -818,7 +821,7 @@ session with no creator and any other author, or none, is always refused. Core's
 
 The optional `refusal_message` setting (Markdown, at most 2,000 characters) is posted back to a refused
 person as that session's reply: the same fixed text, once per Agent Session, with no model run, task or
-status change. Without it, or when Linear does not name the sender, the refusal is silent.
+status change. It ends the session only when that person opened it or it was already answered. Without it, or when Linear does not name the sender, the refusal is silent.
 
 A delegation starts its one task under the same one-owner rule as chat: ensure the task with
 the `linear:<issue_id>` key, bind it, adopt the session and post a fixed thought. A new human
