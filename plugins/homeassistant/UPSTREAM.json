@@ -1,11 +1,11 @@
 {
-  "commit": "ba30cb0cf86c52bdb5cde98974bc062e97966529",
+  "commit": "f8af18119e300bcc4bc6afaa49058ece21fc52d2",
   "files_sha256": {
     "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
-    "__init__.py": "646ca7f4f011e4db996f1590c187ee4e2fc6e6acc9b3b0b29494be137d809cdb",
-    "adapter.py": "05f3826c09297216694b5c4ae11f7daadfc95660e1d58068b085bcbb127accf1",
-    "plugin.yaml": "7a3655acde9c602acac819db47d9cb9e3124728d495dc8e15dd40171b7c51618",
-    "tools.py": "05c0a2fd04a5746f360393b9d765d473c17e253a695a83c110d3936495416916"
+    "__init__.py": "f158869159a528228ed2ae3ebd78e860efbbed3e51279f13389fc1ab3b42d7c2",
+    "adapter.py": "d8f3c162dbd172b46113ec859147c69e590c60e672347d69682699e49692f792",
+    "plugin.yaml": "e60502688cab39df9b8d8ea57e3f61d1784444761df89a7d569222b46bce9384",
+    "tools.py": "2508ceed997854f8d28e0beb266ed71d9bddf6a7341a8689cb88033746ec88ab"
   },
   "license": "MIT",
   "license_file": "LICENSE",
@@ -17,8 +17,8 @@
     "tests/"
   ],
   "patches": [],
-  "path": ".",
-  "repository": "https://github.com/NousResearch/hermes-homeassistant.git",
-  "tree": "ffd07f9681a920fa872fd72089307fe6189ba121",
-  "version": "2.0.1"
+  "path": "homeassistant",
+  "repository": "https://github.com/NousResearch/hermes-official-plugins.git",
+  "tree": "92717b981614e83e668d021cfc0da928d4ed17c4",
+  "version": "2.0.6"
 }

@@ -1026,7 +1026,6 @@ class NativeBridgeScenarios(unittest.TestCase):
         return clock, remote, reporter, task_id
 
     def test_checkpoint_and_blocker_each_appear_once_in_the_issue_thread(self):
-        import uuid
         for session_owned in (True, False):
             with self.subTest(session_owned=session_owned):
                 fixture = self.session_reporting_fixture if session_owned else self.reporting_fixture
@@ -1036,7 +1035,7 @@ class NativeBridgeScenarios(unittest.TestCase):
                 reporter.flush()
                 checkpoint = "**Progress**\n\nThe cause is fixed on a branch.\n\nNext: independent review."
                 with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
-                    kb.add_comment(conn, task_id, "worker", checkpoint, human_checkpoint=True, request_id=str(uuid.uuid4()))
+                    self.checkpoint(conn, task_id, "worker", checkpoint)
                 reporter.pump_kanban()
                 reporter.flush()
                 self.assertEqual(sum(checkpoint == body for body in remote.bodies(ISSUE)), 1)
@@ -1081,7 +1080,6 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertEqual(sum("Review requested" in c["body"] for c in remote.comments), 1)
 
     def test_live_session_keeps_pm_milestones_on_issue_without_heartbeat_noise(self):
-        import uuid
         clock, remote, reporter, task_id = self.session_reporting_fixture("pm-milestones")
         self.native_progress(clock, task_id)
         reporter.pump_kanban()
@@ -1093,11 +1091,8 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertFalse(any("Checkpoint B remains absent" in c["body"] for c in remote.comments))
 
         body = "**Progress**\n\nFound the cause and corrected the reply routing.\n\nNext: independent review. No decision is needed."
-        request_id = str(uuid.uuid4())
         with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
-            comment_id = kb.add_comment(conn, task_id, "worker", body, human_checkpoint=True, request_id=request_id)
-            self.assertEqual(kb.add_comment(conn, task_id, "worker", body, human_checkpoint=True,
-                                            request_id=request_id), comment_id)
+            self.checkpoint(conn, task_id, "worker", body)
         reporter.pump_kanban()
         reporter.flush()
         self.assertEqual(sum(c["body"] == body for c in remote.comments), 1)
@@ -2172,11 +2167,10 @@ class NativeBridgeScenarios(unittest.TestCase):
 
     def plan_update(self, clock, reporter, task_id, section, *, author="default", checkpoint=False):
         """The worker's plan update: an ordinary native comment, so chat subscribers are not pinged."""
-        import uuid
         clock.now += 1
         with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
             if checkpoint:
-                kb.add_comment(conn, task_id, author, section, human_checkpoint=True, request_id=str(uuid.uuid4()))
+                self.checkpoint(conn, task_id, author, section)
             else:
                 kb.add_comment(conn, task_id, author, section)
         reporter.pump_kanban()
@@ -2336,15 +2330,13 @@ class NativeBridgeScenarios(unittest.TestCase):
         # HF-833 (live HF-831): the start plan, then ~14 s later the final plan, a checkpoint and the
         # completion in the same second. The checkpoint's own comment row matched the plan's commented
         # event too, so the plan was refused as ambiguous: no outbox row, the start plan stayed.
-        import uuid
         clock, remote, reporter, task_id = self.plan_fixture("plan-same-second")
         self.plan_update(clock, reporter, task_id, self.PLAN_A)
         self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_A)
         clock.now += 10
         with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
             kb.add_comment(conn, task_id, "default", self.PLAN_C)
-            kb.add_comment(conn, task_id, "default", "**Checks verified**\nBoth checks passed.",
-                           human_checkpoint=True, request_id=str(uuid.uuid4()))
+            self.checkpoint(conn, task_id, "default", "**Checks verified**\nBoth checks passed.")
             self.assertTrue(kb.complete_task(conn, task_id, result="Verified both checks; nothing remains"))
         reporter.pump_kanban()
         clock.now += 10

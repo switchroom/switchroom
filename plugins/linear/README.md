@@ -27,8 +27,6 @@ API is required. The plugin is off in the bare image; the starter overlay
 | `create_issue` with UUIDv4 `id`, `title`, `project` and optional `team` | Create an undelegated issue; optional description/parent. `project` is a project id, exact name (any case) or URL slug; without it the parent's project (and team) is used, else, with `team`, the still-active project this app last filed a new issue into for that team (kept in the plugin store), else the team's only active project (only when every page of the team's projects was read); the reply names the project used. A completed or canceled project is refused before the write, even by exact id. When `start_work` is set and Linear stores the issue under a different team or project than was sent, the issue is returned with `start_held` and no work starts. A team's key or name passed as `project` is read as that team. Only when no default exists is the call refused as `project_required`. The tool schema states each action's required fields up front, so the first call succeeds. The project picks its team: with `team` omitted, or naming a team that does not own the project, the one active project of that name in any team this app can see is used and the reply says which team (`Project 'Fleet QA' is in team HF, not KEN`). Several matches (for example a same-named project in another team) are refused as `ambiguous_project` with `Team / Project` choices, and the reply tells the agent not to guess but to ask the user by team name with `clarify` (there is no per-agent home team to break the tie); no match is refused as `project_required` with the accessible teams and their projects (bounded); an unknown team key is refused as `unknown_team` with the accessible team keys. `project: "none"` (with a team) is the explicit opt-out. The team/project directory is one cached request (10 minutes; a miss refetches a directory older than a minute once). |
 | `create_issue` with `start_work: true` | For a longer outcome asked for in chat: also start one native task on this agent's creation board under the same one-owner rule a Linear assignment uses, queue this app as delegate (human assignee unchanged), let Linear status follow the work, and subscribe the asking chat to native notifications for checkpoints and the result. The task's worker does the work. |
 | `work_on` with `issue` | The same for an existing issue. A bound or linked task is reused and its chat subscription added; repeating the request never starts a second task. |
-| `take_over` with `issue`, UUIDv4 `id` | Take over an issue another agent is delegate for, in one step (see [Take over from another agent](#take-over-from-another-agent)). Asks the other agent over A2A to pause its work and stop being the delegate, then continues here as one task with this app as delegate, or changes nothing and says why. `work_on` refuses an issue delegated elsewhere and points here. |
-| `hand_off` with `issue`, `to`, UUIDv4 `id`, optional `resume` | The owner side of a takeover, called when a configured peer asks over A2A: pause this agent's task for the issue and stop being its delegate, or with `resume: true` lift exactly such a pause and become the delegate again. |
 | `create_issue` or `work_on` with `record_done: true`, `summary`, optional `evidence` links | Link work already finished in chat and close it: the native task is created parked and completed with that evidence in one call, never runnable; verified completion sets Done with the closing summary. Refused when the issue already has native work. |
 | `create_project` with UUIDv4 `id`, `name`, `team` | Create a project. |
 | `link_issue` with `issue`, `related`, `relation` | Relate existing issues. |
@@ -86,7 +84,7 @@ request is the authority, as a delegation is for an assignment: the plugin creat
 parked under the shared `create:<issue>` intent and `linear:<issue>` retry key, links it,
 and admits it against its creation event token. The webhook from this app's own delegation
 finds that admission and starts no second task or worker. Work bound with no Agent Session
-(started from chat, by `take_over` or a `track`/`work_on` link) adopts the session Linear
+(started from chat, or by a `track`/`work_on` link) adopts the session Linear
 opens for it: one thought says this is the work already running, then Started, heartbeats
 and the keepalive post there as activities, while checkpoints stay issue comments. Completion posts one full,
 regular top-level issue comment preserving the worker's supplied result, evidence
@@ -348,97 +346,7 @@ does not satisfy that delivery. Reusing its exact historical acknowledgement gra
 recipient authority. Held uncertain comments require exact readback rather than a duplicate
 publication, and earlier request coordinates and receipts remain intact.
 
-### Take over from another agent
-
-"Take over HF-9 from Atlas" is one `take_over` call on the requesting agent. Two rules hold:
-two agents never run the same issue's work, and nobody running is never silent. When a handover
-can't complete after the owner may have paused, the owner stays paused and the user and the
-Linear issue are told so plainly; nothing resumes it automatically.
-
-1. The requester checks everything it could refuse later (issue open and fully read, its own
-   authorization, executor and board pin) before the owner is asked. While a
-   task for the issue is ready or running here, the owner is never asked: a task from an earlier
-   takeover from the same delegate means the takeover already happened, and any other local work
-   refuses with the owner untouched. An issue with no agent delegate is not a takeover
-   (`not_delegated`: use `work_on`); one delegated to this app is plain `work_on`. A delegate
-   with no `takeover.agents` entry is `takeover_unavailable`, nothing changed. One `take_over` or
-   `resume_owner` per issue runs at a time in a gateway (`takeover_in_progress`).
-2. It sends one A2A message through core's own `a2a_call` tool to the owner's configured peer
-   (`a2a`, a name in core's `a2a_agents`). The message asks the owner to call its `linear` tool
-   `{"action": "hand_off", "issue": "<KEY>", "to": "<this agent's name>", "id": "<uuid>"}` and to
-   reply with that tool's JSON unchanged. It waits at most `wait_seconds` for the answer. An
-   answer that certainly never reached the owner (A2A not set up, unknown peer, auth refused) is
-   `takeover_unavailable`, nothing changed. While an earlier ask to the same owner is still open
-   (its outcome unknown, or it left the owner paused), a retry reuses that request's id, so one
-   resume closes every copy of it.
-3. The owner's `hand_off`, in code. It acts only on an A2A turn whose authenticated peer is the
-   one its `takeover.allow` lists for that `to` name; anything else (its own chat, a Linear
-   thread, another peer, an unlisted name) is refused with nothing changed. A peer's message is
-   input, not authority. It finds its one bound native task for the issue and refuses plainly,
-   changing nothing, when there is none, it already finished, it is waiting on something else
-   (paused, a dependency, review) or it started tasks that are still open. A running or ready
-   task is paused with the plain Kanban `block_task(reason="Paused for a handover to <name>
-   [handoff:<id>]", kind="needs_input")`, and the owner posts its own plain comment on the issue
-   ("Atlas paused its work on HF-9 for a handover to Nova. If Nova doesn't start it, ask Nova to
-   'resume HF-9' ..."), so a pause is never silent even if the requester vanishes. A task already
-   paused for a handover to the same agent counts as paused, never paused twice. It then waits up
-   to 45 seconds for the stopped run's worker to exit, and checks again that no task it started is
-   open (the run row ended and its recorded worker
-   process gone); until then it stays the delegate and answers `paused: true, handed_off: false`.
-   After that it removes itself as the issue's delegate (a direct write, checked by a fresh read),
-   drops its own unsent delegate writes, records that it will not re-add itself, and answers
-   `{"ok": true, "handed_off": true, "paused": true, "issue_id": ..., "request_id": ..., "message": ...}`.
-   A request id it refused or resumed is answered for good: a late copy of it changes nothing.
-   `hand_off` arriving over the plugin's local socket (whose caller context the client supplies)
-   is refused; only the gateway's own A2A turns reach it.
-4. The requester starts only after the owner confirmed the handover AND a fresh Linear read shows
-   the owner is no longer the delegate. It then creates its one native task (whose text says to
-   continue from the owner's progress in the Linear thread), ready, under the same one-owner rule
-   as `work_on`, and queues this app as delegate. A person's routing change or a Stop after the
-   owner was asked refuses the start before anything is created; the owner app's own handover
-   steps (moving the issue to Blocked, removing itself as delegate) do not.
-5. Anything else once the owner may be paused (no answer in time, an answer that is not the
-   tool's strict JSON, an owner that paused but is still the delegate in Linear, a start here that
-   failed) leaves nothing running here and answers `takeover_paused`. The same words are posted
-   as a comment on the issue: "Atlas's work on HF-9 is paused for a handover to Nova that didn't
-   complete. Say 'resume HF-9' to let Atlas continue, or 'take over HF-9' to try again." ("may be
-   paused" when the owner's answer never came.) Taking over again is offered only when a new
-   `take_over` would ask the owner again; on a closed issue it says to reopen first, and when the
-   start here can't be retried (a Stop from Linear, an unconfirmed start) only 'resume HF-9' is
-   offered, and a later `take_over` says the owner may still be paused. If meanwhile someone delegated the issue to
-   another agent, the message says who has it and that Atlas continues only after the issue is
-   delegated back to it and a person says 'resume HF-9'. A task created here whose start failed
-   stays parked; saying 'take over HF-9' again asks the owner again (it is never paused twice)
-   and starts it.
-6. `resume_owner` is the one supported way to let the owner continue. Its target is the issue's
-   delegate when that is a configured peer, else (the owner removed itself) the agent this one
-   last asked to hand the issue over, else (nothing remembered, no delegate) the one agent it is
-   configured to take over from; that memory is cleared once the work starts here. It refuses
-   while this agent runs or ran the work, and carries the id of the handover it reverses. The
-   owner's `hand_off` with `resume: true` (only from that same A2A peer) lifts only a pause for a
-   handover to this agent with the plain `unblock_task`, refuses while the issue is delegated to
-   someone else, and makes itself the delegate again. The owner's own chat can never resume it.
-   An unconfirmed answer is `resume_uncertain`: nothing starts here, and asking again is safe.
-
-Known limits, by design:
-
-- The worker-exit check reads the run's recorded worker PID in the owner's own process
-  namespace; a recycled PID reads as still running (the handover then waits, it never starts early).
-- After a successful takeover the owner's task stays paused on the owner's board. A person
-  resuming it there by hand would run both agents; archive it if that risk matters.
-- The owner recognises a retried handover by the requester's `name` in the pause reason. Give
-  each agent a distinct `takeover.name`.
-- A person's request reaches the owner as A2A text that its model turns into the `hand_off`
-  call; the requester trusts only the tool's strict JSON plus its own fresh Linear read.
-
-The owner's Linear thread shows the pause as "Paused for a handover to <name>. Nothing is needed
-from you ...", never "Waiting on you"; only that exact reason is worded this way.
-
-One `take_over` takes this side's Linear reads before the owner is asked (a 40-second Linear
-deadline), the A2A wait (`wait_seconds`, at most 300) and one start here (a 60-second Linear
-deadline). The chat client's timeout covers that sum.
-
-For a manual takeover, first coordinate with the current owner so its work is paused, then
+To move work from another agent, first coordinate with the current owner so its work is paused, then
 link the existing task or a deliberately created remainder
 on the receiving agent. Read `status` and pass its exact binding revision, delegate ID
 (including null) and issue timestamp to `delegate_self`. Confirm Linear delivery before
@@ -537,7 +445,7 @@ runs. A lost creation reply is reconciled by that key, never by creating again. 
 while the task was being created is applied to it as soon as it is bound.
 
 Previously parked or legacy work is never automatically adopted on upgrade.
-Explicit chat work/takeover uses native controls after inspection; linking reporting alone
+Explicit chat work uses native controls after inspection; linking reporting alone
 never starts, stops or transfers a worker. Use `status`'s verified `native.local.profile` when
 creating local native work rather than guessing from an agent's display name.
 
@@ -564,10 +472,9 @@ as provenance.
 
 A scheduled run may use `status`, `list_projects`, `create_issue` (without `start_work` or `record_done`),
 `add_comment`, `update_description` and `link_issue`. Every other action (`work_on`,
-`take_over`, `resume_owner`, `hand_off`, `track`, `followup`, `delegate_self`,
-`create_project`, or `create_issue` that would start or close work) is refused with
-`cron_scope_refused` before any Linear call; starting, owning or handing over work needs a
-person's chat.
+`track`, `followup`, `delegate_self`, `create_project`, or `create_issue` that would start or
+close work) is refused with `cron_scope_refused` before any Linear call; starting or owning
+work needs a person's chat.
 
 A `no_agent` script runs as a subprocess and has no tool context, so it cannot publish. Make
 it the job's `script` with `no_agent` off instead: its stdout reaches a short agent turn that
@@ -624,16 +531,6 @@ plugins:
           blocked: Blocked
         ingress_database: /opt/data/workspace/linear/ingress.db
         recheck_minutes: 5
-        takeover:                  # optional; without it take_over refuses and changes nothing
-          name: Example-B          # how this agent is named to the agent it takes over from
-          agents:
-            - name: Example-A
-              delegate_id: example-a-app-user-id
-              a2a: example-a       # Example-A's peer name in core's `a2a_agents` config
-              wait_seconds: 120    # how long to wait for Example-A's A2A answer (at most 300)
-          allow:                   # owner side: who may take work over from this agent
-            - name: Example-C      # that agent's takeover.name
-              a2a: example-c       # the peer name its A2A requests authenticate as here
 ```
 
 `token_file` credentials with `path` are also supported. OAuth and token caches remain private
@@ -652,15 +549,7 @@ bound native board ends it no sooner than `tick_seconds`. A done, blocked or tri
 last full pump changed nothing is skipped until the store or its board changes, or for at most
 60 s; running work is always pumped. A `linear` tool call wakes the loop, so its queued writes
 go out at once; other time-based work (a due issue recheck, an outbox retry) can run up to 15 s
-later than before while the loop is idle. `takeover` lists the agents this one may
-[take over from](#take-over-from-another-agent): each entry's `a2a` names that agent's peer in
-core's `a2a_agents` config (the A2A client tools must be available on this agent, and the A2A
-platform on the owner); invalid entries are dropped and logged once (`takeover_unavailable`).
-The older `command` key (a host argv into the owner's container) is no longer read: an entry
-with only `command` is dropped, so replace it with `a2a`. `takeover.allow` is the owner side:
-`hand_off` acts only on an A2A request whose authenticated peer (core's `A2A_PEER_TOKENS` name)
-is the `a2a` listed for the `to` name it carries; without it nobody can take work over from
-this agent.
+later than before while the loop is idle.
 Optional `workspace_projects` maps Linear label names (matched ignoring case) to this profile's
 Hermes project slugs (`hermes project list`), for example `web-app: web-app`. A new
 task for an issue whose labels name exactly one mapped project is created with that project:
