@@ -25,24 +25,30 @@ CORE_PACKAGES = ("tools", "agent", "gateway", "hermes_cli")
 SHIM = re.compile(r"moved to ``([\w.]+)``")
 
 # Modules a plugin may import when present and must survive without.
-OPTIONAL_MISSING = {
-    # claude-subscription-directsdk/directsdk_setup.py: Core moved tools.environments to
-    # terminal_backends, so on the pinned Core the child-env scrub logs a warning and is off.
-    # The plugin is vendored from its upstream with hashed files; the follow-up is tracked on
-    # the card that found it. Remove this entry when the plugin resolves the new path.
-    "tools.environments.local_env_policy",
-}
+OPTIONAL_MISSING: set[str] = set()
 
 
 def module_file(core: Path, dotted: str, _depth: int = 0) -> Path | None:
-    """The file that provides ``dotted``, following Core's generated move shims."""
-    base = core.joinpath(*dotted.split("."))
+    """The file that provides ``dotted``, following Core's generated move shims.
+
+    A shim package (``tools/environments/__init__.py``: "moved to ``terminal_backends``") also
+    serves its old submodules, so ``tools.environments.local_env_policy`` is the moved package's
+    ``local_env_policy``.
+    """
+    parts = dotted.split(".")
+    base = core.joinpath(*parts)
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
         if candidate.is_file():
             moved = SHIM.search(candidate.read_text(encoding="utf-8")[:300])
             if moved and _depth < 4:
                 return module_file(core, moved.group(1), _depth + 1)
             return candidate
+    for cut in range(len(parts) - 1, 0, -1):
+        package = core.joinpath(*parts[:cut], "__init__.py")
+        if package.is_file():
+            moved = SHIM.search(package.read_text(encoding="utf-8")[:300])
+            if moved and _depth < 4:
+                return module_file(core, ".".join([moved.group(1), *parts[cut:]]), _depth + 1)
     return None
 
 
@@ -186,6 +192,19 @@ class PluginCoreImportTests(unittest.TestCase):
         self.assertIn("renamed.py:1: tools.context has no no_such_name", text)
         self.assertNotIn("fine.py", text)
 
+    def test_a_shim_package_serves_its_old_submodules(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp)
+            (core / "tools" / "environments").mkdir(parents=True)
+            (core / "terminal_backends").mkdir()
+            (core / "tools" / "environments" / "__init__.py").write_text(
+                'try:  # Generated shim\n    """``tools.environments`` moved to ``terminal_backends``."""\nfinally:\n    pass\n')
+            (core / "terminal_backends" / "local_env_policy.py").write_text("X = 1\n")
+            self.assertEqual(module_file(core, "tools.environments.local_env_policy"),
+                             core / "terminal_backends" / "local_env_policy.py")
+            self.assertIsNone(module_file(core, "tools.environments.gone"))
+
 
 DIRECTSDK_PROFILE = ROOT / "plugins" / "claude-subscription-directsdk" / "__init__.py"
 
@@ -264,6 +283,49 @@ class DeclaredCacheSpecTests(unittest.TestCase):
             (core / "agent" / "prompt_cache_clock.py").write_text(
                 "from agent.prompt_caching import TTL_SECONDS, declared_cache_spec\n")
             self.assertEqual(cache_spec_seam_problems(core, "anthropic_spec"), [])
+
+
+DIRECTSDK = ROOT / "plugins" / "claude-subscription-directsdk"
+SCRUB_PROBE = r"""
+import importlib.util, json, logging, sys
+core, plugin = sys.argv[1:3]
+sys.path[:0] = [core, plugin]
+warnings = []
+class Record(logging.Handler):
+    def emit(self, record):
+        warnings.append(record.getMessage())
+logging.getLogger().addHandler(Record(logging.WARNING))
+spec = importlib.util.spec_from_file_location("directsdk_setup_scrub_probe", plugin + "/directsdk_setup.py")
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+env = {"GITHUB_TOKEN": "s", "OPENAI_API_KEY": "s", "TELEGRAM_BOT_TOKEN": "s", "SLACK_BOT_TOKEN": "s",
+       "HERMES_CUSTOM_EXAMPLE_API_KEY": "s", "PATH": "/usr/bin", "LANG": "C.UTF-8"}
+print(json.dumps({"env": sorted(setup.scrub_hermes_internal_env(env)), "warnings": warnings,
+                  "unavailable": setup._scrub_unavailable_logged}))
+"""
+
+
+class DirectSDKScrubOnPinnedCoreTests(unittest.TestCase):
+    """The vendored plugin's child-env scrub is live on the pinned Core, not quietly off.
+
+    ``scrub_hermes_internal_env`` imports Core's spawn policy from ``tools.environments.local_env_policy``
+    (upstream bytes; Core's move shim serves it from ``terminal_backends``). If that import ever fails, the plugin
+    logs one warning and hands Hermes' whole environment to every Claude Code child, so this runs the real import
+    against the pinned Core and fails loudly instead.
+    """
+
+    @unittest.skipUnless(SOURCE, "real Agent source is supplied by the integration lane")
+    def test_the_pinned_core_scrub_strips_hermes_credentials(self):
+        import json
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, "-I", "-c", SCRUB_PROBE, str(Path(SOURCE).resolve()), str(DIRECTSDK)],
+                                capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        probe = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertFalse(probe["unavailable"], probe["warnings"])
+        self.assertEqual(probe["warnings"], [])
+        self.assertEqual(probe["env"], ["LANG", "PATH"])
 
 
 if __name__ == "__main__":
