@@ -579,6 +579,17 @@ class ScreenHandoffTests(unittest.TestCase):
         self.assertNotIn("post_gateway_admission", ctx.hooks)
         self.assertIn("browser_tabs", ctx.tools)
 
+    def test_start_up_failure_keeps_the_tool_registered(self):
+        ctx = HandoffCtx()
+        with mock.patch.dict(os.environ, {"CAMOFOX_URL": "http://camofox.invalid"}), \
+                mock.patch.object(self.mod, "standalone_plugin_active", return_value=False), \
+                mock.patch.object(self.plugin, "_published_env", return_value={"DISPLAY": ":1"}), \
+                mock.patch.object(self.plugin, "_start_checkpointer", side_effect=RuntimeError("boom")), \
+                self.assertLogs(self.plugin.logger.name, level="WARNING"):
+            self.plugin.register(ctx)
+        self.assertIn("screen_handoff", ctx.tools)
+        self.assertIn("post_gateway_admission", ctx.hooks)
+
     def test_standalone_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             mounted, absent = Path(tmp) / "screen-handoff", Path(tmp) / "missing"
