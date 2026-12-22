@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "slack-threads"
 CONTRACT = ROOT / "contracts" / "plugins.json"
 
-CHANNEL, USER = "C0TEST00001", "U0TEST00001"
+CHANNEL, USER, BOT = "C0TEST00001", "U0TEST00001", "U0TESTBOT01"
 ROOT_TS, REPLY_TS = "1791945028.574289", "1792391525.282089"
 ROOT_TEXT = "review this email and draft a recommendation"
 
@@ -78,12 +78,14 @@ class MiddlewareTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def run_middleware(self, body):
+    def run_middleware(self, body, context=None, channels=None):
         calls = []
         async def next_():
             calls.append(True)
             return "passed"
-        result = asyncio.run(plugin.drop_thread_parent_bookkeeping(body, next_))
+        settings = {} if channels is None else {"thread_participation_channels": channels}
+        with mock.patch.object(plugin, "_settings", return_value=settings):
+            result = asyncio.run(plugin.drop_thread_parent_bookkeeping(body, next_, context))
         return result, calls
 
     def test_bookkeeping_is_acknowledged_without_reaching_a_listener(self):
@@ -100,6 +102,41 @@ class MiddlewareTests(unittest.TestCase):
                 self.assertLogs(plugin.logger, "WARNING"):
             self.assertEqual(self.run_middleware({"event": parent_changed()}), ("passed", [True]))
 
+    def reply(self, text="sounds good", channel="C0ELSEWHERE", channel_type="channel", **extra):
+        event = {"type": "message", "user": USER, "text": text, "channel": channel, "channel_type": channel_type,
+                 "ts": REPLY_TS, "thread_ts": ROOT_TS}
+        event.update(extra)
+        return {"event": event, "authorizations": [{"user_id": BOT, "is_bot": True}]}
+
+    def test_an_unaddressed_thread_reply_outside_participation_channels_never_reaches_core(self):
+        for body in (self.reply(), self.reply(channel=CHANNEL, channel_type="mpim"), self.reply(subtype="file_share")):
+            with self.subTest(body=body):
+                result, calls = self.run_middleware(body, channels=[CHANNEL])
+                self.assertEqual((result.status, calls), (200, []))
+        result, calls = self.run_middleware(self.reply(), context={"bot_user_id": BOT}, channels=[CHANNEL])
+        self.assertEqual(calls, [])
+
+    def test_the_middleware_leaves_anything_unsure_to_core(self):
+        bodies = (
+            self.reply(channel=CHANNEL),                                   # a participation channel
+            self.reply(text=f"<@{BOT}> look"), self.reply(text=f"hey <@{BOT}|agent>"),
+            self.reply(blocks=[{"type": "rich_text", "elements": [{"type": "user", "user_id": BOT}]}]),
+            self.reply(text="!stop"), self.reply(text="/status"),        # commands: Core decides
+            self.reply(bot_id="B0OTHER"), self.reply(subtype="message_changed"),
+            self.reply(channel="D0DM", channel_type="im"), self.reply(thread_ts=REPLY_TS),  # 1:1 DM, top level
+            {**self.reply(), "authorizations": []},                       # bot id unknown
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(self.run_middleware(body, channels=[CHANNEL]), ("passed", [True]))
+        self.assertEqual(self.run_middleware(self.reply(), channels=None), ("passed", [True]))  # rule off
+
+    def test_mention_patterns_leave_thread_replies_to_core(self):
+        app = SimpleNamespace(use=lambda fn: None)
+        plugin.wire(app, SimpleNamespace(config=SimpleNamespace(extra={"mention_patterns": ["hey agent"]})))
+        self.addCleanup(plugin._MENTION_PATTERNS.__setitem__, 0, False)
+        self.assertEqual(self.run_middleware(self.reply(), channels=[CHANNEL]), ("passed", [True]))
+
     def test_wire_adds_one_middleware_per_app(self):
         app = SimpleNamespace(used=[])
         app.use = app.used.append
@@ -109,8 +146,10 @@ class MiddlewareTests(unittest.TestCase):
         plugin.wire(None, None)  # no native client: nothing to do
 
 
-def message(chat_id=CHANNEL, *, thread=True, addressed=None, platform="slack", chat_type="group"):
+def message(chat_id=CHANNEL, *, thread=True, addressed=None, platform="slack", chat_type="group", channel_type=None):
     raw = {"ts": REPLY_TS if thread else ROOT_TS, "thread_ts": ROOT_TS}
+    if channel_type:
+        raw["channel_type"] = channel_type
     source = SimpleNamespace(platform=SimpleNamespace(value=platform), chat_type=chat_type, chat_id=chat_id)
     return SimpleNamespace(source=source, raw_message=raw, reply_expected=addressed)
 
@@ -135,10 +174,19 @@ class ParticipationTests(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIsNone(self.dispatch(event, [CHANNEL]))
 
+    def test_group_dm_thread_replies_always_need_a_mention(self):
+        self.assertEqual(self.dispatch(message(CHANNEL, chat_type="dm", channel_type="mpim"), [CHANNEL])["action"], "skip")
+        self.assertIsNone(self.dispatch(message(CHANNEL, chat_type="dm", channel_type="mpim", addressed=True), [CHANNEL]))
+        self.assertIsNone(self.dispatch(message("D0DM", chat_type="dm", channel_type="im"), [CHANNEL]))
+        self.assertIsNone(self.dispatch(message(CHANNEL, chat_type="dm", channel_type="mpim"), None))
+
     def test_channel_list_forms(self):
         self.assertEqual(plugin.participation_channels({"thread_participation_channels": "C1, C2 C3"}),
                          frozenset({"C1", "C2", "C3"}))
-        self.assertEqual(plugin.participation_channels({"thread_participation_channels": 7}), frozenset())
+        self.assertEqual(plugin.participation_channels({"thread_participation_channels": 7}), frozenset({"7"}))
+        with self.assertLogs(plugin.logger, "WARNING"):
+            self.assertEqual(plugin.participation_channels({"thread_participation_channels": {"a": 1}}), frozenset())
+        self.assertEqual(plugin.participation_channels({"thread_participation_channels": []}), frozenset())
         self.assertIsNone(plugin.participation_channels({}))
 
     def test_a_failing_check_never_stops_dispatch(self):
