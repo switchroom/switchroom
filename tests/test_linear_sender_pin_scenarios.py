@@ -17,16 +17,20 @@ PROBE = """
 import contextlib, sys
 sys.path[:0] = sys.argv[1:3]
 from linear import senders
-senders.MANAGED_DIR = sys.argv[3]
+from pathlib import Path
+senders.MANAGED_CONFIG = Path(sys.argv[3], "config.yaml")
+from hermes_cli import managed_scope
+managed_scope._DEFAULT_MANAGED_DIR = Path(sys.argv[3])  # Core reads the same managed file
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli.config import reload_env
+from gateway.config import load_gateway_config
 import gateway.platforms._shared
 if len(sys.argv) > 4:  # the agent changes its .env while the gateway runs
-    from pathlib import Path
     Path(".env").write_text(sys.argv[4])
 for load in (load_hermes_dotenv, load_hermes_dotenv, reload_env):
     with contextlib.suppress(Exception, SystemExit):  # a running gateway keeps going with what was set
         load()
+        load_gateway_config()
     try:
         print(senders.allowed("owner", own="app", scope=None), senders.allowed("stranger", own="app", scope=None))
     except Exception as exc:
@@ -36,7 +40,7 @@ for load in (load_hermes_dotenv, load_hermes_dotenv, reload_env):
 
 @unittest.skipIf(not CORE, "HERMES_AGENT_SRC is not set")
 class SenderPinScenarios(unittest.TestCase):
-    def who(self, *env_lines, pinned=True, running=False):
+    def who(self, *env_lines, pinned=True, running=False, **launch):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             (home / "managed").mkdir()
@@ -48,7 +52,7 @@ class SenderPinScenarios(unittest.TestCase):
             (home / ".env").write_text("" if running else env)
             done = subprocess.run([sys.executable, "-W", "ignore", "-c", PROBE, CORE, str(PLUGINS), str(home / "managed"),
                                    *([env] if running else [])],
-                                  env={"PATH": os.defpath, "HOME": directory, "HERMES_HOME": directory},
+                                  env={"PATH": os.defpath, "HOME": directory, "HERMES_HOME": directory, **launch},
                                   cwd=directory, capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
             return done.stdout.split("\n")[-4:-1]
@@ -62,6 +66,10 @@ class SenderPinScenarios(unittest.TestCase):
         for extra in ("HERMES_CONFIG_BACKEND=remote", "HERMES_CONFIG_BACKEND=bogus"):
             with self.subTest(extra=extra):
                 self.assertEqual(self.who("LINEAR_ALLOWED_USERS=*", extra, running=True), ["True False"] * 3)
+
+    def test_the_pin_does_not_depend_on_a_folder_setting(self):
+        # Core can be made to forget HERMES_MANAGED_DIR from .env, so a pin found through it could be removed.
+        self.assertEqual(self.who("LINEAR_ALLOWED_USERS=*", HERMES_MANAGED_DIR="/nonexistent"), ["True False"] * 3)
 
     def test_with_nothing_pinned_the_env_file_still_decides(self):
         self.assertEqual(self.who("LINEAR_ALLOWED_USERS=owner", pinned=False), ["True False"] * 3)

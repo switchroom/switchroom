@@ -61,10 +61,10 @@ class SenderTests(unittest.TestCase):
         gateway, platforms = types.ModuleType("gateway"), types.ModuleType("gateway.platforms")
         gateway.platforms, platforms._shared = platforms, shared
         environment = {key: value for key, value in os.environ.items() if key != "LINEAR_ALLOWED_USERS"}
-        environment["HERMES_MANAGED_DIR"] = str(self.managed.parent)
         for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "hermes_yaml": hermes_yaml, "gateway": gateway,
                                                   "gateway.platforms": platforms, "gateway.platforms._shared": shared}),
                         patch.dict(os.environ, environment, clear=True),
+                        patch.object(senders, "MANAGED_CONFIG", self.managed),
                         patch.object(senders, "configured", senders.configured_real)):
             patcher.start()
             self.addCleanup(patcher.stop)
