@@ -60,14 +60,17 @@ class ImageOptOutTests(unittest.TestCase):
                     self.assertEqual(match.group(1), "1", f"{path.relative_to(ROOT)}: {line.strip()}")
 
     def test_the_plugin_starts_no_update_with_the_image_environment(self) -> None:
+        # maybe_update swallows every exception, so a breach is checked on the mock afterwards, never raised inside.
         cli_update = _load("cli_update")
-        with mock.patch.dict(os.environ, {"DISABLE_AUTOUPDATER": "1"}), \
-                mock.patch.object(cli_update.threading, "Thread", side_effect=AssertionError("update started")), \
-                mock.patch.object(cli_update.cli_facts, "state_dir", side_effect=AssertionError("state read")):
-            # A caller's env cannot lift Hermes' own opt-out: missing, empty or "0" there still skips.
-            for env in (None, {}, {"DISABLE_AUTOUPDATER": "0"}, {"DISABLE_AUTOUPDATER": ""}):
-                with self.subTest(env=env):
-                    cli_update.maybe_update(["claude"], env)
+        # A caller's env cannot lift Hermes' own opt-out: missing, empty or "0" there still skips.
+        for env in (None, {}, {"DISABLE_AUTOUPDATER": "0"}, {"DISABLE_AUTOUPDATER": ""}):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as home, \
+                    mock.patch.dict(os.environ, {"DISABLE_AUTOUPDATER": "1"}), \
+                    mock.patch.object(cli_update.cli_facts, "state_dir", return_value=Path(home)), \
+                    mock.patch.object(cli_update, "_started", set()), \
+                    mock.patch.object(cli_update.threading, "Thread") as thread:
+                cli_update.maybe_update(["claude"], env)
+            thread.assert_not_called()
 
     def test_without_the_opt_out_the_plugin_would_start_one(self) -> None:
         """The opt-out above is what holds it, not an accident of the test: with the flag gone it is due."""
@@ -104,6 +107,13 @@ class ImageLayoutTests(unittest.TestCase):
                 command = cli_update.update_command([str(link_dir / "claude")], env, "2.1.354")
             self.assertIsNone(command)  # skipped: no `claude update`, no npm install
             self.assertEqual([call.args[0][1:] for call in npm.call_args_list], [["root", "-g"]])  # never `npm view`
+            # The PATH copy (/usr/local/bin/claude) is a plain link to the same binary: skipped too.
+            usr_bin = Path(tmp) / "usr" / "local" / "bin"
+            usr_bin.mkdir(parents=True)
+            (usr_bin / "claude").symlink_to(exe)
+            with mock.patch.object(cli_update.shutil, "which", return_value="/usr/local/bin/npm"), \
+                    mock.patch.object(cli_update, "_npm_answer", return_value=str(npm_root)):
+                self.assertIsNone(cli_update.update_command([str(usr_bin / "claude")], env, "2.1.354"))
 
 
 if __name__ == "__main__":
