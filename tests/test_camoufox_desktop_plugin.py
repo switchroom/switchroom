@@ -245,6 +245,33 @@ class PluginTests(unittest.TestCase):
             self.assertIsNone(self.plugin.pre_tool_call("terminal", {"command": "ls"}, session_id="s1"))
             self.assertIsNone(self.plugin.pre_tool_call("browser_exec", {}, session_id="s1"))
 
+    def test_a_broken_fence_check_blocks_browser_tools_and_never_escapes(self):
+        with mock.patch.object(self.plugin, "_is_fenced", side_effect=RuntimeError("registry moved")):
+            with self.assertLogs(level="ERROR"):
+                blocked = self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1", task_id="t1")
+            self.assertEqual(json.loads(blocked["message"])["code"], "screen_control_unknown")
+            for name in ("browser_vault", "browser_some_new_camofox_tool"):
+                with self.assertLogs(level="ERROR"):
+                    self.assertEqual(self.plugin.pre_tool_call(name, {"action": "fill"})["action"], "block")
+            with self.assertLogs(level="WARNING"):
+                self.assertIsNone(self.plugin.pre_tool_call("terminal", {"command": "ls"}, session_id="s1"))
+                self.assertIsNone(self.plugin.pre_tool_call("browser_exec", {}, session_id="s1"))
+        self.assertEqual(self.runtime.touched, 0)
+
+    def test_broken_bookkeeping_blocks_browser_tools_and_never_escapes(self):
+        class BrokenLock:
+            def __enter__(self):
+                raise RuntimeError("lock broken")
+
+            def __exit__(self, *exc):
+                return False
+        with mock.patch.object(self.plugin, "_lock", BrokenLock()):
+            with self.assertLogs(level="ERROR"):
+                blocked = self.plugin.pre_tool_call("browser_click", {"ref": "e1"}, session_id="s1", task_id="t1")
+            self.assertEqual(json.loads(blocked["message"])["code"], "screen_control_unknown")
+            with self.assertLogs(level="WARNING"):
+                self.assertIsNone(self.plugin.pre_tool_call("terminal", {}, session_id="s1", task_id="t1"))
+
     def test_the_fence_reads_the_lease_at_its_current_core_path(self):
         with mock.patch.dict(sys.modules, {
                 "bots": types.ModuleType("bots"), "bots.desktop": types.ModuleType("bots.desktop"),
