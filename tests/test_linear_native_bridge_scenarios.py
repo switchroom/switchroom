@@ -2330,7 +2330,6 @@ class NativeBridgeScenarios(unittest.TestCase):
         # HF-833 (live HF-831): the start plan, then ~14 s later the final plan, a checkpoint and the
         # completion in the same second. The checkpoint's own comment row matched the plan's commented
         # event too, so the plan was refused as ambiguous: no outbox row, the start plan stayed.
-        import uuid
         clock, remote, reporter, task_id = self.plan_fixture("plan-same-second")
         self.plan_update(clock, reporter, task_id, self.PLAN_A)
         self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_A)
