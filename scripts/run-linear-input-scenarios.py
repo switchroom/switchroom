@@ -63,16 +63,31 @@ def main():
 
         class NoGatewayBootstrap:
             # Stock Core settlement and Stop read three constants lazily from gateway.run
-            # (owner_stop_notice, SessionAuthority._runs_own_agent); gateway.run re-exports them
-            # from gateway.session_state. An import of gateway.run therefore loads a stand-in
-            # holding exactly those objects (sentinel identity kept), never the real
+            # (owner_stop_notice, SessionAuthority._runs_own_agent). An import of gateway.run
+            # therefore loads a stand-in holding exactly those objects, never the real
             # gateway/model bootstrap: any other gateway.run name is denied and recorded as a
-            # violation, exactly as importing the real module was before.
+            # violation, exactly as importing the real module was before. Stock gateway.run
+            # defines them itself, so the reason strings are read from its source and the
+            # sentinel is a fresh object (the real module never loads here, so nothing else holds
+            # another one). A Core that keeps them in gateway.session_state is read from there.
             STOCK_CONSTANTS = {
                 "_INTERRUPT_REASON_GATEWAY_RESTART": "_INTERRUPT_REASON_GATEWAY_RESTART",
                 "_INTERRUPT_REASON_GATEWAY_SHUTDOWN": "_INTERRUPT_REASON_GATEWAY_SHUTDOWN",
                 "_AGENT_PENDING_SENTINEL": "AGENT_PENDING_SENTINEL",
             }
+
+            @staticmethod
+            def stock_values():
+                import ast
+                tree = ast.parse((source / "gateway/run.py").read_text(encoding="utf-8"))
+                values = {"_AGENT_PENDING_SENTINEL": object()}
+                for node in tree.body:
+                    if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                            and isinstance(node.targets[0], ast.Name)
+                            and node.targets[0].id.startswith("_INTERRUPT_REASON_GATEWAY_")
+                            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                        values[node.targets[0].id] = node.value.value
+                return values
 
             def find_spec(self, fullname, path=None, target=None):
                 if fullname == "gateway.run":
@@ -87,9 +102,12 @@ def main():
             def exec_module(self, module):
                 from gateway import session_state
                 module.__linear_seam_stand_in__ = True
-                for name, source in self.STOCK_CONSTANTS.items():
-                    if hasattr(session_state, source):
-                        setattr(module, name, getattr(session_state, source))
+                stock = self.stock_values()
+                for name, moved in self.STOCK_CONSTANTS.items():
+                    if hasattr(session_state, moved):
+                        setattr(module, name, getattr(session_state, moved))
+                    elif name in stock:
+                        setattr(module, name, stock[name])
 
                 def deny_other(name):
                     if name.startswith("__") and name.endswith("__"):
