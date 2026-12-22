@@ -25,6 +25,7 @@ from . import diag
 from . import acceptance
 from . import waits
 from . import checkpoints
+from . import intake
 from . import senders
 log = logging.getLogger(diag.LOGGER_NAME)
 class ProjectUpdateDeferred(Exception):
@@ -2361,15 +2362,15 @@ class Bridge:
         if not marker:
             self._decline(issue["id"], session_id, "This note couldn't be matched to its Linear message, so it wasn't passed on. Please send it again.")
             return
-        if self.note(issue["id"], session_id, marker, body):
-            return
+        if self.note(issue["id"], session_id, marker, body) or self.store.native_intent(f"comment:{issue['id']}:{marker}"):
+            return  # passed on now, or already while the work was live
         if not row:
             self._decline(issue["id"], session_id, "There is no task for this issue yet, so your note wasn't passed on. Delegate the issue to the agent to start work.")
         elif row.get("origin") != "native":
             self._decline(issue["id"], session_id, "This issue has older work from a previous setup that needs a check first. Nothing was started or resumed; an operator needs to look at it.")
         else:
             self._decline(issue["id"], session_id, "Work on this issue has already finished, so your note wasn't passed on. "
-                                                   "Delegate the issue again if more is needed.")
+                                                   "Open a new issue if more is needed.")
 
     def _decline(self, issue_id: str, session_id: str, body: str, *, activity_id: str = "", kind: str = "response") -> None:
         """Answer a session we will not act on, so Linear shows why instead of an unresponsive agent.
@@ -5952,11 +5953,17 @@ class Bridge:
                                 diag.webhook(event, delivery, reason="native_routed")
                             continue  # Only the native committed-input hook may ACK it.
                     diag.clear()
-                    diag.webhook(event, delivery, self.handle_webhook(event), bound=self.store.get)
+                    request = isinstance(event, dict) and event.get("type") == "AgentSessionEvent"
+                    diag.webhook(event, delivery, intake.take(self, event, attempts, float(received)) if request
+                                 else self.handle_webhook(event), bound=self.store.get)
             except senders.SenderRefused as exc:
                 # Final for this input, whatever it asks (a Stop too): consumed once, with no effect and no retry.
                 self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)
                 senders.refused(self, event, delivery, exc)
+            except intake.Parked as exc:
+                status = "failed"
+                diag.warn("ingress.parked", "failed", "admission_held", iss=event["agentSession"]["issue"]["id"],
+                          evt=delivery, exc=type(exc).__name__)
             except Exception as exc:  # noqa: BLE001 - keep the inbox moving; back off, then park it loudly
                 self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)  # a retry routes it anew
                 # A ValueError or TypeError (a store guard, a bug) fails the same way on every retry: park it

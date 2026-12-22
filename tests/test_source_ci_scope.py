@@ -280,7 +280,7 @@ class FastLaneTests(unittest.TestCase):
         # alone or mixed with an allowlisted file; so does any file not on the list.
         for name in ('__init__.py', 'plugin.yaml', 'oauth.py', 'guard.py', 'transport.py', 'api.py', 'bridge.py',
                      'handoff.py', 'origin.py', 'origin_provider.py', 'origin_state.py', 'native_store.py',
-                     'native_input.py', 'chat.py', 'cleanup.py', 'work.py', 'store.py', 'senders.py',
+                     'native_input.py', 'chat.py', 'cleanup.py', 'work.py', 'store.py', 'senders.py', 'intake.py',
                      'ops.py', 'diag.py', 'credentials2.py'):
             with self.subTest(name=name):
                 self.assertEqual(self.select('plugins/linear/' + name)['deferred_on_pr'], [])
