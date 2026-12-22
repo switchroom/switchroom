@@ -256,8 +256,7 @@ class Store:
             return
         db = self._thread_connection()
         try:
-            with diag.wait_time():  # blocks while another thread or process holds the write lock
-                db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN IMMEDIATE")  # blocks while another thread or process holds the write lock
             self._local.db = db
             try:
                 yield db
@@ -1805,19 +1804,6 @@ class Store:
         if reason and key in ("outcome_reason", "failure_reason"):
             with self._tx() as db:
                 db.execute(f"UPDATE outbox SET payload=json_set(payload, '$.{key}', ?) WHERE id=?", (reason, row_id))
-    def diag_counts(self, now: float) -> dict[str, int]:
-        """Gauges for the hourly health line: counts only, never content."""
-        with self._tx() as db:
-            bindings, open_ = db.execute("SELECT COUNT(*), COUNT(*) - COUNT(closed_at) FROM work").fetchone()
-            pending, oldest = db.execute("SELECT COUNT(*), MIN(json_extract(payload, '$.enqueued_at')) FROM outbox "
-                                         "WHERE state='pending'").fetchone()
-            held = db.execute("SELECT COUNT(*) FROM outbox WHERE state='pending' AND (hold_reason IS NOT NULL OR "
-                              "json_extract(payload, '$.reconcile_required')=1)").fetchone()[0]
-            # unreported_failed()'s rows: a retired thought or action is never reported, so never counted.
-            failed = db.execute("SELECT COUNT(*) FROM outbox WHERE state='failed' AND hold_reason IS NULL AND NOT "
-                                + ADVISORY + " AND COALESCE(json_extract(payload, '$.reported'), 0)=0").fetchone()[0]
-        return {"n_bindings": bindings, "n_open": open_, "n_pending": pending, "n_held": held, "n_failed_unreported": failed,
-                "oldest_pending_s": max(0, int(now - float(oldest))) if oldest is not None else None}
     def native_status_receipt(self, issue_id: str, task_id: str) -> dict | None:
         """Read the latest acknowledged issue write for this native binding."""
         with self._tx() as db:

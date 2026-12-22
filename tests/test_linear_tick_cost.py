@@ -765,7 +765,7 @@ class IdleTickTests(unittest.TestCase):
         self.assertTrue(bridge.tick(self.inbox))
         # HF-917 P3 (F08): Linear reads alone, retries and refusals are no work done; a binding
         # the store keeps refusing must not hold the service at its fastest tick.
-        bridge.pump_kanban = Mock(side_effect=diag.api_sent)
+        bridge.pump_kanban = Mock(return_value=None)
         self.assertFalse(bridge.tick(None))
         for idle in ("retry", "failed", "refused", "held"):
             bridge.pump_kanban = Mock(side_effect=lambda name=idle: diag.count(name))

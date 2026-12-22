@@ -20,7 +20,7 @@ import time
 import uuid
 
 from .api import LinearError, RateLimited
-from .bridge import INTERNAL_ONLY_REPLY, _existing_work_notice, _readable, activation_event_ms, stable_uuid4
+from .bridge import _existing_work_notice, activation_event_ms, stable_uuid4
 from . import diag
 
 log = logging.getLogger(__name__)
@@ -643,7 +643,7 @@ def _queue_reply(bridge, issue_id, session_id, message_id, body, *, kind=None, n
         raise LinearError("Linear reply needs text", retryable=False)
     if kind not in (None, "thought", "elicitation", "action"):
         raise LinearError("Unsupported Linear reply kind", retryable=False)
-    raw = body  # The create identity stays the provider's reply, before and after this filter shipped.
+    raw = body  # The create identity is the provider's reply.
     if native_prompt:
         if kind != "elicitation":
             raise LinearError("A decision question must be displayed as an elicitation", retryable=False)
@@ -655,8 +655,6 @@ def _queue_reply(bridge, issue_id, session_id, message_id, body, *, kind=None, n
             native_prompt["selection_answers"] = answers
         native_prompt["display"] = {
             "content": {"type": kind, "body": body}, "signal": signal, "signal_metadata": signal_metadata}
-    else:
-        body = _readable(body) or INTERNAL_ONLY_REPLY
     activity_id = message_id if message_id != session_id else None
     with bridge.api.requester_session(session_id, activity_id=activity_id):
         session = bridge.api.agent_session(session_id)

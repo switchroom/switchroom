@@ -715,18 +715,8 @@ For example, a refused status write says `reason=updated_after_source` or `reaso
 The same code is also kept on the outbox row as `outcome_reason` or `failure_reason`, so it
 outlives log rotation.
 
-Volume: at idle the plugin writes nothing. With linked work it writes one `service.health` line
-per hour. Under load it writes one `reconcile.summary` line per minute, and only when something
-happened. The summary splits tick time: `max_tick_ms` is the slowest tick, `max_tick_api_ms`
-the most time one tick spent inside Linear requests (request lock, credentials, HTTP),
-`max_tick_wait_ms` the most it spent blocked on a per-issue lock or the store's write lock held
-by another thread or process, `max_tick_local_ms` the most of its own work,
-`max_tick_local_cpu_ms` the most of that own work the thread was actually running and
-`max_tick_local_offcpu_ms` the most of it off-CPU (waiting for the interpreter lock other
-gateway threads hold, or for disk), `max_tick_external_ms` the most it spent waiting on a
-service other than Linear (the GitHub CLI), and
-`max_tick_api_calls` / `n_api_calls` the most HTTP requests in one tick and the total. Chat-tool
-requests on other threads are not counted. A WARNING repeats at most once per 15 minutes per issue and reason, and the next one
+Volume: at idle the plugin writes nothing; `service.start` records the tick and recheck intervals.
+A WARNING repeats at most once per 15 minutes per issue and reason, and the next one
 carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per hour. Each
 `linear` tool call logs one `tool.result` line whose `reason` is the reply's code
 (`request_refused`, `project_required`, `ambiguous_project`, `unknown_team`, `not_found`,
@@ -734,13 +724,8 @@ carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per 
 these lines count toward the same hourly INFO cap as every other line. Per-issue
 INFO stops for the rest of the hour at the cap (200 lines per hour in total), and a single
 `diag.throttled` WARNING records that it happened; a line the cap held still counts toward its
-next `suppressed=N`. `service.start` records the plugin `ver`, its source `sha` and, when visible,
-the git `commit`. The hourly `service.health` line repeats the `sha` (after a plugin reload the
-earlier build keeps serving until the gateway restarts). With `platforms.linear` on, both lines
-also say `adapter=present` or `adapter=absent`; without the adapter no Agent Session delivery is
-accepted. `n_bindings` counts every binding and `n_open` those the loop still works on (closed ones are
-finished work). `n_failed_unreported` counts failed writes nobody was told about yet; retired thoughts
-and actions are not among them. A delegation's deterministic start logs `session.start` (held
+next `suppressed=N`. Which plugin build runs is in the delivered bundle's `MANIFEST.json`.
+A delegation's deterministic start logs `session.start` (held
 starts say `board_unavailable`, `native_changed` or `bind_refused`), a note on live work
 `session.note`, a re-delegation that lifted a Stop `session.resume`, and each subscription the
 one-waker rule changed `notify.sub` (`second_waker`, `linear_subscription`). Work a close in
