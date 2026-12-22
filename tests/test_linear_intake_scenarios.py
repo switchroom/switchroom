@@ -126,7 +126,7 @@ class IntakeScenarios(Entry):
                 with self.assertRaises(LinearError):
                     await self.ingest(event, name)
         self.finish(task_id)
-        for name, event in requests.items():
+        for name, event in reversed(requests.items()):  # the note waits for the mention that arrived with it
             await self.ingest(event, name)
         self.assertEqual(self.comments(task_id), [])
         self.assertIn("your note wasn't passed on", self.activities("session-1")[-1][1])
