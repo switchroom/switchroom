@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 import tempfile
@@ -9,8 +10,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_directsdk_scrub_module_path import NEW, OLD, _setup_module  # noqa: E402
+PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "claude-subscription-directsdk"
+# Core's spawn policy at its current and former module path; None in sys.modules hides both.
+NEW, OLD = "terminal_backends.local_env_policy", "tools.environments.local_env_policy"
+
+
+def _setup_module():
+    sys.path.insert(0, str(PLUGIN))
+    try:
+        spec = importlib.util.spec_from_file_location("directsdk_setup_vault_env_under_test", PLUGIN / "directsdk_setup.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(PLUGIN))
 
 
 class VaultAuthEnvTests(unittest.TestCase):
