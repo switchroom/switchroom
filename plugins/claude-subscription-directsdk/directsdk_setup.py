@@ -196,6 +196,10 @@ def _cli_version(exe, env):
         return None
     key = (os.path.realpath(exe), stat.st_mtime_ns, stat.st_size)
     if key not in _cli_versions:
+        # hermes-fleet patch: version-probe-env
+        # Most callers resolve the CLI from Hermes' own environment, so the probe gets a scrubbed copy.
+        env = scrub_hermes_internal_env(drop_api_credentials(dict(env)))
+        # end hermes-fleet patch: version-probe-env
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8",
                                  errors="replace", timeout=5, env=env, **no_window_kwargs()).stdout

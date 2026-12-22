@@ -237,7 +237,7 @@ class PluginTests(unittest.TestCase):
         self.assertIsNone(self.plugin.pre_tool_call("terminal", {"command": "ls"}, session_id="s1"))
 
     def test_an_unimportable_lease_fails_closed(self):
-        with mock.patch.dict(sys.modules, {"bots": None, "bots.desktop": None, "tools.bot_desktop": None}):
+        with mock.patch.dict(sys.modules, {"bots": None, "bots.desktop.lease": None, "tools.bot_desktop.lease": None}):
             with self.assertLogs(level="ERROR"):
                 blocked = self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1")
             self.assertEqual(blocked["action"], "block")
@@ -246,11 +246,11 @@ class PluginTests(unittest.TestCase):
             self.assertIsNone(self.plugin.pre_tool_call("browser_exec", {}, session_id="s1"))
 
     def test_the_fence_reads_the_lease_at_its_current_core_path(self):
-        desktop = types.ModuleType("bots.desktop")
-        desktop.lease, desktop.runtime = self.lease, self.runtime
-        bots = types.ModuleType("bots")
-        bots.desktop = desktop
-        with mock.patch.dict(sys.modules, {"bots": bots, "bots.desktop": desktop, "tools.bot_desktop": None}):
+        with mock.patch.dict(sys.modules, {
+                "bots": types.ModuleType("bots"), "bots.desktop": types.ModuleType("bots.desktop"),
+                "bots.desktop.lease": self.lease, "bots.desktop.runtime": self.runtime,
+                "tools.bot_desktop": None, "tools.bot_desktop.lease": None, "tools.bot_desktop.runtime": None}):
+            self.assertEqual(self.plugin._lease_epoch(), self.lease.get().epoch)
             self.assertIsNone(self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1"))
             self.lease.take_over()
             blocked = self.plugin.pre_tool_call("browser_navigate", {}, session_id="s1")

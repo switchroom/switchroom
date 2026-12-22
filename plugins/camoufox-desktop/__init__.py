@@ -151,7 +151,7 @@ def _is_camofox_tool(tool_name: str) -> bool:
 
 def _published_env() -> dict[str, str]:
     try:
-        from tools.bot_desktop import runtime
+        runtime = camoufox_local.bot_desktop("runtime")
         return runtime.published_env()
     except Exception:  # noqa: BLE001
         return {}
@@ -170,15 +170,6 @@ def _maybe_dock(published: Optional[dict[str, str]] = None) -> None:
     logger.info("camoufox-desktop: dock icon %s", result)
 
 
-def _desktop_modules() -> tuple[Any, Any]:
-    """Core's ``(lease, runtime)``, at their current path or the one before the move to ``bots``."""
-    try:
-        from bots.desktop import lease, runtime
-    except ImportError:
-        from tools.bot_desktop import lease, runtime
-    return lease, runtime
-
-
 def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
     if session_id and task_id:
         with _lock:
@@ -189,7 +180,7 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
     if not _is_fenced(tool_name, args):
         return None
     try:
-        lease, runtime = _desktop_modules()
+        lease, runtime = camoufox_local.bot_desktop("lease"), camoufox_local.bot_desktop("runtime")
     except Exception as exc:  # noqa: BLE001 - fail closed: core moved or broke the lease, so a human may hold it
         logger.error("camoufox-desktop: Bot Desktop lease unavailable, browser tools refused: %s", exc)
         return _unknown_control(exc)
@@ -275,7 +266,7 @@ def _mark_waiting(session_id: str) -> None:
     if not session_id:
         return
     try:
-        from tools.bot_desktop import lease
+        lease = camoufox_local.bot_desktop("lease")
         epoch = lease.get().epoch
     except Exception:  # noqa: BLE001
         epoch = -1
@@ -377,7 +368,7 @@ def pre_llm_call(session_id: str = "", **_: Any):
     if since is None:
         return None
     try:
-        from tools.bot_desktop import lease
+        lease = camoufox_local.bot_desktop("lease")
         now = lease.get()
     except Exception:  # noqa: BLE001
         return None
@@ -457,7 +448,7 @@ _SAFE_AFTER_TAB_CHANGE = frozenset({"browser_snapshot", "browser_vision", "brows
 
 def _lease_epoch() -> Optional[int]:
     try:
-        from tools.bot_desktop import lease
+        lease = camoufox_local.bot_desktop("lease")
         return int(lease.get().epoch)
     except Exception:  # noqa: BLE001
         return None

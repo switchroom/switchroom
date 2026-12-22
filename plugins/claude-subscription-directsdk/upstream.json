@@ -18,7 +18,7 @@
     "concurrency.py": "bf8085bc39432c783c7f38ba163161c77f92f9a8e163754b9a381d8be82aa1b4",
     "conftest.py": "297e44337b4b865a13201eacf92d1b12048611bdcbc8077ee08d105fa24b3b78",
     "directsdk.py": "5f03c97c5c6a12e54c991b534e5afdfb03e1ceb3eb1b4d4d12b474f246ddc4d9",
-    "directsdk_setup.py": "90e8e02a471ea318e91672475600cf4a4bb38f1771fe91d65ac357e095338d83",
+    "directsdk_setup.py": "24269fc100a9a41dafa723fbe432a4ae95fff9d6efd701d123fe2a1922c9c7ab",
     "evals/ci.sh": "ecad02f40cb2c900dcf1bbb73c8c9525121d6bbf92acf83f447354e462eb8edd",
     "evals/directsdk_admission.py": "a7db470c314dfe3237a5f536ef9c5064fe8c619cdc16665f0d06ddf2481f4c13",
     "evals/directsdk_cache_wire.py": "45efe1bf80e92a4a1fd3550ee9d13f1fa7a041659f01aa868ee989df68a4985d",
@@ -215,6 +215,14 @@
     {
       "id": "vault-auth-env",
       "description": "drop_api_credentials removed only the service-account bootstrap tokens, so 1Password's Connect login (OP_CONNECT_HOST, OP_CONNECT_TOKEN) and op signin sessions (OP_SESSION, OP_SESSION_<account>) reached every Claude Code child. Core strips the same names from its own children (_is_op_vault_auth in terminal_backends/local_env_policy.py). One marked block in drop_api_credentials that only adds lines; deleting it restores the upstream bytes.",
+      "files": [
+        "directsdk_setup.py"
+      ],
+      "upstream_candidate": true
+    },
+    {
+      "id": "version-probe-env",
+      "description": "_cli_version ran `claude --version` with the caller's environment, which at plugin load, sign-in, setup status, model discovery, usage and login-pool status is Hermes' own, credentials included. It now passes a scrubbed copy, as NousResearch/hermes-official-plugins#1053 proposes; drop this patch when that merges. One marked block in _cli_version that only adds lines; deleting it restores the upstream bytes.",
       "files": [
         "directsdk_setup.py"
       ],

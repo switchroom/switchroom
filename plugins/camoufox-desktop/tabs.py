@@ -181,7 +181,7 @@ def evaluate(user: str, tab: str, expression: str, timeout_ms: int,
 
 def _human_holds() -> bool:
     try:
-        from tools.bot_desktop import lease
+        lease = camoufox_local.bot_desktop("lease")
         return lease.get().holder == lease.HUMAN
     except Exception:  # noqa: BLE001 - unknown: treat as held, so nothing is closed under a person
         return True
@@ -332,7 +332,7 @@ def front_window_titles() -> list[str]:
     Page JavaScript cannot say which tab a person is looking at: Playwright emulates focus, so every
     page reports ``visibilityState`` visible and ``document.hasFocus()`` true. The window manager can."""
     try:
-        from tools.bot_desktop import runtime
+        runtime = camoufox_local.bot_desktop("runtime")
         published = runtime.published_env()
     except Exception:  # noqa: BLE001
         return []
@@ -393,7 +393,7 @@ def keepalive_once() -> str:
     """One tick: while a human holds the screen, touch every tab of the agent's tracked sessions'
     groups so the server's idle reaper leaves them alone. Returns what happened."""
     try:
-        from tools.bot_desktop import lease
+        lease = camoufox_local.bot_desktop("lease")
         if lease.get().holder != lease.HUMAN:
             return "agent"
     except Exception:  # noqa: BLE001
@@ -595,7 +595,7 @@ _ORIGIN_JS = "JSON.stringify([window.mozInnerScreenX, window.mozInnerScreenY, wi
 def _display() -> str:
     """The Bot Desktop's X display, or "" when the screen is not up."""
     try:
-        from tools.bot_desktop import runtime
+        runtime = camoufox_local.bot_desktop("runtime")
         return str((runtime.published_env() or {}).get("DISPLAY") or "")
     except Exception:  # noqa: BLE001
         return ""
@@ -603,7 +603,7 @@ def _display() -> str:
 
 def _xauthority() -> str:
     try:
-        from tools.bot_desktop import runtime
+        runtime = camoufox_local.bot_desktop("runtime")
         return str((runtime.published_env() or {}).get("XAUTHORITY") or "")
     except Exception:  # noqa: BLE001
         return ""
@@ -766,7 +766,7 @@ def _short_url(url: str, room: int) -> str:
 def _chromium_url() -> str:
     """The front page of the bot desktop's Chromium (DevToolsActivePort of its user-data-dir), or ""."""
     try:
-        from tools.bot_desktop import browser as bot_browser
+        bot_browser = camoufox_local.bot_desktop("browser")
         port = (Path(bot_browser.profile_dir()) / "DevToolsActivePort").read_text().split()[0]
         import urllib.request
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
