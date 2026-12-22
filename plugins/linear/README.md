@@ -806,7 +806,7 @@ model turn. Each input is handled in this order:
    through native admission, model tools and replies; a status request creates no task.
 
 Before any of this, the bridge checks who sent the input (`senders.py`), whether or not the platform is
-enabled. The list is `LINEAR_ALLOWED_USERS`, else `platforms.linear.allowed_users`; `*` means anyone in the
+enabled. The list is `platforms.linear.allowed_users` in Hermes' managed config if it is pinned there, else `LINEAR_ALLOWED_USERS`, else the agent's own `platforms.linear.allowed_users`; `*` means anyone in the
 workspace, no list means nobody, and `specialist_scope.allowed_requester_ids` narrows it further. A
 delegation, message or Stop from anyone else has no effect and is consumed once, logged by type only
 (`session.admit refused sender_not_allowed`): its words reach no model turn, session, memory, task, other

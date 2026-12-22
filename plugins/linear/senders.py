@@ -24,13 +24,30 @@ class Unlinked(LinearError):
     """This app's own delegation arrived before the work it reports to was linked here: retried shortly."""
 
 
+def _pinned() -> Any:
+    """The list an administrator pinned in Hermes' managed config, which the agent cannot edit, or None. It
+    beats the environment, which the agent can set. A managed file that cannot be read raises (retryable)."""
+    from hermes_cli.managed_scope import load_managed_config
+    try:
+        value: Any = load_managed_config(strict=True)
+    except Exception as exc:
+        raise LinearError("The managed Linear sender allowlist could not be read") from exc
+    for key in ("platforms", "linear"):
+        value = value.get(key) if isinstance(value, dict) else None
+    if not isinstance(value, dict) or "allowed_users" not in value:
+        return None
+    return [] if value["allowed_users"] is None else value["allowed_users"]
+
+
 def configured() -> set[str]:
-    """The operator's list: ``LINEAR_ALLOWED_USERS``, else ``platforms.linear.allowed_users`` (read whether or
-    not that platform is enabled). No list allows nobody. A list that cannot be read raises a retryable error,
+    """The operator's list: the pinned one, else ``LINEAR_ALLOWED_USERS``, else ``platforms.linear.allowed_users``
+    (read whether or not that platform is enabled). No list allows nobody. A list that cannot be read raises a retryable error,
     so the input waits: it is neither let through nor lost."""
     from gateway.platforms._shared import decode_json_list_literal, platform_gate_env
-    raw: Any = platform_gate_env("LINEAR_ALLOWED_USERS")  # this profile's own value, never another's
-    if not raw:
+    raw: Any = _pinned()
+    if raw is None:
+        raw = platform_gate_env("LINEAR_ALLOWED_USERS") or None  # this profile's own value, never another's
+    if raw is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
         # Core serves defaults or the last good config when config.yaml cannot be read.

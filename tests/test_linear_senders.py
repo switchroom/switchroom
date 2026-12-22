@@ -50,15 +50,18 @@ class SenderTests(unittest.TestCase):
         self.config = {"platforms": {"linear": {"enabled": True, "allowed_users": [USER]}}}
         module = types.ModuleType("hermes_cli.config")
         module.load_config_readonly = lambda: self.config
+        self.managed = {}
+        managed = types.ModuleType("hermes_cli.managed_scope")
+        managed.load_managed_config = lambda *, strict=False: self.managed
         package = types.ModuleType("hermes_cli")
-        package.config = module
+        package.config, package.managed_scope = module, managed
         shared = types.ModuleType("gateway.platforms._shared")  # Core's helpers; the real ones run in the scenarios
         shared.platform_gate_env = lambda name: os.environ.get(name, "").strip()
         shared.decode_json_list_literal = lambda raw: json.loads(raw) if isinstance(raw, str) and raw[:1] == "[" else raw
         gateway, platforms = types.ModuleType("gateway"), types.ModuleType("gateway.platforms")
         gateway.platforms, platforms._shared = platforms, shared
         environment = {key: value for key, value in os.environ.items() if key != "LINEAR_ALLOWED_USERS"}
-        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "gateway": gateway,
+        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "hermes_cli.managed_scope": managed, "gateway": gateway,
                                                   "gateway.platforms": platforms, "gateway.platforms._shared": shared}),
                         patch.dict(os.environ, environment, clear=True),
                         patch.object(senders, "configured", senders.configured_real)):
@@ -152,6 +155,33 @@ class SenderTests(unittest.TestCase):
         with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": f"other, {USER}"}):
             self.assertTrue(allowed())
             self.assertFalse(allowed(STRANGER))  # the environment list replaces the config list, as in Core
+
+    def test_a_pinned_list_cannot_be_widened_from_the_environment_or_the_agents_config(self):
+        def allowed(user):
+            return senders.allowed(user, own=VIEWER, scope=None)
+        self.config = {"platforms": {"linear": {"allowed_users": ["*"]}}}
+        with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": "*"}):
+            self.assertTrue(allowed(STRANGER))
+            self.managed = {"platforms": {"linear": {"allowed_users": [USER]}}}
+            self.assertEqual((allowed(USER), allowed(STRANGER)), (True, False))
+            for nobody in ([], None, ""):
+                self.managed = {"platforms": {"linear": {"allowed_users": nobody}}}
+                self.assertEqual((allowed(USER), allowed(STRANGER)), (False, False), nobody)
+            for malformed in ({"a": 1}, [1], 7):
+                self.managed = {"platforms": {"linear": {"allowed_users": malformed}}}
+                with self.assertRaises(LinearError):
+                    allowed(USER)
+            for unrelated in ({}, {"platforms": {"linear": {"enabled": True}}}, {"platforms": None}):
+                self.managed = unrelated
+                self.assertTrue(allowed(STRANGER), "nothing is pinned: the list is the agent's own, as before")
+
+    def test_an_unreadable_managed_config_holds_the_input_instead_of_using_the_agents_own_list(self):
+        from hermes_cli import managed_scope
+        with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": "*"}), \
+                patch.object(managed_scope, "load_managed_config", side_effect=PermissionError("managed config")):
+            with self.assertRaises(LinearError) as caught:
+                senders.allowed(STRANGER, own=VIEWER, scope=None)
+        self.assertTrue(caught.exception.retryable)
 
     def test_a_missing_or_contradictory_sender_is_nobody(self):
         created, prompted = self.event(USER), self.event(USER, action="prompted")
