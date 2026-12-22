@@ -1168,8 +1168,8 @@ jobs:
             exit 1
           }
           docker tag "$TEST_IMAGE" "$STAGING_IMAGE"
-          push_output=$(docker push "$STAGING_IMAGE")
-          printf '%s\n' "$push_output"
+          # Streams every attempt to the log; stdout is only the successful attempt's output.
+          push_output=$(python3 scripts/push-image-with-retry.py "$STAGING_IMAGE")
           digest=$(printf '%s\n' "$push_output" | python3 scripts/extract-pushed-image-digest.py)
           test -n "$digest"
           immutable_ref="$IMAGE_REPOSITORY@$digest"
