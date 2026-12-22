@@ -603,12 +603,15 @@ async def _reporting_loop(ctx: Any, home: Path, stop_requested: threading.Event,
                                             profile_home=home), profile=profile_name,
                     settings=settings)
     bridge.profile_home = home
+    start: dict = {}
     if running.get("native_requested"):
         from .native_input import route_delivery, committed_conversation_state
         bridge.native_ingress = lambda delivery: route_delivery(running, delivery)
         bridge.native_conversation_state = lambda payload: committed_conversation_state(
             running.get("native_adapter"), bridge, payload)
-    diag.service_start(float(settings.get("tick_seconds", 2)), bridge.recheck_every)
+        # The start line says whether the Linear adapter this service routes to is connected.
+        start["adapter"] = "present" if getattr(running.get("native_adapter"), "_running", False) else "absent"
+    diag.service_start(float(settings.get("tick_seconds", 2)), bridge.recheck_every, **start)
     ingress = Path(settings.get("ingress_database") or home / "workspace" / "linear" / "ingress.db")
     server = None
     try:

@@ -129,6 +129,8 @@ FIELDS: dict[str, re.Pattern | None] = {  # None means integer
     "kind": re.compile(r"[a-z]{1,24}(?:_[a-z]{1,24}){0,3}|[A-Z][A-Za-z]{1,30}\.[a-z]{1,24}"),
     "state": re.compile(r"[a-z]{1,12}(?:_[a-z]{1,12}){0,2}"),
     "code": re.compile(r"[A-Z0-9_]{1,80}"), "exc": re.compile(r"[A-Z][A-Za-z0-9]{0,63}"),
+    # Whether the Linear platform adapter the reporting service routes Agent Sessions to is connected.
+    "adapter": re.compile(r"present|absent"),
 "suppressed": None, "next_s": None, "tick_s": None,
     "recheck_s": None, "waited_s": None,
     # Comma-separated field names (create readback differences), never field values.

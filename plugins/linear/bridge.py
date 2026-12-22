@@ -644,6 +644,16 @@ def _update_line(ident: str, line: str) -> str:
     first, _, rest = line.partition("\n")
     nested = "\n".join(f"  {part}" if part.strip() else "" for part in rest.split("\n")) if rest else ""
     return f"- {ident}: {first}" + (f"\n{nested}" if rest else "")
+# The plugin's own notices sometimes carry an internal reason (an exception's text); a person gets the plain one.
+HELD_NOTICE = ("The agent couldn't safely act on this, so nothing changed. An operator needs to check the "
+               "task on the agent's board.")
+_INTERNAL_WORDS = re.compile(r"(?i)\b(?:native|reconcil\w*|admission|admit\w*|executor|binding|completion contract|"
+                             r"inspect\w*|ordering|run-scoped|increment|authoritative|exact head|worker/effect|"
+                             r"effects?|idempoten\w*|retry key|profile)\b")
+def _plain_notice(body: str) -> str:
+    if _INTERNAL_WORDS.search(body or ""):
+        return HELD_NOTICE
+    return body
 # The one thought a person's Linear message on live work gets (Bridge.note, HF-917). No model turn reads it:
 # it is a native comment on the task, which the worker reads.
 NOTE_SAVED = "Got it. Your note was passed to the agent working on this; it reads it at its next step."
@@ -2191,7 +2201,7 @@ class Bridge:
             adoption_notice = {"id": stable_uuid4("decline", issue_id, session_id, session_id, body),
                 "issue_id": issue_id, "session_id": session_id, "one_try": True,
                 "requester_sessions": {issue_id: session_id}, "reporting_notice_version": 1,
-                "content": {"type": "thought", "body": body}}
+                "content": {"type": "thought", "body": _plain_notice(body)}}
             if (self.authorize_specialist_effect(issue_id) and
                     self.store.adopt_session(issue_id, row["task_id"], session_id, expected_owner=owner,
                         notice=adoption_notice, at=self.clock())):
@@ -2334,7 +2344,7 @@ class Bridge:
         if self.authorize_specialist_effect(issue_id):
             self.store.enqueue("activity", {"id": stable_uuid4("native-note", self.profile, issue_id, session_id, activity_id),
                 "issue_id": issue_id, "session_id": session_id, "one_try": True, "reporting_notice_version": 1,
-                "requester_sessions": {issue_id: session_id}, "content": {"type": kind, "body": body}},
+                "requester_sessions": {issue_id: session_id}, "content": {"type": kind, "body": _plain_notice(body)}},
                 at=self.clock())
     def _prompted(self, event, issue, session_id, row, activity) -> None:
         """A person's message when no native conversation receives it (the Linear platform is off)."""
@@ -2365,7 +2375,7 @@ class Bridge:
             stable = {"id": stable_uuid4("decline", issue_id, session_id, activity_id, body)} if activity_id else {}
             self.store.enqueue("activity", {**stable, "issue_id": issue_id, "session_id": session_id, "one_try": True,
                                "requester_sessions": {issue_id: session_id}, "reporting_notice_version": 1,
-                               "content": {"type": kind, "body": body}}, at=self.clock())
+                               "content": {"type": kind, "body": _plain_notice(body)}}, at=self.clock())
     def _thread(self, issue_id: str, since_ms: float = 0, until_ms: float = math.inf) -> str:
         """The Linear thread for a detached worker, which cannot read Linear: comments after `since_ms` and before
         the event itself. Best effort and bounded; the newest comments win. A quota pause retries the delivery."""

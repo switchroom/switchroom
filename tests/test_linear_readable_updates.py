@@ -10,7 +10,8 @@ from linear_fake_api import load_plugin
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import bridge as bridge_module
-from hermes_fleet_linear_plugin.bridge import TASK_BODY, _block_message, _done_body, _project_summary
+from hermes_fleet_linear_plugin.bridge import (HELD_NOTICE, TASK_BODY, _block_message, _done_body,
+                                               _plain_notice, _project_summary)
 
 # Words that belong in native Kanban history and logs, never in a Linear comment.
 INTERNAL = re.compile(r"(?i)\b(?:native|reconcil\w*|admission|admit\w*|executor|binding|completion contract|"
@@ -136,6 +137,13 @@ class DoneBodyTests(unittest.TestCase):
 
 
 class PlainNoticeTests(unittest.TestCase):
+    def test_internal_text_is_replaced_by_a_plain_sentence(self):
+        raw = "Native task explicitly references a different or ambiguous issue; instruction or reporting link held for inspection"
+        self.assertEqual(_plain_notice(raw), HELD_NOTICE)
+        self.assertIsNone(INTERNAL.search(HELD_NOTICE))
+        plain = "Not starting: this issue is closed or assigned to someone else."
+        self.assertEqual(_plain_notice(plain), plain)
+
     def test_every_literal_decline_reads_like_a_colleague(self):
         """Every hard-coded reply to a Linear session (decline, Stop, existing work, keepalive) is plain."""
         tree = ast.parse(Path(bridge_module.__file__).read_text())
@@ -158,6 +166,7 @@ class PlainNoticeTests(unittest.TestCase):
             with self.subTest(name=name):
                 text = getattr(bridge_module, name)
                 self.assertIsNone(INTERNAL.search(text), text)
+                self.assertEqual(_plain_notice(text), text)
                 self.assertTrue(text.endswith("."))
         self.assertIn("delegate the issue to the agent again", bridge_module.NOTE_STOPPED)
 
