@@ -25,6 +25,7 @@ from . import diag
 from . import acceptance
 from . import waits
 from . import checkpoints
+from . import senders
 log = logging.getLogger(diag.LOGGER_NAME)
 class ProjectUpdateDeferred(Exception):
     """The quiet period or another sender moved this batch before publication."""
@@ -1690,6 +1691,7 @@ class Bridge:
                        "blocked": "Blocked", **(settings.get("states") or {})}
         self.team_states = settings.get("team_states") or {}
         self.contracts = settings.get("completion_contracts") or {}
+        self.refusal_message = senders.refusal_message(settings.get("refusal_message"))
         self.workspace_projects = workspace_project_map(settings.get("workspace_projects"))
         self.quiet = float(settings.get("quiet_minutes", 30)) * 60
         self.recheck_every = float(settings.get("recheck_minutes", 5)) * 60
@@ -1999,6 +2001,9 @@ class Bridge:
         if issues is not None:
             issues[issue_id] = (stamp, copy.deepcopy(issue))
         return diag.remember(issue)
+    def sender_allowed(self, user_id: Any) -> bool:
+        """The one sender rule for Agent Session input; every route into this plugin asks it (senders.py)."""
+        return senders.allowed(user_id, own=self._own_viewer(), scope=getattr(self.api, "specialist_scope", None))
     def _specialist_session_event(self, event: dict[str, Any], issue_id: str, session_id: str):
         session = self.api.agent_session(session_id)
         authoritative_issue_id = session["issue"]["id"]
@@ -2009,6 +2014,8 @@ class Bridge:
         creator = (session.get("creator") or {}).get("id")
         if payload_creator and payload_creator != creator:
             raise LinearError("Agent Session payload creator does not match Linear", retryable=False)
+        if event.get("action") == "created" and creator is not None and not self.sender_allowed(creator):
+            raise senders.SenderRefused()  # Linear's own record of who opened it, also when the payload names nobody
         issue = self._effect_issue(authoritative_issue_id)
         activity = event.get("agentActivity") or {}
         if event.get("action") == "prompted":
@@ -2026,6 +2033,8 @@ class Bridge:
             payload_user = (activity.get("user") or {}).get("id")
             if payload_user and payload_user != user_id:
                 raise LinearError("Agent Activity payload actor does not match Linear", retryable=False)
+            if not self.sender_allowed(user_id):
+                raise senders.SenderRefused()
             activity = {**activity, "id": activity_id, "user": {"id": user_id, "name": user_id}}
         return issue, activity
     def _reject_specialist_scope(self, exc: LinearError) -> None:
@@ -5688,6 +5697,8 @@ class Bridge:
         elif kind == "comment":
             if payload.get("native_plan_section"):
                 return self._send_plan_section(row)
+            if payload.get("parked_delivery") and not self._parked_notice_allowed(payload):
+                return diag.because("sender_not_allowed")
             closing = bool(payload.get("native_outcome_comment") or payload.get("assessment"))
             verify = getattr(self.api, "verify_completion_comment" if closing else "verify_comment", None)
             if closing and payload.get("write_started") is True and callable(verify) and verify(row["id"], payload["issue_id"], payload["body"]):
@@ -5856,6 +5867,39 @@ class Bridge:
             self._drain_ingress(database, limit, retry_now=retry_now)
         finally:
             self._draining -= 1
+    def _notify_parked(self, event: dict[str, Any], issue_id: str, marker: str, repeats: bool) -> None:
+        """Tell the person who wrote to the agent that their message was set aside; nobody else is told.
+
+        The comment stands alone (the issue may have no tracked work), so it carries who sent the message:
+        ``_parked_notice_allowed`` asks Linear and the allowlist again when it goes out."""
+        person = senders.sender(event) if event.get("type") == "AgentSessionEvent" else None
+        session_id = (event.get("agentSession") or {}).get("id")
+        if not person or not session_id or not self.sender_allowed(person):
+            return
+        activity_id = (event.get("agentActivity") or {}).get("id") if event.get("action") == "prompted" else None
+        self.store.enqueue_once("comment", {"issue_id": issue_id,
+            "body": ("Your message to the agent failed three times" if repeats else
+                     "Your message to the agent could not be processed for 24 hours") +
+                    ", so it was set aside. An operator needs to check the agent's Linear inbox and retry it.",
+            "content_action": True, "unlinked_content": True, "sender_id": person,
+            "requester_sessions": {issue_id: session_id},
+            **({"requester_activities": {issue_id: activity_id}} if activity_id else {})}, marker, at=self.clock())
+    def _parked_notice_allowed(self, payload: dict[str, Any]) -> bool:
+        """At send time: Linear still names the recorded sender for that message, and they are still allowed.
+        A notice an earlier build queued records no sender, so it never goes out."""
+        issue_id, person = payload["issue_id"], payload.get("sender_id")
+        session_id = (payload.get("requester_sessions") or {}).get(issue_id)
+        activity_id = (payload.get("requester_activities") or {}).get(issue_id)
+        if not session_id or not self.sender_allowed(person):
+            return False
+        try:
+            session = self.api.agent_session(session_id)
+            actual = self.api.agent_activity(activity_id, session_id)["user"] if activity_id else session.get("creator")
+        except LinearError as exc:
+            if exc.retryable:
+                raise
+            return False
+        return session["issue"]["id"] == issue_id and (actual or {}).get("id") == person
     ROUTED_MEMORY = 1024
     def _first_route(self, agent: str, delivery: str) -> bool:
         """True the first time this process hands a delivery to native input (HF-823).
@@ -5898,6 +5942,7 @@ class Bridge:
                     diag.warn("webhook.delivery", "refused", "invalid_payload", evt=delivery)
                 else:
                     diag.remember_event(event)
+                    senders.require(self, event, float(received), attempts)
                     if self.native_ingress is not None and isinstance(event, dict) and event.get("type") == "AgentSessionEvent":
                         from .native_input import InboxDelivery
                         routed = self.native_ingress(InboxDelivery(
@@ -5908,6 +5953,10 @@ class Bridge:
                             continue  # Only the native committed-input hook may ACK it.
                     diag.clear()
                     diag.webhook(event, delivery, self.handle_webhook(event), bound=self.store.get)
+            except senders.SenderRefused as exc:
+                # Final for this input, whatever it asks (a Stop too): consumed once, with no effect and no retry.
+                self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)
+                senders.refused(self, event, delivery, exc)
             except Exception as exc:  # noqa: BLE001 - keep the inbox moving; back off, then park it loudly
                 self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)  # a retry routes it anew
                 # A ValueError or TypeError (a store guard, a bug) fails the same way on every retry: park it
@@ -5916,9 +5965,11 @@ class Bridge:
                 status = "failed" if (attempts + 1 >= DELIVERY_ERROR_TRIES if repeats else
                                       self.clock() - float(received) > 86_400) else "pending"
                 if attempts and status == "pending":
-                    diag.warn("webhook.delivery", "retry", "delivery_failed", evt=delivery, attempt=attempts + 1, exc=type(exc).__name__)
+                    diag.warn("webhook.delivery", "retry", "delivery_failed", evt=delivery, attempt=attempts + 1,
+                              code=diag.exc_reason(exc).upper(), exc=type(exc).__name__)
                 else:
-                    diag.evt("webhook.delivery", "failed", "delivery_failed", level=logging.ERROR, evt=delivery, attempt=attempts + 1, exc=type(exc).__name__)
+                    diag.evt("webhook.delivery", "failed", "delivery_failed", level=logging.ERROR, evt=delivery, attempt=attempts + 1,
+                             code=diag.exc_reason(exc).upper(), exc=type(exc).__name__)
                     log.debug("linear: delivery failed", exc_info=True)  # message and traceback only at DEBUG
                 if status == "failed":
                     try:
@@ -5926,18 +5977,12 @@ class Bridge:
                         issue_id = ((event.get("agentSession") or {}).get("issue") or {}).get("id") or \
                                    (event.get("data") or {}).get("id")
                         if issue_id:
-                            work = self.store.get(issue_id)
-                            self.store.enqueue_once("comment", {"issue_id": issue_id,
-                                "body": ("An update to this issue failed three times" if repeats else
-                                         "An update to this issue could not be processed for 24 hours") +
-                                        ", so the agent set it aside. An operator needs to check the agent's Linear "
-                                        "inbox and retry it.",
-                                **self._alert_route(work)}, f"{agent}:{delivery}", at=self.clock())
+                            self._notify_parked(event, issue_id, f"{agent}:{delivery}", repeats)
                             diag.warn("ingress.parked", "failed", "non_retryable" if repeats else "delivery_failed",
                                       iss=issue_id, evt=delivery, exc=type(exc).__name__)
                         else:
                             diag.evt("ingress.parked", "failed", "no_issue_destination", level=logging.ERROR, evt=delivery)
-                    except (ValueError, TypeError, AttributeError):
+                    except (LinearError, ValueError, TypeError, AttributeError):
                         diag.evt("ingress.parked", "failed", "invalid_payload", level=logging.ERROR, evt=delivery)
             db.execute("UPDATE deliveries SET status = ?, attempts = attempts + 1 WHERE logical_agent = ? "
                        "AND delivery_id = ?", (status, agent, delivery))
@@ -5962,6 +6007,7 @@ class Bridge:
             failure = exc
         finally:
             self._ingress_path = None
+        senders.deliver(self)
         checkpoints.deliver(self)  # chat lines of checkpoints on every card; never raises
         try:
             self.flush()

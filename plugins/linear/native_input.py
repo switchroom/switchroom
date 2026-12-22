@@ -197,7 +197,7 @@ def _work_facts(bridge, issue_id):
     return fact
 
 
-def _mention_comment(supplied, viewer_id):
+def _mention_comment(supplied, viewer_id, actor_id):
     """The human comment that started a mention session, or "" for a delegation.
 
     Linear opens every delegated session on a thread-root comment it writes itself
@@ -209,7 +209,9 @@ def _mention_comment(supplied, viewer_id):
     body, author = comment.get("body"), comment.get("userId") or user.get("id")
     if (isinstance(body, str) and body.strip() and isinstance(author, str) and author.strip()
             and author != viewer_id):
-        return body
+        # The allowed person opened this session under someone else's comment: those words are not theirs.
+        return body if author == actor_id else ("You were mentioned in a comment thread on this issue that someone "
+                                                "else started. Read the issue, then ask what is needed.")
     return ""
 
 
@@ -336,7 +338,7 @@ def project_input(bridge, event) -> NativeInput | None:
     if event["action"] == "created":
         actor_id = _identifier(session["creator"].get("id"), "assignment actor")
         message_id = session_id
-        mention = _mention_comment(supplied, api.identity["viewer_id"])
+        mention = _mention_comment(supplied, api.identity["viewer_id"], actor_id)
         if mention:
             source, text = "mention", mention
             diag.evt("session.admit", "skipped", "mention_conversation", iss=issue["id"], sess=session_id)

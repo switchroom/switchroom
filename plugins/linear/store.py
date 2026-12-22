@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS chat_outbox (
   platform TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
   enqueued_at REAL NOT NULL, last_error TEXT);
+CREATE TABLE IF NOT EXISTS refusals (
+  session_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', refused_at REAL NOT NULL);
 """
 # Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
 RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
@@ -2009,6 +2012,26 @@ class Store:
             if not self._row_admitted(db, row["id"]): return False
             db.execute("UPDATE outbox SET attempts = ?, next_at = ? WHERE id = ?", (attempts, now + delay, row["id"]))
         return False
+    # -- the operator's fixed answer to a refused sender (senders.py): ids only, once per Agent Session ----
+    def queue_refusal(self, session_id: str, issue_id: str, at: float) -> bool:
+        with self._tx() as db:
+            return bool(db.execute("INSERT OR IGNORE INTO refusals (session_id, issue_id, next_at, refused_at) "
+                                   "VALUES (?, ?, ?, ?)", (session_id, issue_id, at, at)).rowcount)
+    def begin_refusal(self, now: float) -> dict[str, Any] | None:
+        """The oldest due answer, its attempt already recorded; one unsent after 24 h is given up."""
+        with self._tx() as db:
+            db.execute("UPDATE refusals SET state='failed' WHERE state='pending' AND refused_at <= ?", (now - GIVE_UP_AFTER,))
+            row = db.execute("SELECT * FROM refusals WHERE state='pending' AND next_at <= ? "
+                             "ORDER BY refused_at, session_id LIMIT 1", (now,)).fetchone()
+            if row is None:
+                return None
+            attempt = int(row["attempts"]) + 1
+            db.execute("UPDATE refusals SET attempts=?, next_at=? WHERE session_id=?",
+                       (attempt, now + retry_delay(attempt), row["session_id"]))
+            return {**dict(row), "attempts": attempt}
+    def settle_refusal(self, session_id: str, state: str) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE refusals SET state=? WHERE session_id=? AND state='pending'", (state, session_id))
     # -- chat outbox: checkpoint lines for Telegram and Slack (checkpoints.py) --------------
     def checkpoint_cursor(self, board: str) -> int:
         """The newest board comment id already read for checkpoints on ``board``."""

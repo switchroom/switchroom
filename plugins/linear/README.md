@@ -805,9 +805,20 @@ model turn. Each input is handled in this order:
 4. Everything else (no task bound, or the work finished): an ordinary conversation turn
    through native admission, model tools and replies; a status request creates no task.
 
-Steps 1 and 3 run Core's sender allowlist for this platform (`LINEAR_ALLOWED_USERS`) first.
-A delegation or message from anyone else writes nothing and is consumed once
-(`session.admit refused sender_not_allowed`); a Stop from them is refused.
+Before any of this, the bridge checks who sent the input (`senders.py`), whether or not the platform is
+enabled. The list is `LINEAR_ALLOWED_USERS`, else `platforms.linear.allowed_users`; `*` means anyone in the
+workspace, no list means nobody, and `specialist_scope.allowed_requester_ids` narrows it further. A
+delegation, message or Stop from anyone else has no effect and is consumed once, logged by type only
+(`session.admit refused sender_not_allowed`): its words reach no model turn, session, memory, task, other
+agent or log. A list that cannot be read holds the input for a retry. A follow-up is judged by its own author, never by
+who opened the session, and a delegation whose first activity has another author is refused. The app's own
+delegation has no creator and names this app (`identity.viewer_id`) as recipient and author; it is accepted
+when its issue's work is tracked here, and otherwise refused after ten minutes unless the list is `*`. A
+session with no creator and any other author, or none, is always refused. Core's own allowlist still applies to conversation turns.
+
+The optional `refusal_message` setting (Markdown, at most 2,000 characters) is posted back to a refused
+person as that session's reply: the same fixed text, once per Agent Session, with no model run, task or
+status change. Without it, or when Linear does not name the sender, the refusal is silent.
 
 A delegation starts its one task under the same one-owner rule as chat: ensure the task with
 the `linear:<issue_id>` key, bind it, adopt the session and post a fixed thought. A new human
@@ -1056,7 +1067,10 @@ The client keeps one pause and budget file per profile, `<state_database>.rate-l
   does not decode is dropped (`invalid_payload`). A failure that repeats by nature (a `ValueError`
   or `TypeError`: a store guard or a bug) parks the delivery after three tries
   (`ingress.parked failed non_retryable`); anything else (Linear, the native receiver) keeps
-  retrying for a day before it parks. A parked delivery asks an operator on its issue.
+  retrying for a day before it parks. When a parked delivery was a person's message or delegation, a
+  comment tells them and asks for an operator, but only while Linear still names them as its sender and
+  they are still allowed (checked again as it is sent). Any other parked delivery is only logged and
+  listed by `hermes linear status`.
 
 
 Delegated workers with a verified native human conversation can invoke `clarify` directly.
