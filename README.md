@@ -73,7 +73,7 @@ The example profiles in `compose.example.yaml` are synthetic. See [`docs/overlay
 
 ### Camoufox browser
 
-The image installs Camoufox (pinned and attested) with a supervised, loopback-only camofox-browser service that opens it headed on the agent's own Bot Desktop. The official `camofox` plugin and `plugins/camoufox-desktop/` (Take over fence, hand-back note, steering, dock icon) make it the agent's primary browser once the overlay mounts and enables them; Chromium `browser_exec` stays as the backup. Details: [`docs/camoufox.md`](docs/camoufox.md).
+The image installs Camoufox (pinned and attested) with a supervised, loopback-only camofox-browser service that opens it headed on the agent's own Bot Desktop. The official `camofox` plugin and `plugins/camoufox-desktop/` (Take over fence, hand-back note, the `screen_handoff` link tool with automatic take-back, steering, dock icon) make it the agent's primary browser once the overlay mounts and enables them; Chromium `browser_exec` stays as the backup. Details: [`docs/camoufox.md`](docs/camoufox.md).
 
 ### Claude ACP
 
@@ -214,7 +214,6 @@ Coding agents should start at [`AGENTS.md`](AGENTS.md). Product scope is [`refer
 - [`plugins/linear/`](plugins/linear/) — optional Linear integration on core Kanban (staged, disabled)
 - [`plugins/kokoro-voice/`](plugins/kokoro-voice/README.md) — optional local Kokoro sidecar TTS, with opt-in reply audio for app chats
 - [`recipes/`](recipes/) — opt-in Compose recipes: gated A2A, reviewed artifact publishing ([acceptance run](docs/opt-in-recipes-acceptance.md))
-- [`plugins/screen-handoff/`](plugins/screen-handoff/) — optional `screen_handoff` tool: a link to the agent's Bot Screen, plus automatic take-back when a user messages the agent
 - [`plugins/kanban-worker-priority/`](plugins/kanban-worker-priority/) — optional renice of Kanban workers via `on_kanban_worker_spawned`
 - [`plugins/readonly-source/`](plugins/readonly-source/) — optional allowlisted read-only snapshot tools
 - [`plugins/onepassword-connect/`](plugins/onepassword-connect/) — optional headless browser-vault login source for profiles whose 1Password is a Connect server
