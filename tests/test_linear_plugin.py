@@ -142,7 +142,7 @@ class LinearPluginUnitTests(unittest.TestCase):
     def test_production_file_inventory(self) -> None:
         self.assertEqual(sorted(p.name for p in PLUGIN.iterdir() if p.is_file()),
                          ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "checkpoints.py", "diag.py", "native_input.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
-                          "store.py", "takeover.py", "transport.py", "waits.py", "work.py"])
+                          "store.py", "transport.py", "waits.py", "work.py"])
 
     def test_public_plugins_read_no_fork_only_session_fields(self) -> None:
         # The delegated worker's live "Working" step is retired: the chat progress bubble is the one
@@ -432,11 +432,11 @@ RESTART = "[Linear] The gateway restarted while you were working on a Linear iss
 class SettingsAllowlistTests(unittest.TestCase):
     def test_every_service_setting_the_bridge_reads_is_loaded_from_config(self) -> None:
         # The service builds its settings only from plugin.SETTINGS; a key the bridge reads but the
-        # allowlist omits is silently never loaded (takeover was, so take_over always refused).
+        # allowlist omits is silently never loaded.
         read = set()
         for name in ("__init__.py", "bridge.py"):
             read |= set(re.findall(r'settings\.get\("([a-z_]+)"', (PLUGIN / name).read_text()))
-        self.assertTrue({"takeover", "states", "board"} <= read)
+        self.assertTrue({"states", "board"} <= read)
         self.assertEqual(sorted(read - set(plugin.SETTINGS)), [])
 
 

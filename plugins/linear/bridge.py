@@ -758,13 +758,6 @@ def _existing_work_notice(status: str | None) -> str:
         return "Earlier work on this issue has already finished, so nothing new was started."
     return ("This issue already has paused work, so nothing new was started. Ask the agent to resume it "
             "when ready.")
-def _local_work_problem(status: str | None) -> str:
-    """Why earlier work on this agent's board would leave nobody running a taken-over issue."""
-    if status in ("done", "archived"):
-        return "this agent's earlier work on this issue has already finished, so taking over would start nothing here"
-    if status in ("blocked", "triage"):
-        return "this agent's earlier work on this issue is paused, so taking over would start nothing here"
-    return "this agent's earlier work on this issue is waiting on something else, so taking over would start nothing here"
 
 
 def _same_work_notice(status: str | None, from_chat: bool, recorded: bool = False) -> str:
@@ -785,7 +778,7 @@ def _same_work_notice(status: str | None, from_chat: bool, recorded: bool = Fals
     return "This work was set up from chat and is waiting to start, so nothing new was started."
 def _adopted_session_notice(status: str | None, source: str) -> str:
     """The thought on an Agent Session that now reports work already running (never a response)."""
-    where = {"chat": ", continued from chat", "takeover": ", taken over from another agent"}.get(source, "")
+    where = {"chat": ", continued from chat"}.get(source, "")
     if status == "running":
         state = "The agent is working on it now"
     elif status == "ready":
@@ -849,11 +842,6 @@ def _stopped_sentence(reason: str) -> str:
         elif not re.search(r"(?i)\b(?:do not|don't) resume\b|\bkeep (?:this|the) (?:task|work) stopped\b", sentence):
             kept.append(_sentence(sentence))
     return " ".join(kept + [until or "It stays stopped until someone asks the agent to resume."]).strip()
-# The pause a takeover's hand_off writes (takeover.HANDOFF_REASON, matched exactly). It asks the
-# reader for nothing, so it never reads as "Waiting on you". Any other pause, even one whose
-# words mention a handover, keeps its ordinary wording.
-_HANDOFF_PAUSE = re.compile(r"Paused for a handover to (?P<to>[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}) "
-                            r"\[handoff:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]")
 # Agent Session activity types Linear also posts as a reply comment in the issue thread.
 # Thoughts and actions stay inside the session panel.
 THREAD_ACTIVITY_TYPES = frozenset({"elicitation", "response", "error"})
@@ -892,12 +880,6 @@ def _block_message(payload: dict, task_status: str, *, session: bool = False) ->
     kind = payload.get("kind")
     internal = kind in {"capability", "transient"}  # Malformed native kinds fail this event, scoped.
     raw = str(payload.get("reason") or "").strip()
-    handoff = _HANDOFF_PAUSE.fullmatch(raw)
-    if handoff and kind == "needs_input":
-        to = handoff.group("to")
-        return "response", (f"Paused for a handover to {to}. Nothing is needed from you: {to} continues this work "
-                            f"once the handover is confirmed. If it doesn't complete, {to} says so here and this work "
-                            f"stays paused until someone asks {to} to let this agent continue or to take it over again.")
     wait = waits.parse(payload)
     if wait:
         # Waiting on other issues, a delivery or CI, not on a person. A repeated wait lands in
@@ -1790,8 +1772,6 @@ class Bridge:
         settings = settings or {}
         self.store, self.api, self.kanban, self.profile, self.clock = store, api, kanban, profile, clock
         self.ingress_profile = validate_ingress_profile(settings.get("ingress_profile")) or profile
-        from . import takeover
-        self.takeover = takeover.settings(settings.get("takeover"), default_name=self.ingress_profile)
         cutoff = validate_activation_cutoff_ms(settings.get("activation_cutoff_ms"))
         self.activation_cutoff_ms = store.activation_cutoff_ms(cutoff)
         self.states = {"todo": "Todo", "in_progress": "In Progress", "in_review": "In Review", "done": "Done",
@@ -1927,7 +1907,7 @@ class Bridge:
             payload["ephemeral"] = True
         return ("activity", payload)
     def comment(self, issue_id: str, body: str, *, row: dict[str, Any] | None = None,
-                terminal: bool = False, requires_status_id: str = "", takeover: bool = False) -> str:
+                terminal: bool = False, requires_status_id: str = "") -> str:
         if not self.authorize_specialist_effect(issue_id):
             return ""
         work = row or self.store.get(issue_id)
@@ -1935,7 +1915,6 @@ class Bridge:
             self._native_effect_task(issue_id)
         return self.store.enqueue("comment", {"issue_id": issue_id, "body": body,
                                        "terminal": terminal, "requires_status_id": requires_status_id,
-                                       "takeover": takeover,
                                        **self._alert_route(row or self.store.get(issue_id))}, at=self.clock())
     def activity(self, issue_id: str, session_id: str, kind: str, body: str,
                  *, row: dict[str, Any] | None = None) -> str:
@@ -2279,7 +2258,7 @@ class Bridge:
                 self.release_parked(issue_id)
             return diag.evt("session.reuse", "applied", "same_session", **fields) or True
         if ((event.get("agentSession") or {}).get("creatorId") and created.get("origin") == "chat"
-                and not created.get("takeover_from") and not created.get("record_done")
+                and not created.get("record_done")
                 and self._not_started(issue_id, row["task_id"]) == "interrupted"):
             # A person delegating it in Linear is fresh authority for a chat start that never got going.
             if self.release_parked(issue_id, delegated_ms=event_ms(event), announce=False):
@@ -2301,7 +2280,7 @@ class Bridge:
             status, notice = self.native_status(issue_id).get("status"), RESUMED_NOTICE
         owner = row.get("owner_ref") or ""
         if not owner or self.store.session_answered(issue_id, owner):
-            source = ("takeover" if created.get("takeover_from") else "chat") if created.get("origin") == "chat" else ""
+            source = "chat" if created.get("origin") == "chat" else ""
             body = (RESUMED_NOTICE if resumed else NOT_STARTED[not_started] if not_started else
                     _adopted_session_notice("finishing" if closing else status, source))
             adoption_notice = {"id": stable_uuid4("decline", issue_id, session_id, session_id, body),
@@ -2712,7 +2691,7 @@ class Bridge:
             self.activity(issue_id, session_id, "thought", _started_notice(status))
         return True
 
-    def release_parked(self, issue_id: str, *, proven_ms: float | None = None, delegated_ms: float | None = None,
+    def release_parked(self, issue_id: str, *, delegated_ms: float | None = None,
                        recovery: bool = False, announce: bool = True) -> bool:
         """Lift the park of the task our own creation made for this issue, once it is bound.
 
@@ -2720,12 +2699,11 @@ class Bridge:
         upstream's plain unblock; a Stop that lands in between wins (``Kanban.resume_wait``). It is
         decided once (``release:`` intent). A delegation is released at once: an earlier build's task
         parked until its Linear conversation input committed (``requires_native_input``) is released
-        the same way, since that input no longer exists (HF-917). record_done is never released. A take_over task is released only by the take_over call that
-        has just proven a handover (``proven_ms``), with no person's routing change since. The
+        the same way, since that input no longer exists (HF-917). record_done is never released. The
         service loop (``recovery``) finishes only an interrupted Linear delegation. A person's Linear
         delegation (``delegated_ms``) is fresh authority for a chat start that never got going. Every
         release re-reads the issue: it must be open, and its delegate this app (a chat start may also
-        be still undelegated; a take_over task may still show the old delegate). True once it may run."""
+        be still undelegated). True once it may run."""
         row = self.store.get(issue_id)
         created = self.store.native_intent(f"create:{issue_id}") or {}
         payload = created.get("payload") or {}
@@ -2741,25 +2719,21 @@ class Bridge:
             return True
         if recovery and payload.get("origin") == "chat":
             return False  # A chat start is finished by repeating that request, never later on its own.
-        if delegated_ms is not None and (payload.get("origin") != "chat" or payload.get("takeover_from")):
-            return False
-        if payload.get("takeover_from") and proven_ms is None:
+        if delegated_ms is not None and payload.get("origin") != "chat":
             return False
         adapter = self._binding_adapter(issue_id)
         hold = adapter.pristine_hold(row["task_id"])
         if hold is None:
             return False
-        since = float(next(value for value in (proven_ms, delegated_ms, payload["source_ms"]) if value is not None))
+        since = float(delegated_ms if delegated_ms is not None else payload["source_ms"])
         stop = self.store.native_intent(f"unbound-stop:{issue_id}")
         if stop and float(stop.get("source_ms") or 0) >= since:
             return False
         issue, viewer = self._effect_issue(issue_id), self.api.viewer_id()
         delegate = (issue.get("delegate") or {}).get("id")
         from_chat = payload.get("origin") == "chat" and delegated_ms is None and not recovery
-        allowed = {viewer, None, payload.get("takeover_from")} if from_chat else {viewer}
+        allowed = {viewer, None} if from_chat else {viewer}
         if (issue.get("state") or {}).get("type") in CLOSED or delegate not in allowed:
-            return False
-        if payload.get("takeover_from") and not self._chat_admission_allowed(issue_id, payload, issue, since=since):
             return False
         self.store.native_intent_prepare(key, {"issue_id": issue_id, "task_id": row["task_id"], "park_event_id": hold})
         release = getattr(adapter, "release_hold", None) or adapter.resume_wait  # adapters without the unassigned hold
@@ -2813,23 +2787,17 @@ class Bridge:
         return True
 
     def _chat_admission_allowed(self, issue_id: str, payload: dict, issue: dict, *, since: float | None = None) -> bool:
-        """May chat-started admission proceed while Linear shows no delegate yet (or, for take_over,
-        still shows exactly the old delegate whose run a verified handover ended)?
+        """May chat-started admission proceed while Linear shows no delegate yet?
 
         Only when no person changed state, assignee or delegate since the chat request: someone
         reassigning or undelegating it wins, however late admission resumes (after a crash, or
         while our delegate write is pending or held). The history read is skipped only when
-        Linear has not moved since the request. For take_over the old delegate app reporting its
-        pause (moving the issue to Blocked) is not a person's decision; any other move by it (it
-        reporting that someone resumed it) is, so a late admission never runs beside it.
-        ``since``: the request's time when not the creation's (a proven take_over's own proof).
+        Linear has not moved since the request. ``since``: the request's time when not the creation's.
         """
         since = float(payload["source_ms"]) if since is None else since
         if iso_ms(issue.get("updatedAt")) <= since:
             return True
-        old = payload.get("takeover_from")
-        if self._human_routing_changed(issue_id, since,
-                                       pause_of=(old, self.state_id(issue, "blocked")) if isinstance(old, str) and old else None):
+        if self._human_routing_changed(issue_id, since):
             diag.evt("claim.decision", "skipped", "human_routing_change", iss=issue_id)
             return False
         return True
@@ -2853,10 +2821,9 @@ class Bridge:
             issue = issue or self._effect_issue(issue_id)
             if (issue.get("state") or {}).get("type") in CLOSED:
                 return "closed"
-            old = self._takeover_replaces(issue_id, row.get("task_id"))
-            if issue.get("delegate") is not None and (old is None or issue["delegate"].get("id") != old):
+            if issue.get("delegate") is not None:
                 return "unknown"
-            # The request is the authority (for take_over, its proof): a person's change since wins.
+            # The request is the authority: a person's change since wins.
             since = float((self.store.native_intent(f"create:{issue_id}") or {})["payload"]["source_ms"])
             viewer = self.api.viewer_id()
             if iso_ms(issue.get("updatedAt")) <= since:
@@ -2868,7 +2835,7 @@ class Bridge:
                 except LinearError:
                     return "unprovable"
             human = [node for node in nodes if iso_ms(node.get("createdAt")) > since and self._routed(node)
-                     and node.get("actorId") not in (viewer, old)]
+                     and node.get("actorId") != viewer]
             if any((node.get("fromDelegate") or {}).get("id") == viewer and not node.get("toDelegate") for node in human):
                 return "removed"
             if not complete:
@@ -2883,19 +2850,6 @@ class Bridge:
             return "retry"
         except LinearError:
             return "unknown"
-
-    def _takeover_replaces(self, issue_id: str, task_id: str | None) -> str | None:
-        """The old delegate a take_over replaced, when this binding is that takeover's own task (only
-        created after the verified handover); else None. Routing for such a task may replace exactly
-        that delegate, and that delegate app's own writes are not a person's decision."""
-        created = self.store.native_intent(f"create:{issue_id}") or {}
-        payload = created.get("payload") or {}
-        old = payload.get("takeover_from")
-        if not (isinstance(old, str) and old and created.get("state") == "applied" and task_id
-                and created.get("task_id") == task_id and payload.get("origin") == "chat"
-                and not payload.get("record_done")):
-            return None
-        return old
 
     def _chat_started(self, row: dict | None) -> bool:
         """This store's bound task was created here from a chat request (the create intent applied to it)."""
@@ -2982,8 +2936,7 @@ class Bridge:
         return {"issue_id": issue_id, "task_id": task.id, "status": task.status}
 
     def entrust(self, issue_id: str, *, route: dict | None = None, record_done: dict | None = None,
-                route_delegate: Callable[[dict, str], str] | None = None, takeover_from: str | None = None,
-                note: str = "", proven_ms: float | None = None, workspace: str | None = None) -> dict:
+                route_delegate: Callable[[dict, str], str] | None = None, workspace: str | None = None) -> dict:
         """Chat-requested work under the same ownership rule a Linear assignment uses.
 
         The chat request is the authority, as a delegation is for _start. One native task per
@@ -2996,18 +2949,15 @@ class Bridge:
         after creation (which writes nothing to Linear), with the issue version read under that
         lock: no tick write can land between that read and the queued delegate, and the status
         writes that follow from the work are queued after it. Its result is returned as
-        "routing". takeover_from, note and proven_ms are for take_over: the delegate whose work a
-        verified handover ended, a line for the new task saying where to continue from, and when
-        that handover was requested. A takeover task is only created with that proof, and a
-        person's routing change or a Stop since the request refuses it. workspace names the Hermes
+        "routing". workspace names the Hermes
         project (one of ``workspace_projects``) whose repo a new task works in; without it the
         issue's labels decide. Existing work keeps its own workspace.
         """
         with self.lock(issue_id):
-            issue, row = self.entrust_checks(issue_id, takeover_from=takeover_from)
+            issue, row = self.entrust_checks(issue_id)
             if row is not None:
                 if not record_done:
-                    self.release_parked(issue_id, proven_ms=proven_ms)  # a repeat finishes an interrupted start
+                    self.release_parked(issue_id)  # a repeat finishes an interrupted start
                 return self._entrust_bound(row, route, record_done, route_delegate, issue)
             if self.store.native_intent(f"create:{issue_id}") is None:
                 existing = self._discover(issue)
@@ -3016,17 +2966,13 @@ class Bridge:
                 (existing[0][0] if len(existing) == 1 else self.kanban).require_writable()
                 if existing:
                     return self._entrust_existing(issue, existing, route, record_done, route_delegate)
-            return self._entrust_create(issue, route, record_done, route_delegate, note=note, takeover_from=takeover_from,
-                                        proven_ms=proven_ms, workspace=workspace)
+            return self._entrust_create(issue, route, record_done, route_delegate, workspace=workspace)
 
-    def entrust_checks(self, issue_id: str, *, takeover_from: str | None = None,
-                       allow_closed: bool = False) -> tuple[dict, dict | None]:
+    def entrust_checks(self, issue_id: str) -> tuple[dict, dict | None]:
         """Every refusal entrust can make before it writes anything: (current issue, own binding or None).
 
-        take_over runs these before asking the old delegate to stop, so a request this agent would
-        refuse anyway never stops anyone. ``takeover_from`` is the delegate whose work a verified
-        handover just ended; that delegate alone is not a reason to refuse. A link to work that ended
-        because the issue was closed in Linear is dropped first, so the issue may start fresh work."""
+        A link to work that ended because the issue was closed in Linear is dropped first, so the
+        issue may start fresh work."""
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
             # Specialist reporting needs a bound requester session: work starts from a Linear assignment.
             raise LinearError("This agent starts work from a Linear assignment, not from chat", retryable=False)
@@ -3037,101 +2983,19 @@ class Bridge:
                 raise LinearError("Native executor profile is unverified", retryable=False)
             issue = self._effect_issue(issue_id)
             delegate_id = (issue.get("delegate") or {}).get("id")
-            if delegate_id is not None and delegate_id not in (self.api.viewer_id(), takeover_from):
+            if delegate_id is not None and delegate_id != self.api.viewer_id():
                 # Another agent is delegate: its assignment owns the work. Nothing is created or bound.
                 diag.evt("chat.entrust", "refused", "delegated_elsewhere", iss=issue_id)
                 raise LinearError("This issue is delegated to another agent, so nothing was started here and that "
-                                  "agent was not touched. To move the work here, use take_over: it asks that agent to "
-                                  "pause its work and hand it over, then continues here as one task", retryable=False)
+                                  "agent was not touched", retryable=False)
             row = self.store.get(issue_id)
             if self._release_closed(row) or self._release_gone(row):
                 row = None  # Its work ended when the issue was closed in Linear, or its task is gone: new work starts fresh.
             if row is not None and row.get("origin") != "native":
                 raise LinearError("This issue has older work from a previous setup that needs a check first; nothing was started", retryable=False)
-            if row is None and not allow_closed and (issue.get("state") or {}).get("type") in CLOSED:
+            if row is None and (issue.get("state") or {}).get("type") in CLOSED:
                 raise LinearError("This issue is closed; reopen it or create a new issue for more work", retryable=False)
             return issue, row
-
-    def takeover_preflight(self, issue_id: str, *, takeover_from: str) -> tuple[str, str | None]:
-        """take_over's checks before the old delegate is asked anything: ("ask_owner", None) when,
-        after a verified handover, entrust would create exactly one task here; ("already_here",
-        None) when a takeover from that delegate already started its task here (ready or running)
-        and only Linear routing may be left; ("refuse_held", plain words) when an earlier takeover
-        from that delegate left something here that a new one can't start (so the delegate may
-        still be paused for it); otherwise ("refuse", plain words). Raises entrust's own refusals
-        (LinearError) as entrust_checks does, except a closed issue: chat refuses that itself
-        first, and once it is reopened a new take_over can start.
-
-        While a task for this issue is bound here, the old delegate is never asked for anything:
-        an existing local task is reused by entrust, never replaced."""
-        with self.lock(issue_id):
-            issue, row = self.entrust_checks(issue_id, takeover_from=takeover_from, allow_closed=True)
-            created = self.store.native_intent(f"create:{issue_id}") or {}
-            payload = created.get("payload") or {}
-            ours = payload.get("origin") == "chat" and payload.get("takeover_from") == takeover_from
-            if row is not None:
-                task = self._binding_adapter(issue_id).require_task(row["task_id"])
-                from_this_takeover = (ours and created.get("state") == "applied" and created.get("task_id") == task.id
-                                      and not payload.get("record_done"))
-                if task.status in ("ready", "running"):
-                    if from_this_takeover:
-                        return "already_here", None
-                    return "refuse", ("this agent already has work running on this issue, so the other agent was not "
-                                      "asked to stop; a person needs to decide which one continues")
-                if from_this_takeover and self._never_released(issue_id, task.id):
-                    return "ask_owner", None  # Bound but never started: a new proven handover starts it.
-                return ("refuse_held" if from_this_takeover else "refuse"), _local_work_problem(task.status)
-            if created:
-                if created.get("superseded_by") == "stop":
-                    return ("refuse_held" if ours else "refuse"), (
-                        "someone stopped this agent's earlier takeover of it in Linear, so that task won't be started here")
-                return ("refuse_held" if ours else "refuse",
-                        "an earlier start of this work here didn't finish setting up and needs a check first")
-            existing = self._discover(issue)
-            if not existing:
-                return "ask_owner", None
-            try:
-                _, task = self._existing_task(issue, existing)
-            except LinearError as exc:
-                return "refuse", str(exc).rstrip(".")[:1].lower() + str(exc).rstrip(".")[1:]
-            if task.status in ("ready", "running"):
-                return "refuse", ("this agent already has work running on this issue, so the other agent was not "
-                                  "asked to stop; a person needs to decide which one continues")
-            return "refuse", _local_work_problem(task.status)
-
-    def _local_task(self, issue_id: str):
-        """This agent's task for the issue: the bound one, else the one an unsettled creation (a lost
-        reply) may have made, found by its key; None when there is none. A legacy binding is False."""
-        row = self.store.get(issue_id)
-        if row is not None:
-            return self._binding_adapter(issue_id).require_task(row["task_id"]) if row.get("origin") == "native" else False
-        created = self.store.native_intent(f"create:{issue_id}") or {}
-        found = self.kanban.find_created(created["payload"]["external_key"]) if created.get("state") == "attempting" else []
-        return found[0] if found else None
-
-    def takeover_local_status(self, issue_id: str) -> str | None:
-        """The status of this agent's task for the issue (None when there is none)."""
-        with self.lock(issue_id):
-            return getattr(self._local_task(issue_id), "status", None)
-
-    def _never_released(self, issue_id: str, task_id: str) -> bool:
-        """Our parked creation for this issue that has never run: no release, pristine park."""
-        return (not (self.store.native_intent(f"release:{issue_id}:{task_id}") or {}).get("state")
-                and self._binding_adapter(issue_id).pristine_hold(task_id) is not None)
-
-    def takeover_resume_problem(self, issue_id: str) -> str | None:
-        """Before a person's resume of the old delegate: plain words for why it must not be resumed
-        (this agent has a task for the issue: it runs, ran or is linked), else None. A task created
-        here that is still parked and never started is no reason: it starts only after a new proof."""
-        with self.lock(issue_id):
-            task = self._local_task(issue_id)
-            if task is None or (task and getattr(task, "status", None) == "blocked"
-                                and self._never_released(issue_id, task.id)):
-                return None
-            status = getattr(task, "status", None)
-            return ("this agent is already running it" if status in ("ready", "running") else
-                    "this agent's work on it has already finished" if status in ("done", "archived") else
-                    "this agent already has work linked to it")
 
     def _workspace_project(self, issue_id: str) -> str | None:
         """The Hermes project for an issue whose labels name exactly one mapped project, else None (scratch).
@@ -3197,11 +3061,8 @@ class Bridge:
         return self._entrust_bound(self.store.get(issue["id"]), route, None, route_delegate, issue)
 
     def _entrust_create(self, issue: dict, route: dict | None, record_done: dict | None, route_delegate=None,
-                        note: str = "", takeover_from: str | None = None, proven_ms: float | None = None,
                         workspace: str | None = None) -> dict:
         issue_id, key = issue["id"], f"linear:{issue['id']}"
-        if takeover_from and proven_ms is None:
-            raise LinearError("A takeover task is only created right after the other agent confirmed its pause", retryable=False)
         project = (issue.get("project") or {}).get("id")
         # Work already finished in chat never runs, so it gets no worktree.
         workspace = None if record_done else (self.workspace_choice(workspace) or self._workspace_project(issue_id))
@@ -3209,21 +3070,13 @@ class Bridge:
                    "board": self.kanban.board or "default", "external_key": key,
                    "title": f"{issue.get('identifier') or issue_id}: {issue.get('title') or 'Linear issue'}",
                    "body": TASK_BODY.format(ident=issue.get("identifier") or issue_id, url=issue.get("url") or "",
-                                            context="\n\n".join(part for part in (note, issue.get("description") or "") if part))
+                                            context=issue.get("description") or "")
                            + (WORKTREE_NOTE.format(project=workspace) if workspace else ""),
                    **({"workspace_project": workspace} if workspace else {}),
                    "created_by": "linear", "completion_contract": self.contracts.get(project) or "local-only",
-                   # The request is the authority: for take_over, its proof (a person's change since then wins).
-                   "source_ms": float(proven_ms) if takeover_from else self.clock() * 1000,
+                   # The request is the authority (a person's change since then wins).
+                   "source_ms": self.clock() * 1000,
                    "origin": "chat", "record_done": bool(record_done), "parked": True, "hold": hold_kind(self.kanban)}
-        if takeover_from:
-            # The old delegate whose run a verified handover ended: routing may replace exactly
-            # that delegate, never anyone else.
-            payload["takeover_from"] = takeover_from
-            if not self._chat_admission_allowed(issue_id, payload, issue):
-                # Nothing is created, so a later take_over (a new request) may start it.
-                raise LinearError("Not started: a person changed this issue's status, assignee or delegate in Linear "
-                                  "while the task was being set up", retryable=False)
         intent_key, requested_ms = f"create:{issue_id}", float(payload["source_ms"])
         prior = self.store.native_intent(intent_key)
         if prior:
@@ -3254,7 +3107,7 @@ class Bridge:
             task = found[0]
         if not self._bind_created(intent_key, payload, task, issue, project_id=project, at=payload["source_ms"]):
             raise LinearError("Existing or uncertain binding needs reconciliation", retryable=False)
-        self.release_parked(issue_id, proven_ms=proven_ms)
+        self.release_parked(issue_id)
         self.kanban.subscribe(task.id, issue_id, issue=issue)
         return self._entrust_bound(self.store.get(issue_id), route, record_done, route_delegate, issue)
 
@@ -3512,13 +3365,8 @@ class Bridge:
                 "binding_revision": revision, "completion_scope": binding.get("completion_scope")}
     def queue_delegate_self(self, issue_id: str, request_id: str, *, expected_delegate_id: str | None,
                             expected_updated_at: str, expected_binding_revision: str,
-                            caller_context: dict, requester: dict, recorded_done: bool = False,
-                            replaces_delegate: str | None = None) -> str:
-        """Change only Linear routing, after the caller has inspected native work.
-
-        replaces_delegate (take_over): the old delegate this app replaces; it must also be the
-        expected delegate. Its own pause report (moving the issue to Blocked) does not hold routing;
-        any other routing change by it (reporting a resume) does."""
+                            caller_context: dict, requester: dict, recorded_done: bool = False) -> str:
+        """Change only Linear routing, after the caller has inspected native work."""
         with self.lock(issue_id):
             prior = self.store.outbox_row(request_id)
             binding = self.store.native_binding(issue_id)
@@ -3530,9 +3378,7 @@ class Bridge:
                        "expected_updated_at": expected_updated_at, "expected_binding_revision": expected_binding_revision,
                        "native_binding": binding, "task_id": (binding or {}).get("task_id"),
                        "caller_context": caller_context, **requester,
-                       **({"recorded_done": True} if recorded_done else {}),
-                       **({"replaces_delegate": replaces_delegate}
-                          if replaces_delegate and replaces_delegate == expected_delegate_id else {})}
+                       **({"recorded_done": True} if recorded_done else {})}
             if not prior:
                 self._delegate_preflight(payload)
             row_id = self.store.enqueue("delegate", payload, at=self.clock())
@@ -3556,41 +3402,23 @@ class Bridge:
             raise LinearError("Native work has ended or changed; inspect its history", retryable=False)
         if (issue.get("state") or {}).get("type") in CLOSED:
             raise LinearError("Issue is closed; no routing change was made", retryable=False)
-        old = payload.get("replaces_delegate")
-        old = old if isinstance(old, str) and old and old == payload["expected_delegate_id"] else None
         if (issue.get("delegate") or {}).get("id") != payload["expected_delegate_id"] or (
                 issue.get("updatedAt") != payload["expected_updated_at"] and (
-                    not (payload.get("recovered_binding") or old) or
-                    self._human_routing_changed(issue_id, iso_ms(payload["expected_updated_at"]),
-                                                pause_of=(old, self.state_id(issue, "blocked")) if old else None))):
+                    not payload.get("recovered_binding") or
+                    self._human_routing_changed(issue_id, iso_ms(payload["expected_updated_at"])))):
             raise LinearError("Linear changed; read current status before routing work", retryable=False)
         return issue
-    def _human_routing_changed(self, issue_id: str, since_ms: float, *,
-                               pause_of: tuple[str, str | None] | None = None) -> bool:
+    def _human_routing_changed(self, issue_id: str, since_ms: float) -> bool:
         """Did anyone but this app change state, assignee or delegate after since_ms?
 
         Comments, attachments, labels and our own writes move updatedAt but
         are not a human decision about who works on the issue or its status.
         History is read page by page back to since_ms; an unprovable answer
         (more than HISTORY_PAGES pages newer than since_ms) counts as changed.
-        ``pause_of`` (actor, Blocked state id) ignores only that old delegate app's own handover
-        steps, with no assignee change: moving the issue to Blocked (its pause report) and removing
-        itself as delegate (its hand_off). Never its resume, nor any other change.
         """
         viewer = self.api.viewer_id()
-        def pause_report(node):
-            if (pause_of is None or node.get("actorId") != pause_of[0]
-                    or node.get("fromAssigneeId") != node.get("toAssigneeId")):
-                return False
-            before, after = (node.get("fromDelegate") or {}).get("id"), (node.get("toDelegate") or {}).get("id")
-            moved_state = node.get("fromStateId") != node.get("toStateId")
-            if before == after:
-                return pause_of[1] is not None and moved_state and node.get("toStateId") == pause_of[1]
-            return (before == pause_of[0] and after is None
-                    and (not moved_state or (pause_of[1] is not None and node.get("toStateId") == pause_of[1])))
         def human(node):
-            return (iso_ms(node.get("createdAt")) > since_ms and self._routed(node) and node.get("actorId") != viewer
-                    and not pause_report(node))
+            return iso_ms(node.get("createdAt")) > since_ms and self._routed(node) and node.get("actorId") != viewer
         nodes, complete = self._routing_scan(issue_id, lambda page: any(human(node) for node in page) or any(
             iso_ms(node.get("createdAt")) <= since_ms for node in page))
         # Every node is checked against the fence; no reliance on Linear's ordering within what was read.
@@ -4088,26 +3916,19 @@ class Bridge:
             return self._log_delegate(row, "no_human_fence")  # No provable fence for a human change: leave routing alone.
         if not self.store.effect_admitted(issue_id):
             return self._log_delegate(row, "effect_unresolved", quiet=True)  # An unresolved write or chat transfer would refuse the row: no Linear read until it clears.
-        old = self._takeover_replaces(issue_id, task.id)
         issue = self._effect_issue(issue_id)
         claim_ms = source * 1000
         if retry_chat or self._chat_started(row):
-            # Routing for chat-started work was requested by that chat (for take_over, by its proof):
+            # Routing for chat-started work was requested by that chat:
             # a person's change after the request wins too, even when the worker's claim came later.
             requested = ((self.store.native_intent(f"create:{issue_id}") or {}).get("payload") or {}).get("source_ms")
             claim_ms = min(claim_ms, float(requested if requested is not None else claim_ms))
-        # A takeover's admitted task replaces exactly the old delegate, whose own pause report is not a person's.
-        current = (issue.get("delegate") or {}).get("id")
-        replacing = old is not None and current == old
-        route = ((issue.get("delegate") is None or replacing) and "delegate" in issue
+        route = (issue.get("delegate") is None and "delegate" in issue
                  and (issue.get("state") or {}).get("type") not in CLOSED
-                 and (iso_ms(issue.get("updatedAt")) <= claim_ms
-                      or not self._human_routing_changed(
-                          issue_id, claim_ms, pause_of=(old, self.state_id(issue, "blocked")) if old is not None else None)))
+                 and (iso_ms(issue.get("updatedAt")) <= claim_ms or not self._human_routing_changed(issue_id, claim_ms)))
         payload = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"linear-binding-recovery:{issue_id}:{revision}")),
                    "issue_id": issue_id, "delegate_routing_version": 1, "write_started": False,
-                   "target_delegate_id": self.api.viewer_id(), "expected_delegate_id": current if replacing else None,
-                   **({"replaces_delegate": old} if replacing else {}),
+                   "target_delegate_id": self.api.viewer_id(), "expected_delegate_id": None,
                    "expected_updated_at": issue.get("updatedAt"), "expected_binding_revision": revision,
                    "native_binding": binding, "task_id": task.id,
                    "recovered_binding": {"task_id": task.id, "binding_revision": revision}}
@@ -4118,7 +3939,7 @@ class Bridge:
                 raise LinearError("Delegate recovery was not queued; retrying later")  # pump backs off
             return self._log_delegate(row, "chat_route_retry" if retry_chat else "binding_recovery", outcome="queued")
         # A human-chosen delegate, later human edit or closed issue wins for this revision: record once.
-        reason = ("human_delegate" if issue.get("delegate") is not None and not replacing else
+        reason = ("human_delegate" if issue.get("delegate") is not None else
                   "issue_closed" if (issue.get("state") or {}).get("type") in CLOSED else "human_edit")
         self._log_delegate(row, reason)
         _, first = self.store.native_intent_prepare(key, {"issue_id": issue_id, "task_id": task.id,
@@ -5898,7 +5719,7 @@ class Bridge:
             if ((not self._report_delegate_allowed(issue, payload) and not released)
                     or (issue.get("state") or {}).get("type") == "canceled"):
                 return diag.because("takeover_or_canceled")  # no completion message or update after a human takeover/cancel
-        elif kind in ("comment", "activity", "description") and not payload.get("takeover") and \
+        elif kind in ("comment", "activity", "description") and \
                 (payload.get("session_key") or payload.get("task_id")):
             issue = self._effect_issue(payload["issue_id"])
             delegate = (issue.get("delegate") or {}).get("id")
