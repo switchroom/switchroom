@@ -385,7 +385,7 @@ class FleetImageReleaseTests(unittest.TestCase):
         # The GHCR login precedes the gate only because the build must pull the pinned Agent parent;
         # the gate still sits before every registry write.
         self.assertLess(publish.index("Log in to GHCR"), publish.index("Build and scan exact publish candidate"))
-        self.assertLess(publish.index("Verify exact main CI gate"), publish.index("docker push"))
+        self.assertLess(publish.index("Verify exact main CI gate"), publish.index("scripts/push-image-with-retry.py"))
 
     def test_preflight_consumes_handoff_and_verifies_runtime_isolation(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -452,14 +452,15 @@ class FleetImageReleaseTests(unittest.TestCase):
         self.assertIn("local image config does not match the exported and scanned archive", publish)
         self.assertLess(publish.index("scripts/scan-fleet-image.py export"), publish.index("scripts/scan-fleet-image.py trivy"))
         self.assertIn("Build and scan exact publish candidate", publish)
-        self.assertIn("docker push \"$STAGING_IMAGE\"", publish)
+        self.assertIn("python3 scripts/push-image-with-retry.py \"$STAGING_IMAGE\"", publish)
         self.assertIn("docker buildx imagetools inspect --raw \"$IMMUTABLE_REF\"", publish)
         self.assertIn("docker buildx imagetools create", publish)
         self.assertIn("fleet-stage-${{ github.run_id }}-${{ github.run_attempt }}", text)
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertLess(dockerfile.index("ARG FLEET_GIT_SHA=development"), dockerfile.index("RUN python3 -c"))
         self.assertLess(dockerfile.index("RUN npm ci"), dockerfile.index("ARG FLEET_GIT_SHA=development"))
-        self.assertLess(publish.index("Verify exact main CI gate"), publish.index("docker push \"$STAGING_IMAGE\""))
+        self.assertLess(publish.index("Verify exact main CI gate"),
+                        publish.index("scripts/push-image-with-retry.py \"$STAGING_IMAGE\""))
 
     def test_push_digest_extractor_accepts_real_docker_push_summary(self) -> None:
         digest = "sha256:" + "a" * 64

@@ -67,6 +67,7 @@ class ReleaseToolsActionTests(unittest.TestCase):
         listed = re.findall(r"^\s+([a-z0-9-]+\.py)\s*\\?$", _load(RELEASE_TOOLS)["runs"]["steps"][0]["run"], re.M)
         self.assertEqual(sorted(listed), sorted({
             "verify-exact-main-ci.py", "compact-spdx-sbom.py", "extract-pushed-image-digest.py",
+            "push-image-with-retry.py",
             "verify-remote-image-config.py", "emit-agent-image-manifest.py", "open-agent-pin-pr.py",
         }))
         for name in listed:
