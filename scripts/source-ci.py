@@ -79,7 +79,7 @@ FAST_LANE_FILES = frozenset('plugins/linear/' + name for name in (
 # component rather than maintaining a second, fragile per-test import graph.
 SHARED_TESTS = {
     'test_linear_chat_entrust_scenarios.py', 'test_linear_content_actions.py',
-    'test_linear_delegate_routing_scenarios.py',
+    'test_linear_delegate_routing_scenarios.py', 'test_linear_delegation_entry_scenarios.py',
     'test_linear_event_data_scenarios.py',
     'test_linear_existing_work_scenarios.py', 'test_linear_isolation_scenarios.py',
     'test_linear_namespace_dispositions.py', 'test_linear_native_bridge_scenarios.py',
