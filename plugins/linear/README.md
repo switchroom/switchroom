@@ -800,6 +800,9 @@ replies and no model turn. The reporting service then starts with the plugin ins
   work is waiting on. A Stop is retried until the task is verified stopped.
 - An @mention on an issue that is not delegated to the agent, and a message about finished work, get a short
   answer saying what to do instead: delegate the issue, or open a new one.
+- A message sent before its work has started waits for that start, then reaches the worker.
+- An @mention on an issue that is delegated to the agent but has no unfinished task starts one, with the words
+  of the mention; after a person closed and reopened the issue that is a fresh task.
 - A request is consumed only once it is decided; while Linear or the board cannot be read it stays in the inbox.
 
 ### Native Agent Session conversations

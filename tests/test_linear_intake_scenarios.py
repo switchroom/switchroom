@@ -98,7 +98,107 @@ class IntakeScenarios(Entry):
             kb.claim_task(conn, task_id, claimer="native-test-worker")
         with patch.object(self.bridge, "_stop", return_value=False), self.assertRaises(LinearError):
             await self.ingest(self.prompt("session-1", "stop-1", "Stop", signal="stop"), "stop")
-        self.assertEqual(self.board.get(task_id).status, "running")
+        self.assertEqual((self.board.get(task_id).status, self.inbox_status("stop")), ("running", "pending"))
+        self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.assertEqual((self.board.get(task_id).status, self.inbox_status("stop")), ("blocked", "imported"))
+
+    async def test_a_stop_still_works_after_the_delegate_was_removed(self):
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        self.authority.issues[ISSUE]["delegate"] = None
+        await self.ingest(self.prompt("session-1", "stop-1", "Stop", signal="stop"), "stop")
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+
+    async def test_a_message_sent_before_the_work_started_reaches_its_worker(self):
+        with patch.object(self.board, "discover", side_effect=LinearError("board locked", retryable=False)):
+            with self.assertRaises(LinearError):
+                await self.ingest(self.delegation(), "delegation")
+            with self.assertRaises(LinearError):
+                await self.ingest(self.prompt("session-1", "n1", "Only count Python files."), "note")
+        for _ in range(2):
+            self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.assertEqual(self.comments(self.assert_one_owner()), ["Only count Python files."])
+        self.assertEqual(self.inbox_status("note"), "imported")
+        self.assertNotIn("response", [kind for kind, _ in self.activities("session-1")])
+
+    async def test_a_message_that_overtakes_its_delegation_waits_a_moment_for_it(self):
+        delegation = self.delegation()
+        with self.assertRaises(LinearError):
+            await self.ingest(self.prompt("session-1", "n1", "Only count Python files."), "note")
+        self.assertEqual(self.activities("session-1"), [])
+        await self.ingest(delegation, "delegation")
+        self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.assertEqual(self.comments(self.assert_one_owner()), ["Only count Python files."])
+
+    async def test_a_message_with_no_work_coming_is_answered(self):
+        self.delegation()  # its session exists, but nothing ever asked for work on this issue
+        self.authority.issues[ISSUE]["delegate"] = None
+        await self.ingest(self.prompt("session-1", "n1", "Hello?"), "note")
+        self.assertIn("Delegate the issue", self.activities("session-1")[-1][1])
+
+    async def test_a_start_that_keeps_failing_says_so_and_never_promises_a_retry_it_will_not_make(self):
+        event = self.delegation()
+        with patch.object(self.board, "discover", side_effect=ValueError("bad board")):
+            for _ in range(4):
+                with self.assertRaises(LinearError):
+                    await self.ingest(event, "delegation")
+            late = self.bridge.clock() + intake.INTAKE_RETRY_S + 1
+            with patch.object(self.bridge, "clock", lambda: late):
+                await self.ingest(event, "delegation")
+                self.assertEqual(self.activities("session-1")[-1], ("response", intake.START_PARKED))
+        self.assertEqual(self.inbox_status("delegation"), "failed")
+
+    async def test_an_older_request_the_work_did_not_come_from_is_answered(self):
+        with patch.object(self.board, "discover", side_effect=LinearError("board locked", retryable=False)):
+            with self.assertRaises(LinearError):
+                await self.ingest(self.delegation("session-1", at=time.time() - 60), "older")
+        with self.inbox._connect() as db:
+            db.execute("UPDATE deliveries SET status='hold'")
+        await self.ingest(self.delegation("session-2"), "newer")
+        with self.inbox._connect() as db:
+            db.execute("UPDATE deliveries SET status='pending' WHERE delivery_id='older'")
+        self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.bridge.flush()
+        self.assertEqual(self.activities("session-1")[-1], ("response", intake.ELSEWHERE))
+        self.assert_one_owner()
+
+    async def test_a_mention_that_starts_work_carries_its_words_and_a_redelivery_does_nothing(self):
+        comment = {"id": "c1", "body": "@agent count only Python files", "userId": USER, "issueId": ISSUE}
+        event = self.session_event("mention-session", comment=comment)
+        await self.ingest(event, "mention")
+        task_id = self.assert_one_owner()
+        self.assertIn("count only Python files", self.board.get(task_id).body)
+        again = {**comment, "body": "@agent use staging"}
+        event = self.session_event("second-mention", comment=again)
+        await self.ingest(event, "noted")
+        self.finish(task_id)
+        said = self.activities("second-mention")
+        await self.ingest(event, "noted-again")
+        self.assertEqual((self.activities("second-mention"), self.tasks()), (said, [task_id]))
+
+    async def test_a_message_after_a_closed_issue_reopened_says_how_to_restart(self):
+        await self.ingest(self.delegation())
+        self.closed_in_linear("Canceled")
+        self.closed_in_linear("Todo")
+        await self.ingest(self.prompt("session-1", "n1", "Hello?"), "note")
+        self.assertIn("Delegate the issue again", self.activities("session-1")[-1][1])
+
+    async def test_a_stop_that_arrives_during_a_long_queue_does_not_wait_for_it(self):
+        await self.ingest(self.delegation())
+        order = []
+        real = intake.take
+        def take(bridge, event, *rest):
+            order.append(event["agentActivity"]["id"])
+            if order == ["n1"]:
+                self.inbox.enqueue(self.route, "stop", json.dumps(self.prompt("session-1", "stop-1", "Stop", signal="stop")).encode())
+            return real(bridge, event, *rest)
+        for name in ("n1", "n2", "n3"):
+            self.inbox.enqueue(self.route, name, json.dumps(self.prompt("session-1", name, "Note.")).encode())
+        with patch.object(intake, "take", take):
+            for _ in range(3):
+                self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.assertEqual(order[:2], ["n1", "stop-1"])
+        self.assertEqual(sorted(order), ["n1", "n2", "n3", "stop-1"])
 
     async def test_a_restart_in_the_middle_of_a_request_loses_nothing_and_repeats_nothing(self):
         from hermes_fleet_linear_plugin.bridge import Bridge

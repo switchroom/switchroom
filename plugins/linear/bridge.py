@@ -2355,7 +2355,7 @@ class Bridge:
                 "issue_id": issue_id, "session_id": session_id, "one_try": True, "reporting_notice_version": 1,
                 "requester_sessions": {issue_id: session_id}, "content": {"type": kind, "body": _plain_notice(body)}},
                 at=self.clock())
-    def _prompted(self, event, issue, session_id, row, activity) -> None:
+    def _prompted(self, event, issue, session_id, row, activity, *, wait: bool = False) -> None:
         """A person's message when no native conversation receives it (the Linear platform is off)."""
         body = str((activity.get("content") or {}).get("body") or activity.get("body") or "").strip()
         marker = str(activity.get("id") or "")
@@ -2364,13 +2364,18 @@ class Bridge:
             return
         if self.note(issue["id"], session_id, marker, body) or self.store.native_intent(f"comment:{issue['id']}:{marker}"):
             return  # passed on now, or already while the work was live
+        if wait:  # its work has not started yet: answering now would drop the message
+            raise LinearError("The work this message is about has not started yet")
         if not row:
             self._decline(issue["id"], session_id, "There is no task for this issue yet, so your note wasn't passed on. Delegate the issue to the agent to start work.")
         elif row.get("origin") != "native":
             self._decline(issue["id"], session_id, "This issue has older work from a previous setup that needs a check first. Nothing was started or resumed; an operator needs to look at it.")
-        else:
+        elif self._binding_adapter(issue["id"]).require_task(row["task_id"]).status == "done":
             self._decline(issue["id"], session_id, "Work on this issue has already finished, so your note wasn't passed on. "
                                                    "Open a new issue if more is needed.")
+        else:
+            self._decline(issue["id"], session_id, "The agent isn't working on this issue any more, so your note wasn't passed on. "
+                                                   "Delegate the issue again to start fresh work.")
 
     def _decline(self, issue_id: str, session_id: str, body: str, *, activity_id: str = "", kind: str = "response") -> None:
         """Answer a session we will not act on, so Linear shows why instead of an unresponsive agent.
@@ -3467,8 +3472,11 @@ class Bridge:
         issue = self._effect_issue(row["issue_id"])
         delegate_id = (issue.get("delegate") or {}).get("id")
         # Chat-started work bound here is ours by its binding and origin, even before Linear
-        # shows the delegate: a Stop must reach it. Work delegated to someone else is not.
-        if delegate_id != self.api.viewer_id() and not (delegate_id is None and self._chat_started(row)):
+        # shows the delegate: a Stop must reach it, and so must one after the delegate was removed.
+        # Work delegated to someone else is not.
+        if delegate_id not in (None, self.api.viewer_id()):
+            self._decline(row["issue_id"], session_id, "This issue is now delegated to someone else, so the agent "
+                          "didn't act on this Stop.", activity_id=activity_id)
             return diag.because("not_delegate")
         if stamp < float(row["last_updated_at"]):
             return diag.because("superseded", True)
@@ -5933,7 +5941,16 @@ class Bridge:
                           "ORDER BY received_at, delivery_id LIMIT ?", (self.ingress_profile, now, limit)).fetchall()
         selected = {(row[0], row[1]) for row in stops}
         rows = stops + [row for row in rows if (row[0], row[1]) not in selected]
-        for agent, delivery, payload, received, attempts in rows:
+        def starting(issue_id: str) -> bool:
+            return db.execute("SELECT 1 FROM deliveries WHERE profile=? AND status='pending' AND CASE WHEN json_valid(payload) "
+                              "THEN json_extract(payload, '$.action')='created' AND "
+                              "json_extract(payload, '$.agentSession.issue.id')=? END LIMIT 1",
+                              (self.ingress_profile, issue_id)).fetchone() is not None
+        seen = {(row[0], row[1]) for row in stops}
+        for index, (agent, delivery, payload, received, attempts) in enumerate(rows):
+            if index and any((row[0], row[1]) not in seen and row[5] in owned
+                                          for row in self._stop_deliveries(db, now)):
+                break  # A Stop that arrived meanwhile goes first in the next pass, not behind this queue.
             status = "imported"
             try:
                 try:
@@ -5954,7 +5971,7 @@ class Bridge:
                             continue  # Only the native committed-input hook may ACK it.
                     diag.clear()
                     request = isinstance(event, dict) and event.get("type") == "AgentSessionEvent"
-                    diag.webhook(event, delivery, intake.take(self, event, attempts, float(received)) if request
+                    diag.webhook(event, delivery, intake.take(self, event, attempts, float(received), starting) if request
                                  else self.handle_webhook(event), bound=self.store.get)
             except senders.SenderRefused as exc:
                 # Final for this input, whatever it asks (a Stop too): consumed once, with no effect and no retry.

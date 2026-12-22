@@ -7,9 +7,9 @@ to leave it in the inbox for a retry. Who may send one was already settled (send
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Callable
 
-from . import diag
+from . import diag, senders
 from .api import LinearError, RateLimited
 
 # A start the bridge could not decide (a board lock, a race with another write, a refused bind) is
@@ -17,6 +17,7 @@ from .api import LinearError, RateLimited
 # (the inbox retries 5, 15, 35, 75, 155, 315 and 635 s after receipt: the eighth try parks it).
 INTAKE_RETRY_S = 600.0
 INTAKE_TRIES = 5
+EARLY_S = 60.0
 START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. An operator "
                 "needs to check the agent's Linear inbox and retry it.")
 READING = "Got it. Reading your comment now; the reply will appear here."
@@ -25,6 +26,7 @@ WAITING = "This work couldn't start yet. The agent retries on its own and update
 WAITING_RATE = ("Linear is limiting requests right now, so this work hasn't started yet. The agent "
                 "retries on its own and updates appear here; nothing is running yet.")
 WAIT_KIND = "native-delegation-wait"
+ELSEWHERE = "The agent already has this work from another request on this issue. Updates appear there and on the issue."
 NOT_DELEGATED = "The agent works on issues delegated to it. Delegate this issue to it to start work."
 
 ACTORLESS_COORDINATION = (
@@ -102,8 +104,11 @@ def verified_stop(bridge: Any, event: dict[str, Any], issue_id: str, activity_id
         return True
 
 
-def take(bridge: Any, event: dict[str, Any], attempts: int, received: float) -> Any:
-    """Decide one Agent Session request. Returning consumes the delivery; raising leaves it pending."""
+def take(bridge: Any, event: dict[str, Any], attempts: int, received: float,
+         starting: Callable[[str], bool] = lambda issue_id: False) -> Any:
+    """Decide one Agent Session request. Returning consumes the delivery; raising leaves it pending.
+
+    ``starting``: is a delegation or mention on this issue still waiting in the inbox?"""
     from .bridge import activation_event_ms
     supplied = event.get("agentSession") or {}
     issue_id, session_id = (supplied.get("issue") or {}).get("id"), supplied.get("id")
@@ -124,33 +129,46 @@ def take(bridge: Any, event: dict[str, Any], attempts: int, received: float) -> 
             return diag.because("scope_fenced", None)
         if prompted:
             with bridge.lock(issue["id"]):
-                return bridge._prompted(event, issue, session_id, bridge.store.get(issue["id"]), activity)
+                row, ours = bridge.store.get(issue["id"]), (issue.get("delegate") or {}).get("id") == bridge._own_viewer()
+                # Linear may deliver a message before the delegation it follows.
+                early = not row and ours and bridge.clock() - received < EARLY_S
+                return bridge._prompted(event, issue, session_id, row, activity, wait=early or starting(issue["id"]))
         person = supplied.get("creatorId") or (supplied.get("creator") or {}).get("id")
         words = mention_comment(supplied, bridge._own_viewer(), person) if person else ""
         if words:
-            if bridge.note(issue["id"], session_id, session_id, words):
-                return True
+            if (bridge.note(issue["id"], session_id, session_id, words)
+                    or bridge.store.native_intent(f"comment:{issue['id']}:{session_id}")):
+                return True  # passed on now, or by an earlier delivery of this mention
             if not bridge.store.get(issue["id"]) and (issue.get("delegate") or {}).get("id") != bridge._own_viewer():
                 bridge._decline(issue["id"], session_id, NOT_DELEGATED, activity_id=session_id)
                 return True
-        return _start(bridge, event, issue["id"], session_id, bool(person), attempts, received)
+        prompt = f"The message that started this work:\n{words}" if words else "" if person else ACTORLESS_COORDINATION
+        return _start(bridge, event, issue["id"], session_id, bool(person), prompt, attempts, received)
 
 
-def _start(bridge: Any, event: dict[str, Any], issue_id: str, session_id: str, person: bool, attempts: int,
-           received: float) -> bool:
+def _start(bridge: Any, event: dict[str, Any], issue_id: str, session_id: str, person: bool, prompt: str,
+           attempts: int, received: float) -> bool:
     key = (issue_id, session_id)
     if person:
         say(bridge, "native-session-ack", issue_id, session_id, STARTING)  # Linear expects a response in seconds
     bridge.session_notices[key] = False
     error, accepted = None, False
     try:
-        accepted = bridge.handle_webhook(event, assignment_prompt="" if person else ACTORLESS_COORDINATION)
+        accepted = bridge.handle_webhook(event, assignment_prompt=prompt)
+    except senders.SenderRefused:
+        bridge.session_notices.pop(key, None)
+        raise
     except Exception as exc:  # noqa: BLE001 - told below, then retried by the inbox
         error = exc
     told = bridge.session_notices.pop(key, False)  # a decline already said what is needed
     if accepted is True:
+        row = bridge.store.get(issue_id)
+        if (person and not told and row and row.get("owner_ref") != session_id
+                and not bridge.store.session_answered(issue_id, session_id)):
+            # A newer request started the work while this one waited: end this session too.
+            bridge._decline(issue_id, session_id, ELSEWHERE, activity_id=session_id)
         return True
-    if error is None and overdue(bridge, attempts, received):
+    if (error is None or isinstance(error, (ValueError, TypeError))) and overdue(bridge, attempts, received):
         if not told:
             bridge._decline(issue_id, session_id, START_PARKED, activity_id=session_id)
         raise Parked("Delegated work could not be started")
@@ -159,5 +177,6 @@ def _start(bridge: Any, event: dict[str, Any], issue_id: str, session_id: str, p
     if person and not told:
         say(bridge, WAIT_KIND, issue_id, session_id, WAITING_RATE if isinstance(error, RateLimited) else WAITING)
     if error is not None:
-        raise error
+        # Linear's own errors keep their type; any other is retried too, not given up after three tries.
+        raise error if isinstance(error, LinearError) else LinearError("Delegated work could not be started") from error
     raise LinearError("Delegated work admission is held; provider delivery remains pending")
