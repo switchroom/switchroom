@@ -1,10 +1,9 @@
 """Who may instruct this agent from Linear: one fail-closed rule for every Agent Session input.
 
 A refused input ends here. Its words are never passed on: not to a model turn, a session, memory, a task,
-another agent or a log. At most the operator's own fixed ``refusal_message`` goes back, once per Agent Session."""
+another agent or a log, and not later as background on the issue (``readable``). At most the operator's own fixed ``refusal_message`` goes back, once per Agent Session."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from . import diag
@@ -21,12 +20,17 @@ class SenderRefused(LinearError):
         self.named = named  # Linear named the person: only then may the refusal message go back
 
 
+class Unlinked(LinearError):
+    """This app's own delegation arrived before the work it reports to was linked here: retried shortly."""
+
+
 def configured() -> set[str]:
     """The operator's list: ``LINEAR_ALLOWED_USERS``, else ``platforms.linear.allowed_users`` (read whether or
     not that platform is enabled). No list allows nobody. A list that cannot be read raises a retryable error,
     so the input waits: it is neither let through nor lost."""
-    raw: Any = os.environ.get("LINEAR_ALLOWED_USERS", "")
-    if not raw.strip():
+    from gateway.platforms._shared import decode_json_list_literal, platform_gate_env
+    raw: Any = platform_gate_env("LINEAR_ALLOWED_USERS")  # this profile's own value, never another's
+    if not raw:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
         # Core serves defaults or the last good config when config.yaml cannot be read.
@@ -41,6 +45,7 @@ def configured() -> set[str]:
             raw = raw.get(key)
     if raw is None:
         return set()
+    raw = decode_json_list_literal(raw)
     entries = raw.split(",") if isinstance(raw, str) else raw
     if not isinstance(entries, list) or any(not isinstance(entry, str) for entry in entries):
         raise LinearError("The Linear sender allowlist is not a list of user ids")
@@ -57,9 +62,22 @@ def allowed(user_id: Any, *, own: str | None, scope: dict[str, Any] | None) -> b
     return bool({user_id, "*"} & configured())
 
 
+def readable(items: list[dict[str, Any]], *, own: str | None, scope: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The comments and activities on an issue that may reach a task or a model: this app's and allowed people's."""
+    if scope is None and "*" in configured():
+        return items
+    keep = {author: author == own or allowed(author, own=own, scope=scope) for author in
+            {item.get("user_id") for item in items}}
+    return [item for item in items if keep[item.get("user_id")]]
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _named(owner: Any, id_key: str, person_key: str) -> list[str]:
     """Every id Linear gives for one person, as sent: ``userId`` beside ``user.id``. A malformed one is ""."""
-    owner = owner if isinstance(owner, dict) else {}
+    owner = _dict(owner)
     person = owner.get(person_key)
     ids = [owner.get(id_key), person.get("id", "") if isinstance(person, dict) else person]
     return [value if isinstance(value, str) else "" for value in ids if value is not None]
@@ -94,13 +112,13 @@ def require(bridge: Any, event: Any, received: float, attempts: int) -> None:
         if not bridge.sender_allowed(person):
             raise SenderRefused(named=bool(person) and person != own)
         return
-    issue_id = ((event.get("agentSession") or {}).get("issue") or {}).get("id")
+    issue_id = _dict(_dict(event.get("agentSession")).get("issue")).get("id")
     if isinstance(issue_id, str) and bridge.store.get(issue_id):
         return
     if getattr(bridge.api, "specialist_scope", None) is None and "*" in configured():
         return
     if not attempts or bridge.clock() - received < UNOWNED_WAIT_S:
-        raise LinearError("No work here is linked yet to the issue this app delegated to itself")
+        raise Unlinked("No work here is linked yet to the issue this app delegated to itself")
     raise SenderRefused(named=False)
 
 
@@ -116,13 +134,14 @@ def refusal_message(value: Any) -> str | None:
 
 def refused(bridge: Any, event: dict[str, Any], delivery: str, exc: SenderRefused) -> None:
     """Record one refusal by type and, when the operator set a message, queue it for that session."""
-    session = event.get("agentSession") if isinstance(event.get("agentSession"), dict) else {}
-    issue_id, session_id = (session.get("issue") or {}).get("id"), session.get("id")
-    stop = (event.get("agentActivity") or {}).get("signal") == "stop"
+    session, activity = _dict(event.get("agentSession")), _dict(event.get("agentActivity"))
+    issue_id, session_id = _dict(session.get("issue")).get("id"), session.get("id")
+    stop = activity.get("signal") == "stop"
     diag.warn("session.admit", "refused", "sender_not_allowed", kind="stop" if stop else event["action"],
               iss=issue_id, evt=delivery)
     if (bridge.refusal_message and exc.named and all(isinstance(item, str) and item for item in (issue_id, session_id))):
-        bridge.store.queue_refusal(session_id, issue_id, bridge.clock())
+        opened = event["action"] == "created" or set(_named(session, "creatorId", "creator")) == {sender(event)}
+        bridge.store.queue_refusal(session_id, issue_id, opened, bridge.clock())
 
 
 def deliver(bridge: Any) -> None:
@@ -136,16 +155,19 @@ def deliver(bridge: Any) -> None:
 
 def _deliver(bridge: Any) -> None:
     from .bridge import stable_uuid4
+    from .native_input import _session_work_live
     while row := bridge.store.begin_refusal(bridge.clock()):
         session_id, issue_id = row["session_id"], row["issue_id"]
         if not bridge.refusal_message:
             bridge.store.settle_refusal(session_id, "failed")  # the operator has since removed it
             continue
-        # A response ends its session, so in the session that live work reports to it goes as a thought.
-        live = (bridge.store.get(issue_id) or {}).get("owner_ref") == session_id
+        # A response ends the session. One that someone else opened and is still using, or that live work
+        # reports to, gets a thought instead: a refused person never closes it.
+        ends = ((row["opened"] or bridge.store.session_answered(issue_id, session_id))
+                and not _session_work_live(bridge, issue_id, session_id))
         try:
             bridge.api.create_refusal(stable_uuid4("refusal", bridge.profile, session_id), session_id, issue_id,
-                                      {"type": "thought" if live else "response", "body": bridge.refusal_message})
+                                      {"type": "response" if ends else "thought", "body": bridge.refusal_message})
         except RateLimited:
             return  # the saved attempt retries it
         except LinearError as exc:

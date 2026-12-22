@@ -2039,7 +2039,7 @@ class Bridge:
             activity = {**activity, "id": activity_id, "user": {"id": user_id, "name": user_id}}
         return issue, activity
     def _reject_specialist_scope(self, exc: LinearError) -> None:
-        if exc.retryable: raise exc
+        if exc.retryable or isinstance(exc, senders.SenderRefused): raise exc
         diag.warn("scope.fenced", "refused", "scope_refused", exc=type(exc).__name__)
     def handle_webhook(self, event: dict[str, Any], *, assignment_prompt: str = "") -> bool | None:
         # A person is waiting on Agent Session events (a Stop, a question, a delegation): never deferred for budget.
@@ -5971,7 +5971,7 @@ class Bridge:
                 repeats = isinstance(exc, (ValueError, TypeError))
                 status = "failed" if (attempts + 1 >= DELIVERY_ERROR_TRIES if repeats else
                                       self.clock() - float(received) > 86_400) else "pending"
-                if attempts and status == "pending":
+                if status == "pending" and (attempts or isinstance(exc, senders.Unlinked)):
                     diag.warn("webhook.delivery", "retry", "delivery_failed", evt=delivery, attempt=attempts + 1,
                               code=diag.exc_reason(exc).upper(), exc=type(exc).__name__)
                 else:

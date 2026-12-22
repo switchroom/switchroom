@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS chat_outbox (
   attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
   enqueued_at REAL NOT NULL, last_error TEXT);
 CREATE TABLE IF NOT EXISTS refusals (
-  session_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  session_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, opened INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
   next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', refused_at REAL NOT NULL);
 """
 # Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
@@ -2013,10 +2013,11 @@ class Store:
             db.execute("UPDATE outbox SET attempts = ?, next_at = ? WHERE id = ?", (attempts, now + delay, row["id"]))
         return False
     # -- the operator's fixed answer to a refused sender (senders.py): ids only, once per Agent Session ----
-    def queue_refusal(self, session_id: str, issue_id: str, at: float) -> bool:
+    def queue_refusal(self, session_id: str, issue_id: str, opened: bool, at: float) -> bool:
+        """``opened``: the refused person opened this session, so the answer may end it."""
         with self._tx() as db:
-            return bool(db.execute("INSERT OR IGNORE INTO refusals (session_id, issue_id, next_at, refused_at) "
-                                   "VALUES (?, ?, ?, ?)", (session_id, issue_id, at, at)).rowcount)
+            return bool(db.execute("INSERT OR IGNORE INTO refusals (session_id, issue_id, opened, next_at, refused_at) "
+                                   "VALUES (?, ?, ?, ?, ?)", (session_id, issue_id, int(opened), at, at)).rowcount)
     def begin_refusal(self, now: float) -> dict[str, Any] | None:
         """The oldest due answer, its attempt already recorded; one unsent after 24 h is given up."""
         with self._tx() as db:
