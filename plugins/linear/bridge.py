@@ -2145,7 +2145,7 @@ class Bridge:
             return []
         return [("notice", {"id": stable_uuid4("issue-copy", self.profile, row["issue_id"], row["task_id"], str(event_id)),
                             "issue_id": row["issue_id"], "session_id": row["owner_ref"], "task_id": row["task_id"], "event_id": event_id,
-                            "body": presence.on_issue(_public(checkpoints.redact(body)), page)})]
+                            "body": presence.on_issue(body, page)})]
 
     def _finished_notice(self, row: dict) -> str | None:
         """The result of finished work for a session opened after it finished (FM2: a record_done
@@ -4170,7 +4170,7 @@ class Bridge:
                     for kind, report in writes:
                         if kind == "activity":
                             report.update(native_progress=True, native_progress_states=sorted(milestone_states))
-                    writes += self._issue_copy(row, activity["body"], event.id)
+                    writes += self._issue_copy(row, _public(checkpoints.redact(activity["body"])), event.id)
                 else:
                     writes = [w for w in writes if w[0] != "activity"]
                     writes.append(issue_note(activity["body"], milestone_states))
