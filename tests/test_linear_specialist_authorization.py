@@ -1531,7 +1531,9 @@ class SessionRequesterTests(unittest.TestCase):
         self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
         row = self.store.get(ISSUE)
         setattr(self.kanban, "comment_text", lambda task_id, author, length, event_at: "Checked the Sydney stock file" if length == 29 else "")
-        self.bridge._task_event(row, SimpleNamespace(id=9, kind="heartbeat", payload={"note": "Reading the stock report"}, created_at=9), "running", {})
+        with patch("hermes_fleet_linear_plugin.checkpoints.redact", side_effect=lambda text: text) as redacted:  # Core's own
+            self.bridge._task_event(row, SimpleNamespace(id=9, kind="heartbeat", payload={"note": "Reading the stock report"}, created_at=9), "running", {})
+        redacted.assert_called_once_with("Reading the stock report")
         self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(id=10, kind="heartbeat", payload={}, created_at=10), "running", {})
         self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(
             id=11, kind="commented", payload={"author": "worker", "len": 29}, created_at=11), "running", {})
