@@ -150,7 +150,11 @@ class Steps:
         self.waiting = True
         timer = self.timer(max(0.0, self.next_at - now), contextvars.copy_context().run, args=(self._later,))
         timer.daemon = True
-        timer.start()
+        try:
+            timer.start()
+        except RuntimeError as exc:  # no thread to be had now: the next tool start tries again
+            self.waiting = False
+            diag.warn("step.write", "failed", "step_unwritten", exc=type(exc).__name__)
 
     def _later(self) -> None:
         with self.lock:
