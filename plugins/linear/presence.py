@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextvars
 import os
 import re
+import shlex
 import sqlite3
 import threading
 import time
@@ -33,13 +34,16 @@ PROGRAMS = (
     (CODE, "ruff mypy eslint tsc shellcheck actionlint"),
     ("Working in GitHub", "gh"),
     ("Working in the code repository", "git"),
-    ("Building the project", "make npm npx pnpm yarn uv pip cargo go gradle"),
+    ("Building the project", "make npm npx pnpm yarn uv uvx pip cargo go gradle"),
     ("Working with the running services", "docker systemctl journalctl kubectl"),
     ("Contacting a web address", "curl wget"),
     ("Running a script", "python python3 node bash sh"),
     (READING, "cat sed grep rg ls find head tail awk jq wc diff stat tree"),
     ("Waiting for a timed step", "sleep"),
 )
+SAYS = {name: said for said, names in PROGRAMS for name in names.split()}
+RUNNERS = frozenset("make npm npx pnpm yarn uv uvx cargo go gradle python python3".split())  # what they run says more
+PREFIXES = frozenset("sudo timeout nice env time exec nohup if then else do while until ! {".split())
 TOOLS = {
     "read_file": READING, "search_files": READING, "write_file": EDITING, "patch": EDITING,
     "execute_code": "Running a script", "process_manage": "Checking a running command",
@@ -50,11 +54,6 @@ TOOLS = {
     "text_to_speech": "Making a recording", "computer_use": "Using a computer screen",
 }
 PHRASES = frozenset({phrase for phrase, _ in PROGRAMS} | set(TOOLS.values()) | {COMMAND, BROWSER, SERVICE})
-# A program name only counts where the shell would run it: at the start, or after a separator.
-_PROGRAM = re.compile(r"(?:^|[\n;&|(])\s*(?:(?:sudo|timeout|nice|env|time|exec)\s+(?:-\S+\s+|\d\S*\s+)*)*(?:\w+=\S*\s+)*"
-                      r"(?:[\w.~/-]*/)?([A-Za-z][\w.-]*)")
-_MODULE = re.compile(r"\bpython3?\s+(?:-\w\s+)*-m\s+([a-z]+)")
-
 # The bridge posts at most one step per GAP, then one per SLOW_GAP once a session has shown BUSY of them,
 # and never the same step again within REPEAT.
 GAP, SLOW_GAP, BUSY, REPEAT = 30.0, 300.0, 10, 600.0
@@ -62,6 +61,45 @@ GAP, SLOW_GAP, BUSY, REPEAT = 30.0, 300.0, 10, 600.0
 
 def gap(shown: int) -> float:
     return GAP if shown < BUSY else SLOW_GAP
+
+
+def _commands(text: str) -> list[list[str]]:
+    """The words of each command in a shell line. Heredoc bodies are skipped and a quoted text, such as a
+    commit message, is one word, so nothing written inside them passes for a program."""
+    lines, until = [], None
+    for line in text[:4000].split("\n"):
+        if until is None:
+            lines.append(line)
+            opened = re.search(r"<<-?\s*[\"']?(\w+)", line)
+            until = opened and opened.group(1)
+        elif line.strip() == until:
+            until = None
+    words = shlex.shlex(" ;".join(lines), posix=True, punctuation_chars=";&|()")
+    words.whitespace_split, words.commenters = True, ""
+    found: list[list[str]] = [[]]
+    try:
+        for word in words:
+            if set(word) <= set(";&|()"):
+                found.append([])
+            else:
+                found[-1].append(word)
+    except ValueError:
+        pass  # an unclosed quote: the commands before it still count
+    return found
+
+
+def _says(words: list[str]) -> str | None:
+    """The phrase for one command: its program, or for a runner (``npm run test``) what it runs."""
+    while words and (words[0] in PREFIXES or words[0][:1] in "-0123456789" or re.match(r"\w+=", words[0])):
+        words = words[1:]
+    names = [word.rpartition("/")[2] for word in words[:6] if not word.startswith("-")]
+    if names and names[0] in RUNNERS:
+        for name in names[1:]:
+            if name.startswith("test") or SAYS.get(name) == TESTS:
+                return TESTS
+            if name.startswith("lint") or SAYS.get(name) == CODE:
+                return CODE
+    return SAYS.get(names[0]) if names else None
 
 
 def phrase(tool: Any, args: Any) -> str | None:
@@ -74,9 +112,8 @@ def phrase(tool: Any, args: Any) -> str | None:
     if tool != "terminal":
         return TOOLS.get(tool)
     command = args.get("command") if isinstance(args, dict) else None
-    command = command[:4000] if isinstance(command, str) else ""
-    programs = set(_PROGRAM.findall(command)) | set(_MODULE.findall(command))
-    return next((said for said, names in PROGRAMS if programs & set(names.split())), COMMAND)
+    said = {_says(words) for words in _commands(command)} if isinstance(command, str) else set()
+    return next((group for group, _ in PROGRAMS if group in said), COMMAND)
 
 
 def step_content(said: str) -> tuple[str, str]:
