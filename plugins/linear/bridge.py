@@ -457,7 +457,7 @@ def evidence_links(text: str) -> list[str]:
     """Links that can prove a result; the tracker's own issue links cannot."""
     return [clean for url in URL.findall(text or "") if (clean := url.rstrip(".,;:!?"))
             and "linear.app/" not in clean]
-_SECRET = re.compile(r"(?i)(?:\b(?:ghp_|github_pat_|gho_|ghu_|ghs_|sk-)[A-Za-z0-9_]+|Bearer\s+\S+|(?:token|authorization)\s*[:=]\s*\S+)")
+_SECRET = re.compile(r"(?i)(?:\b(?:ghp_|github_pat_|gho_|ghu_|ghs_|sk-|lin_[a-z]+_)[A-Za-z0-9_]+|Bearer\s+\S+|(?:token|authorization)\s*[:=]\s*\S+)")
 def _public(text: str) -> str:
     """Refusal text may quote a receipt detail, never a token that leaked into one."""
     return _SECRET.sub("[redacted]", text)
@@ -2129,8 +2129,15 @@ class Bridge:
 
         The stable id makes a redelivery, a restart or a repeated delegation find the first one. A session
         that was refused, or that another session's work answered, owns nothing and gets none."""
-        link, row = presence.session_link(session), self.store.get(issue_id)
-        if not link or not row or row.get("origin") != "native" or row.get("owner_ref") != session["id"]:
+        row = self.store.get(issue_id)
+        if not row or row.get("origin") != "native" or row.get("owner_ref") != session["id"]:
+            return
+        if presence.threaded(session):
+            return self.store.mark_session_thread(issue_id, session["id"])
+        link = presence.session_link(session)
+        if not link:  # its questions still reach the issue, without a link
+            diag.warn("content.write", "skipped", "session_address_rejected" if session.get("url") else
+                      "session_address_missing", kind="session_link", iss=issue_id, sess=session["id"])
             return
         row_id = self._link_id(issue_id, session["id"])
         try:
@@ -2142,7 +2149,7 @@ class Bridge:
         except (LinearError, ValueError) as exc:  # the work is already admitted; a missing link never undoes that
             diag.warn("content.write", "failed", diag.exc_reason(exc), kind="session_link", iss=issue_id, sess=session["id"])
     def _session_link(self, row: dict) -> str:
-        """The owner session's page when the issue shows no thread for it, else ""."""
+        """The owner session's page, as its issue comment gave it, or ""."""
         saved = self.store.outbox_row(self._link_id(row["issue_id"], row.get("owner_ref") or ""))
         return str(saved["payload"].get("session_link") or "") if saved else ""
 
@@ -4170,8 +4177,9 @@ class Bridge:
                         if kind == "activity":
                             report.update(native_progress=True, native_progress_states=sorted(milestone_states))
                     # A session with no thread shows it to nobody on the issue, so say it there too.
-                    if link := self._session_link(row):
-                        writes.append(issue_note(presence.on_issue(activity["body"], link), milestone_states))
+                    if not self.store.session_thread(issue_id, row["owner_ref"]):
+                        shown = _public(checkpoints.redact(activity["body"]))
+                        writes.append(issue_note(presence.on_issue(shown, self._session_link(row)), milestone_states))
                 else:
                     writes = [w for w in writes if w[0] != "activity"]
                     writes.append(issue_note(activity["body"], milestone_states))

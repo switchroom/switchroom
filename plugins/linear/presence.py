@@ -1,8 +1,8 @@
 """What people see of an Agent Session: its link on the issue, and the worker's steps inside it.
 
 Linear opens no comment thread for the session of a delegated issue (its API: a session's comment is "null
-for sessions without a comment thread"), so nothing on the issue leads there. ``session_link`` and
-``link_note`` are the one issue comment that does.
+for sessions without a comment thread"), so nothing on the issue leads there. ``link_note`` is the one issue
+comment that does.
 
 A step is one phrase from the fixed list below, chosen in the worker's own process as each tool starts (the
 stock ``on_tool_start`` hook), so it never depends on the model writing a note. The tool's name, and for a
@@ -199,24 +199,32 @@ def observer(state_database: Callable[[], Path]) -> Callable[..., None]:
     return on_tool_start
 
 
-def session_link(session: Any) -> str:
-    """The session's own page, from Linear's signed event: "" when it has a thread, or the address is not
-    a linear.app page of this very session."""
-    session = session if isinstance(session, dict) else {}
-    url, session_id = session.get("url"), session.get("id")
-    if session.get("comment") or session.get("commentId") or not isinstance(url, str) or not session_id:
+def threaded(session: dict[str, Any]) -> bool:
+    """Linear gave this session a comment thread, which leads people on the issue to it."""
+    return bool(session.get("comment") or session.get("commentId"))
+
+
+def session_link(session: dict[str, Any]) -> str:
+    """The session's own page, from Linear's signed event, or "" when that is not a linear.app page of this
+    very session. The page ends in the session's id; its short id (``slugId``) is accepted too."""
+    try:
+        parts = urllib.parse.urlsplit(session.get("url") or "")
+    except (TypeError, ValueError, AttributeError):
         return ""
-    parts = urllib.parse.urlsplit(url)
-    if (parts.scheme, parts.netloc, parts.query, parts.fragment) != ("https", "linear.app", "", ""):
-        return ""
-    return url if re.fullmatch(r"/[\w-]+/agent-session/" + re.escape(str(session_id)), parts.path) else ""
+    names = {str(session[key]) for key in ("id", "slugId") if session.get(key)}
+    page = re.fullmatch(r"/[\w-]+/agent-session/([\w-]+)", parts.path) if isinstance(parts.path, str) else None
+    plain = (parts.scheme, parts.netloc, parts.query, parts.fragment) == ("https", "linear.app", "", "")
+    return parts.geturl() if plain and page and page.group(1) in names else ""
 
 
 def link_note(link: str) -> str:
-    return (f"The work on this issue is in its [agent session]({link}). Open it to follow each step, "
-            "reply to the agent or press Stop.")
+    return (f"The agent has taken on this issue. [Follow along in its session]({link}). "
+            "Only people it takes requests from can reply or press Stop there.")
 
 
 def on_issue(body: str, link: str) -> str:
-    """A session question as the issue comment beside it: "here" is the session, so link to it."""
-    return body.replace("reply here", f"reply in the [agent session]({link})")
+    """A session question as the issue comment beside it. Everyone reads this one and most of them cannot
+    answer, so it says where the answer goes instead of asking the reader."""
+    where = f"[agent session]({link})" if link else "agent session"
+    body = body.replace("**Waiting on you**", "**Waiting for an answer**")
+    return re.sub(r"reply here(?: when ready)? and", lambda _: f"after a reply in the {where},", body)

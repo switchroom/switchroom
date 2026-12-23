@@ -1723,6 +1723,13 @@ class Store:
                 "json_extract(payload, '$.ephemeral')=1 AND json_extract(payload, '$.content.type')='action' "
                 "ORDER BY rowid DESC LIMIT 1", (issue_id, session_id)).fetchone()
         return json.loads(row[0]) if row else None
+    def mark_session_thread(self, issue_id: str, session_id: str) -> None:
+        """Linear shows this session as a thread on its issue, so what the session says is seen there."""
+        with self._tx() as db:
+            db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES (?, '1')", (f"session-thread:{issue_id}:{session_id}",))
+    def session_thread(self, issue_id: str, session_id: str) -> bool:
+        with self._tx() as db:
+            return bool(db.execute("SELECT 1 FROM metadata WHERE key=?", (f"session-thread:{issue_id}:{session_id}",)).fetchone())
     def step_due(self, issue_id: str, session_id: str, action: str, parameter: str, at: int) -> bool:
         """May this session show this step now? One per gap (presence.gap), and no repeat within REPEAT."""
         with self._tx() as db:
