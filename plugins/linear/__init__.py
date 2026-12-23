@@ -254,13 +254,16 @@ class BoundLinearAPI(LinearAPI):
         The same read carries the issue's user-visible Agent Session activities (``activities``
         is None when Linear did not return them), filtered by the same author rule as comments."""
         with self._permit_specialist_operation():
-            issue, comments = super().issue_with_thread(issue_id, limit, progress=True, activities=True)
-        comments = self._scoped_comments(issue, issue_id, comments)
+            issue, everyones = super().issue_with_thread(issue_id, limit, progress=True, activities=True)
+        comments = self._scoped_comments(issue, issue_id, everyones)
         page = (issue.get("comments") or {}).get("pageInfo") or {}
-        result = {"comments": comments, "history_complete": page.get("hasNextPage") is False, "activities": None}
+        result = {"comments": comments, "history_complete": page.get("hasNextPage") is False, "activities": None,
+                  "omitted": len(everyones) - len(comments)}
         read = self.agent_activities(issue)
         if read is not None:
-            result.update(activities=self._allowed_authors(read[0]), activities_complete=read[1])
+            activities = self._allowed_authors(read[0])
+            result.update(activities=activities, activities_complete=read[1],
+                          omitted=result["omitted"] + len(read[0]) - len(activities))
         return result
     def _scoped_comments(self, issue, issue_id, comments):
         self._scoped(issue, issue_id)

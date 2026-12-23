@@ -21,6 +21,8 @@ import uuid
 
 from .api import LinearError, RateLimited
 from .bridge import _existing_work_notice, activation_event_ms, stable_uuid4
+from .intake import (ACTORLESS_COORDINATION, READING, START_PARKED, STARTING, WAIT_KIND, WAITING, WAITING_RATE,
+                     mention_comment, overdue, say, verified_stop)
 from . import diag
 
 log = logging.getLogger(__name__)
@@ -160,15 +162,6 @@ READER_NOTE = ("Write replies here for the person reading Linear: what happened,
                "work or when Linear status catches up.")
 
 
-ACTORLESS_COORDINATION = (
-    "This provider assignment has no verified human requester. Do not label it as a human instruction. "
-    "Inspect the current authorized issue, native work and saved effects. Coordinate only the remaining "
-    "work allowed by this assignment, its completion contract and existing permissions. Reuse existing "
-    "execution; keep stopped work stopped and uncertain effects pending. If authorization or a required "
-    "capability cannot be established, record that precise boundary instead of claiming completion."
-)
-
-
 def _work_facts(bridge, issue_id):
     """Plain facts about this issue's linked native work, so the agent reuses it.
 
@@ -198,77 +191,12 @@ def _work_facts(bridge, issue_id):
     return fact
 
 
-def _mention_comment(supplied, viewer_id, actor_id):
-    """The human comment that started a mention session, or "" for a delegation.
-
-    Linear opens every delegated session on a thread-root comment it writes itself
-    ("This thread is for an agent session with ..."); that comment has no author.
-    Only a comment a person wrote (its userId, never this app) is a mention.
-    """
-    comment = supplied.get("comment") if isinstance(supplied.get("comment"), dict) else {}
-    user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
-    body, author = comment.get("body"), comment.get("userId") or user.get("id")
-    if (isinstance(body, str) and body.strip() and isinstance(author, str) and author.strip()
-            and author != viewer_id):
-        # The allowed person opened this session under someone else's comment: those words are not theirs.
-        return body if author == actor_id else ("You were mentioned in a comment thread on this issue that someone "
-                                                "else started. Read the issue, then ask what is needed.")
-    return ""
-
-
 def acknowledge(bridge, projected):
-    """Post one immediate thought for a new human session, before any model turn.
-
-    The id is fixed by the session, so a redelivered assignment never posts twice.
-    Best effort: an unposted acknowledgment never holds the provider input.
-    """
+    """Post one immediate thought for a new human session, before any model turn. Best effort."""
     if projected.source not in ("delegation", "mention"):
         return ""
-    body = ("Got it. Reading your comment now; the reply will appear here." if projected.source == "mention"
-            else "Got it. Checking the issue and any existing work now; updates will appear here.")
-    row_id = stable_uuid4("native-session-ack", bridge.profile, projected.issue_id, projected.session_id)
-    try:
-        queued = bridge.store.enqueue("activity", {
-            "id": row_id, "issue_id": projected.issue_id, "session_id": projected.session_id,
-            "one_try": True, "reporting_notice_version": 1,
-            "requester_sessions": {projected.issue_id: projected.session_id},
-            "content": {"type": "thought", "body": body}}, at=bridge.clock())
-        if queued:
-            bridge.flush(only_id=queued)
-        return queued
-    except (LinearError, ValueError) as error:
-        log.warning("linear: acknowledgment for session %s not posted: %s", projected.session_id, error)
-        return ""
-
-
-def _wait_notice(bridge, projected, rate_limited: bool) -> str:
-    """One plain explanation when a delegation could not start yet; stable per session."""
-    body = ("Linear is limiting requests right now, so this work hasn't started yet. The agent "
-            "retries on its own and updates appear here; nothing is running yet." if rate_limited else
-            "This work couldn't start yet. The agent retries on its own and updates appear here; "
-            "nothing is running yet.")
-    row_id = stable_uuid4("native-delegation-wait", bridge.profile, projected.issue_id, projected.session_id)
-    try:
-        queued = bridge.store.enqueue("activity", {
-            "id": row_id, "issue_id": projected.issue_id, "session_id": projected.session_id,
-            "one_try": True, "reporting_notice_version": 1,
-            "requester_sessions": {projected.issue_id: projected.session_id},
-            "content": {"type": "thought", "body": body}}, at=bridge.clock())
-        if queued:
-            bridge.flush(only_id=queued)
-        return queued
-    except (LinearError, ValueError) as error:
-        log.warning("linear: wait notice for session %s not posted: %s", projected.session_id, error)
-        return ""
-
-
-# A start the bridge could not decide (a board lock, a race with another write, a refused bind) is
-# retried by the inbox, then set aside for an operator once it is this old and has had this many tries
-# (the inbox retries 5, 15, 35, 75, 155, 315 and 635 s after receipt: the eighth try parks it).
-INTAKE_RETRY_S = 600.0
-INTAKE_TRIES = 5
-START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. An operator "
-                "needs to check the agent's Linear inbox and retry it.")
+    return say(bridge, "native-session-ack", projected.issue_id, projected.session_id,
+               READING if projected.source == "mention" else STARTING)
 
 
 def _held_start(bridge, delivery, issue_id, session_id, projected, told) -> None:
@@ -276,9 +204,9 @@ def _held_start(bridge, delivery, issue_id, session_id, projected, told) -> None
     (unless the bridge already told the session why) and park the delivery. Raises while it stays pending."""
     tries, received = delivery.tries()
     fields = {"iss": issue_id, "sess": session_id, "attempt": tries + 1}
-    if tries + 1 < INTAKE_TRIES or bridge.clock() - received < INTAKE_RETRY_S:
+    if not overdue(bridge, tries, received):
         if projected is not None and not told:
-            _wait_notice(bridge, projected, False)
+            say(bridge, WAIT_KIND, issue_id, session_id, WAITING)
         diag.warn("session.admit", "held", "admission_held", **fields)
         raise LinearError("Delegated work admission is held; provider delivery remains pending")
     if not told and issue_id and session_id:
@@ -339,7 +267,7 @@ def project_input(bridge, event) -> NativeInput | None:
     if event["action"] == "created":
         actor_id = _identifier(session["creator"].get("id"), "assignment actor")
         message_id = session_id
-        mention = _mention_comment(supplied, api.identity["viewer_id"], actor_id)
+        mention = mention_comment(supplied, api.identity["viewer_id"], actor_id)
         if mention:
             source, text = "mention", mention
             diag.evt("session.admit", "skipped", "mention_conversation", iss=issue["id"], sess=session_id)
@@ -719,23 +647,8 @@ def requester_scope(bridge, context):
 
 
 def _handle_control(bridge, original, projected):
-    with bridge.api.requester_session(projected.session_id, activity_id=projected.message_id), bridge.lock(projected.issue_id):
-        binding = bridge.store.native_binding(projected.issue_id)
-        accepted = False
-        try:
-            accepted = bridge.handle_webhook(original)
-        finally:
-            key = f"stop:{projected.issue_id}:{projected.message_id}"
-            if accepted is not True and binding and bridge.store.native_intent(key) is None:
-                # An unreadable/denied first attempt must not acquire a fresh
-                # task generation when this same provider control is retried.
-                bridge.store.native_intent_prepare(key, {"kind": "stop", "issue_id": projected.issue_id,
-                    "task_id": binding["task_id"], "profile": binding["profile"], "board": binding["board"],
-                    "stamp": projected.timestamp_ms, "control": "native-event-guard-v1",
-                    "expected_event_id": None, "run_id": None})
-                bridge.store.native_intent_settle(key, {"state": "reconcile", "reason": "Native task Stop was not verified"})
-        if accepted is not True:
-            raise LinearError("Native task Stop is held or unverified; provider delivery remains pending")
+    with bridge.api.requester_session(projected.session_id, activity_id=projected.message_id):
+        verified_stop(bridge, original, projected.issue_id, projected.message_id, projected.timestamp_ms)
 
 
 def _approval_words():
@@ -986,7 +899,8 @@ def create_adapter(config, running):
                 if projected is None:
                     raise
                 if not told:  # a decline already said what is needed
-                    await asyncio.to_thread(_wait_notice, bridge, projected, isinstance(error, RateLimited))
+                    await asyncio.to_thread(say, bridge, WAIT_KIND, issue_id, session_id,
+                                            WAITING_RATE if isinstance(error, RateLimited) else WAITING)
                 diag.warn("session.admit", "held", "admission_failed", exc=type(error).__name__,
                           iss=issue_id, sess=session_id)
                 raise LinearError("Delegated work has not started yet; provider delivery remains pending") from error

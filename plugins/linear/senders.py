@@ -161,11 +161,11 @@ def _deliver(bridge: Any) -> None:
         if not bridge.refusal_message:
             bridge.store.settle_refusal(session_id, "failed")  # the operator has since removed it
             continue
-        # A response ends the session. One that someone else opened and is still using, or that live work
-        # reports to, gets a thought instead: a refused person never closes it.
-        ends = ((row["opened"] or bridge.store.session_answered(issue_id, session_id))
-                and not _session_work_live(bridge, issue_id, session_id))
         try:
+            # A response ends the session. One that someone else opened and that is not answered yet, or that
+            # live work reports to, gets a thought instead. An unreadable board is retried, never guessed.
+            ends = ((row["opened"] or bridge.store.session_answered(issue_id, session_id))
+                    and not _session_work_live(bridge, issue_id, session_id, strict=True))
             bridge.api.create_refusal(stable_uuid4("refusal", bridge.profile, session_id), session_id, issue_id,
                                       {"type": "response" if ends else "thought", "body": bridge.refusal_message})
         except RateLimited:
