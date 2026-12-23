@@ -26,6 +26,7 @@ from . import acceptance
 from . import waits
 from . import checkpoints
 from . import intake
+from . import presence
 from . import senders
 log = logging.getLogger(diag.LOGGER_NAME)
 class ProjectUpdateDeferred(Exception):
@@ -2101,7 +2102,9 @@ class Bridge:
             if row and stamp < float(row["last_updated_at"]):
                 return diag.because("superseded", True)  # A newer reporting/admission observation superseded this input.
             if event.get("action") == "created":
-                return self._one_owner(event, issue, session_id, row, assignment_prompt=assignment_prompt)
+                decided = self._one_owner(event, issue, session_id, row, assignment_prompt=assignment_prompt)
+                self._link_session(session, issue_id)
+                return decided
             elif event.get("action") == "prompted" and activity.get("signal") == "stop":
                 if row is None:
                     self.store.record_unbound_stop(issue_id, stamp, session_id=session_id,
@@ -2118,6 +2121,30 @@ class Bridge:
                                   str(activity.get("id") or "")), iss=issue_id, sess=session_id, task=row.get("task_id"))
             elif event.get("action") == "prompted":
                 self._prompted(event, issue, session_id, row, activity)
+
+    def _link_id(self, issue_id: str, session_id: str) -> str:
+        return stable_uuid4("session-link", self.profile, issue_id, session_id)
+    def _link_session(self, session: dict, issue_id: str) -> None:
+        """One issue comment per session that owns this work, leading to it: Linear shows no thread for it.
+
+        The stable id makes a redelivery, a restart or a repeated delegation find the first one. A session
+        that was refused, or that another session's work answered, owns nothing and gets none."""
+        link, row = presence.session_link(session), self.store.get(issue_id)
+        if not link or not row or row.get("origin") != "native" or row.get("owner_ref") != session["id"]:
+            return
+        row_id = self._link_id(issue_id, session["id"])
+        try:
+            if (self.store.outbox_row(row_id) or self._binding_adapter(issue_id).require_task(row["task_id"]).status
+                    in ("done", "archived") or not self.authorize_specialist_effect(issue_id)):
+                return
+            self.store.enqueue("comment", {"id": row_id, "issue_id": issue_id, "body": presence.link_note(link),
+                                           "session_link": link, **self._alert_route(row)}, at=self.clock())
+        except (LinearError, ValueError) as exc:  # the work is already admitted; a missing link never undoes that
+            diag.warn("content.write", "failed", diag.exc_reason(exc), kind="session_link", iss=issue_id, sess=session["id"])
+    def _session_link(self, row: dict) -> str:
+        """The owner session's page when the issue shows no thread for it, else ""."""
+        saved = self.store.outbox_row(self._link_id(row["issue_id"], row.get("owner_ref") or ""))
+        return str(saved["payload"].get("session_link") or "") if saved else ""
 
     def _finished_notice(self, row: dict) -> str | None:
         """The result of finished work for a session opened after it finished (FM2: a record_done
@@ -4099,9 +4126,7 @@ class Bridge:
             # plan section already show the start, so the issue thread gets no "Started" comment.
             writes = [self._progress_activity(row, route, "Started", "Reading the ticket")]
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
-            note = _progress_text(payload.get("note"))
-            if note:
-                writes = [self._progress_activity(row, route, "Working", note, ephemeral=True)]
+            writes = self._step(row, route, payload.get("note"), int(event.created_at))
         elif event.kind == "checkpoint":
             # An older Core's own checkpoint event: Linear only (that Core sends it to chats itself).
             if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
@@ -4136,14 +4161,17 @@ class Bridge:
                 "review_reopened", "scheduled", "dependency_wait", "descendant_invalidated", "promoted"}
                 and not (event.kind == "blocked" and payload.get("reason") == "initial_status")):
             if row.get("owner_ref"):
-                # One record per milestone. Linear already shows an elicitation, response or
-                # error activity as a reply in the session's issue thread; a session-only
+                # One record per milestone. Linear shows an elicitation, response or error
+                # activity as a reply in the session's issue thread, if it has one; a session-only
                 # thought becomes the regular issue comment instead.
                 if activity.get("type") in THREAD_ACTIVITY_TYPES:
                     # The activity is that record, so it carries the comment's phase recheck.
                     for kind, report in writes:
                         if kind == "activity":
                             report.update(native_progress=True, native_progress_states=sorted(milestone_states))
+                    # A session with no thread shows it to nobody on the issue, so say it there too.
+                    if link := self._session_link(row):
+                        writes.append(issue_note(presence.on_issue(activity["body"], link), milestone_states))
                 else:
                     writes = [w for w in writes if w[0] != "activity"]
                     writes.append(issue_note(activity["body"], milestone_states))
@@ -4162,6 +4190,23 @@ class Bridge:
                   self._obsolete_native_progress({"kind": kind, "payload": {**report, "write_started": False}, "attempts": 0}))]
         writes = self._report_writes(row, writes)
         self._capture_native_event(issue_id, event.id, writes, at=self.clock())
+    def _step(self, row: dict, route: dict, note: Any, at: int) -> list:
+        """One kept session step for a heartbeat note, spaced out and never repeated soon (presence.py).
+
+        ``at`` is when the worker wrote it. The spacing counts the steps already in the outbox, so it holds
+        across a restart, a second attempt and a worker that writes many notes of its own."""
+        text = _progress_text(note)
+        if not text or not row.get("owner_ref"):
+            return []
+        action, parameter = "Working", text
+        if text in presence.PHRASES:
+            action, parameter = presence.step_content(text)
+        else:  # the worker's own words: at most one plain sentence, without commands, paths or secrets
+            parameter = _project_summary(_human_reason(checkpoints.redact(text), 1), 240, one_line=True).rstrip(".")
+        if not parameter or not self.store.step_due(row["issue_id"], row["owner_ref"], action, parameter, at):
+            return []
+        kind, payload = self._progress_activity(row, route, action, parameter, ephemeral=True)
+        return [(kind, {**payload, "kept_step_at": at})]
     @staticmethod
     def _report_writes(row: dict, writes: list) -> list:
         owner = row.get("owner_ref") or ""
@@ -5741,7 +5786,8 @@ class Bridge:
                 raise LinearError("Attempted native history activity requires exact delivery reconciliation", retryable=False)
             self._mutate_outbox(row["id"], lambda: self.api.create_activity(
                 row["id"], payload["session_id"], payload["content"], issue_id=payload["issue_id"],
-                ephemeral=bool(payload.get("ephemeral")),
+                # A step is queued as optional work, like any ephemeral line, but stays in the session.
+                ephemeral=bool(payload.get("ephemeral")) and "kept_step_at" not in payload,
                 **({"signal": payload["signal"], "signal_metadata": payload.get("signal_metadata")} if payload.get("signal") else {})),
                 expected_content=copy.deepcopy(payload["content"]) if self.store.conversation_reply(kind, payload) else None)
             if self.store.conversation_reply(kind, payload) and (payload.get("turn_final") is True

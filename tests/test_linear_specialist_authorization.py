@@ -1525,14 +1525,14 @@ class SessionRequesterTests(unittest.TestCase):
         self.assertFalse(any("issueUpdate" in query for query in self.authority.mutations))
 
 
-    def test_worker_heartbeat_stays_ephemeral_and_only_checkpoint_becomes_human_comment(self):
+    def test_worker_heartbeat_is_a_kept_optional_step_and_only_checkpoint_becomes_human_comment(self):
         from types import SimpleNamespace
         self.bridge.handle_webhook(self.session_event())
         self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
         row = self.store.get(ISSUE)
         setattr(self.kanban, "comment_text", lambda task_id, author, length, event_at: "Checked the Sydney stock file" if length == 29 else "")
-        self.bridge._task_event(row, SimpleNamespace(id=9, kind="heartbeat", payload={"note": "Reading the stock report"}), "running", {})
-        self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(id=10, kind="heartbeat", payload={}), "running", {})
+        self.bridge._task_event(row, SimpleNamespace(id=9, kind="heartbeat", payload={"note": "Reading the stock report"}, created_at=9), "running", {})
+        self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(id=10, kind="heartbeat", payload={}, created_at=10), "running", {})
         self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(
             id=11, kind="commented", payload={"author": "worker", "len": 29}, created_at=11), "running", {})
         self.assertFalse(any(item["payload"]["content"].get("body") == "Checked the Sydney stock file"
@@ -1546,7 +1546,8 @@ class SessionRequesterTests(unittest.TestCase):
         thoughts = [item["payload"]["content"].get("body") for item in self.store.pending()
                     if item["kind"] == "activity" and item["payload"]["content"].get("type") == "thought"]
         self.assertEqual(actions[-1]["content"], {"type": "action", "action": "Working", "parameter": "Reading the stock report"})
-        self.assertTrue(actions[-1]["ephemeral"])
+        # Queued as optional work, which never holds up anything else, and sent as a step that stays.
+        self.assertEqual((actions[-1]["ephemeral"], actions[-1]["kept_step_at"]), (True, 9))
         self.assertEqual(len(actions), 1)
         # The checkpoint is one issue comment, not also a session thought.
         self.assertNotIn("Checked the Sydney stock file", thoughts)

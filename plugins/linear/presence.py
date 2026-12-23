@@ -1,0 +1,185 @@
+"""What people see of an Agent Session: its link on the issue, and the worker's steps inside it.
+
+Linear opens no comment thread for the session of a delegated issue (its API: a session's comment is "null
+for sessions without a comment thread"), so nothing on the issue leads there. ``session_link`` and
+``link_note`` are the one issue comment that does.
+
+A step is one phrase from the fixed list below, chosen in the worker's own process as each tool starts (the
+stock ``on_tool_start`` hook), so it never depends on the model writing a note. The tool's name, and for a
+command its program names, only select a phrase: no part of a command, argument, path or result leaves the
+worker. The phrase travels as a stock Kanban heartbeat note; the bridge decides what is posted."""
+from __future__ import annotations
+
+import contextvars
+import os
+import re
+import sqlite3
+import threading
+import time
+import urllib.parse
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Callable
+
+from . import diag
+
+TESTS, READING, CODE = "Running the tests", "Reading the files", "Checking the code"
+EDITING, COMMAND, BROWSER = "Editing the files", "Running a command", "Using the browser"
+SERVICE = "Using a connected service"
+# Program -> phrase. The first group with a program in the command wins, so a test run after a `cd` or
+# a `git pull` still reads as a test run.
+PROGRAMS = (
+    (TESTS, "pytest unittest tox jest vitest playwright"),
+    (CODE, "ruff mypy eslint tsc shellcheck actionlint"),
+    ("Working in GitHub", "gh"),
+    ("Working in the code repository", "git"),
+    ("Building the project", "make npm npx pnpm yarn uv pip cargo go gradle"),
+    ("Working with the running services", "docker systemctl journalctl kubectl"),
+    ("Contacting a web address", "curl wget"),
+    ("Running a script", "python python3 node bash sh"),
+    (READING, "cat sed grep rg ls find head tail awk jq wc diff stat tree"),
+    ("Waiting for a timed step", "sleep"),
+)
+TOOLS = {
+    "read_file": READING, "search_files": READING, "write_file": EDITING, "patch": EDITING,
+    "execute_code": "Running a script", "process_manage": "Checking a running command",
+    "web_search": "Searching the web", "web_extract": "Reading web pages",
+    "skill_view": "Reading its instructions", "session_search": "Looking through past work",
+    "delegate_task": "Working with a helper", "vision_analyze": "Looking at an image",
+    "image_generate": "Making an image", "video_analyze": "Looking at a video", "video_generate": "Making a video",
+    "text_to_speech": "Making a recording", "computer_use": "Using a computer screen",
+}
+PHRASES = frozenset({phrase for phrase, _ in PROGRAMS} | set(TOOLS.values()) | {COMMAND, BROWSER, SERVICE})
+# A program name only counts where the shell would run it: at the start, or after a separator.
+_PROGRAM = re.compile(r"(?:^|[\n;&|(])\s*(?:(?:sudo|timeout|nice|env|time|exec)\s+(?:-\S+\s+|\d\S*\s+)*)*(?:\w+=\S*\s+)*"
+                      r"(?:[\w.~/-]*/)?([A-Za-z][\w.-]*)")
+_MODULE = re.compile(r"\bpython3?\s+(?:-\w\s+)*-m\s+([a-z]+)")
+
+# The bridge posts at most one step per GAP, then one per SLOW_GAP once a session has shown BUSY of them,
+# and never the same step again within REPEAT.
+GAP, SLOW_GAP, BUSY, REPEAT = 30.0, 300.0, 10, 600.0
+
+
+def gap(shown: int) -> float:
+    return GAP if shown < BUSY else SLOW_GAP
+
+
+def phrase(tool: Any, args: Any) -> str | None:
+    """The fixed phrase for a tool that is starting, or None for bookkeeping and tools not listed here."""
+    tool = str(tool or "")
+    if tool.startswith("browser_"):
+        return BROWSER
+    if tool.startswith("mcp_"):
+        return SERVICE
+    if tool != "terminal":
+        return TOOLS.get(tool)
+    command = args.get("command") if isinstance(args, dict) else None
+    command = command[:4000] if isinstance(command, str) else ""
+    programs = set(_PROGRAM.findall(command)) | set(_MODULE.findall(command))
+    return next((said for said, names in PROGRAMS if programs & set(names.split())), COMMAND)
+
+
+def step_content(said: str) -> tuple[str, str]:
+    """Linear shows an action as "<action> <parameter>": "Running" "the tests"."""
+    action, _, parameter = said.partition(" ")
+    return action, parameter
+
+
+class Steps:
+    """The worker side: remember the step in hand and write it to this worker's own task, spaced out.
+
+    A step that starts too soon after the last one waits; whichever step is current when the wait ends is
+    written, so a long step that follows several short ones still shows."""
+
+    def __init__(self, write: Callable[[str], bool], clock: Callable[[], float] = time.monotonic,
+                 timer: Callable[..., Any] | None = None):
+        self.write, self.clock, self.timer = write, clock, timer or threading.Timer
+        self.lock, self.said = threading.Lock(), {}
+        self.current, self.waiting, self.next_at, self.shown = "", False, 0.0, 0
+
+    def started(self, tool: Any, args: Any) -> None:
+        said = phrase(tool, args)
+        if said is None:
+            return
+        with self.lock:
+            self.current = said
+            self._schedule()
+
+    def _schedule(self) -> None:
+        """Write the current step from a thread of its own: the tool about to run never waits on the board."""
+        now = self.clock()
+        if self.waiting or now - self.said.get(self.current, -REPEAT) < REPEAT:
+            return
+        self.waiting = True
+        timer = self.timer(max(0.0, self.next_at - now), contextvars.copy_context().run, args=(self._later,))
+        timer.daemon = True
+        timer.start()
+
+    def _later(self) -> None:
+        with self.lock:
+            now, said = self.clock(), self.current
+            if now - self.said.get(said, -REPEAT) < REPEAT:
+                self.waiting = False
+                return
+        try:
+            written = self.write(said)
+        except Exception as exc:  # noqa: BLE001 - a step is optional; the work never fails for it
+            diag.warn("step.write", "failed", "step_unwritten", exc=type(exc).__name__)
+            written = False
+        with self.lock:
+            self.waiting = False
+            self.next_at = now + gap(self.shown) + 5  # past the bridge's own gap, which counts whole seconds
+            if written:
+                self.said[said] = now
+                self.shown += 1
+            if self.current != said:
+                self._schedule()  # another step began during the write
+
+
+def write_step(state_database: Path, said: str) -> bool:
+    """Write one step as this worker's heartbeat note, only while its task is linked to a Linear issue."""
+    from hermes_cli import kanban_db_connect, kanban_db_dispatch
+    task_id, run_id = os.environ.get("HERMES_KANBAN_TASK"), os.environ.get("HERMES_KANBAN_RUN_ID")
+    if not task_id or not (run_id or "").isdigit() or not Path(state_database).is_file():
+        return False
+    with closing(sqlite3.connect(Path(state_database).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        if db.execute("SELECT 1 FROM work WHERE task_id=? AND owner_ref != ''", (task_id,)).fetchone() is None:
+            return False
+    with closing(kanban_db_connect.connect(board=os.environ.get("HERMES_KANBAN_BOARD"))) as conn:
+        return bool(kanban_db_dispatch.heartbeat_worker(conn, task_id, note=said, expected_run_id=int(run_id)))
+
+
+def observer(state_database: Callable[[], Path]) -> Callable[..., None]:
+    """The ``on_tool_start`` hook. It does nothing outside a dispatched worker, or in a helper that worker started."""
+    steps = Steps(lambda said: write_step(state_database(), said))
+
+    def on_tool_start(tool_name: Any = None, args: Any = None, **_: Any) -> None:
+        if not os.environ.get("HERMES_KANBAN_TASK"):
+            return
+        from agent.delegation_context import is_dispatcher_owned_worker_context
+        if is_dispatcher_owned_worker_context():
+            steps.started(tool_name, args)
+    return on_tool_start
+
+
+def session_link(session: Any) -> str:
+    """The session's own page, from Linear's signed event: "" when it has a thread, or the address is not
+    a linear.app page of this very session."""
+    session = session if isinstance(session, dict) else {}
+    url, session_id = session.get("url"), session.get("id")
+    if session.get("comment") or session.get("commentId") or not isinstance(url, str) or not session_id:
+        return ""
+    parts = urllib.parse.urlsplit(url)
+    if (parts.scheme, parts.netloc, parts.query, parts.fragment) != ("https", "linear.app", "", ""):
+        return ""
+    return url if re.fullmatch(r"/[\w-]+/agent-session/" + re.escape(str(session_id)), parts.path) else ""
+
+
+def link_note(link: str) -> str:
+    return (f"The work on this issue is in its [agent session]({link}). Open it to follow each step, "
+            "reply to the agent or press Stop.")
+
+
+def on_issue(body: str, link: str) -> str:
+    """A session question as the issue comment beside it: "here" is the session, so link to it."""
+    return body.replace("reply here", f"reply in the [agent session]({link})")

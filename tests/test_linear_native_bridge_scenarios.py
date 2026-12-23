@@ -1087,7 +1087,8 @@ class NativeBridgeScenarios(unittest.TestCase):
         # The start is the session step and In Progress; the issue thread gets no Started comment.
         self.assertFalse(any(c["body"].startswith("Started") for c in remote.comments))
         self.assertEqual(sum(a["content"].get("action") == "Started" for a in remote.activities), 1)
-        self.assertTrue(any(a.get("ephemeral") for a in remote.activities))
+        # The worker's note is a kept session step, and never an issue comment.
+        self.assertEqual([bool(a.get("ephemeral")) for a in remote.activities if a["content"].get("action") == "Working"], [False])
         self.assertFalse(any("Checkpoint B remains absent" in c["body"] for c in remote.comments))
 
         body = "**Progress**\n\nFound the cause and corrected the reply routing.\n\nNext: independent review. No decision is needed."

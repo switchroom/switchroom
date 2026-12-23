@@ -15,7 +15,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
-from . import diag
+from . import diag, presence
 from .api import backoff_delay
 MIN_BACKOFF, MAX_BACKOFF, GIVE_UP_AFTER = 60.0, 3600.0, 86_400.0
 # A guard-deferred outbox row keeps two quick retries (the native state it waits for is usually
@@ -1723,6 +1723,16 @@ class Store:
                 "json_extract(payload, '$.ephemeral')=1 AND json_extract(payload, '$.content.type')='action' "
                 "ORDER BY rowid DESC LIMIT 1", (issue_id, session_id)).fetchone()
         return json.loads(row[0]) if row else None
+    def step_due(self, issue_id: str, session_id: str, action: str, parameter: str, at: int) -> bool:
+        """May this session show this step now? One per gap (presence.gap), and no repeat within REPEAT."""
+        with self._tx() as db:
+            rows = db.execute("SELECT json_extract(payload, '$.kept_step_at'), json_extract(payload, '$.content.action'), "
+                "json_extract(payload, '$.content.parameter') FROM outbox WHERE kind='activity' AND "
+                "json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.session_id')=? AND "
+                "json_type(payload, '$.kept_step_at') IS NOT NULL AND COALESCE(json_extract(payload, '$.applied'), 1)=1",
+                (issue_id, session_id)).fetchall()
+        return not any(at - when < (presence.REPEAT if (did, what) == (action, parameter) else presence.gap(len(rows)))
+                       for when, did, what in rows)
     def unreported_failed(self) -> list[dict[str, Any]]:
         with self._tx() as db:
             rows = db.execute("SELECT * FROM outbox WHERE state = 'failed' AND hold_reason IS NULL AND NOT " + ADVISORY + " AND "
