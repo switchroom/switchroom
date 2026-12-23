@@ -1401,12 +1401,13 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.get(ISSUE)["last_event_id"], 0)
         later = self.bridge.clock() + 60
         self.bridge.clock = lambda: later
-        self.bridge.pump_kanban()
+        with patch("hermes_fleet_linear_plugin.checkpoints.redact", side_effect=lambda text: text):  # Core's own
+            self.bridge.pump_kanban()
         self.assertEqual(self.store.get(ISSUE)["last_event_id"], 1)
         # The blocker sentence is captured with the event; the state is reconciled after the batch
         # and delivered first (the sentence waits on it).
         rows = self.store.pending(ISSUE)
-        # The session's elicitation is the blocker's one thread record; no issue comment repeats it.
+        # The issue copy of the question waits in a table of its own, not in this ordered queue.
         self.assertEqual([row["kind"] for row in rows], ["activity", "status"])
         self.assertEqual(rows[0]["payload"]["content"]["type"], "elicitation")
         self.assertEqual(rows[0]["payload"]["requires_status_id"], rows[1]["id"])
