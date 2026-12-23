@@ -4,11 +4,13 @@ A refused input ends here. Its words are never passed on: not to a model turn, a
 another agent or a log, and not later as background on the issue (``readable``). At most the operator's own fixed ``refusal_message`` goes back, once per Agent Session."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from . import diag
 from .api import LinearError, RateLimited
 
+MANAGED_CONFIG = Path("/etc/hermes/config.yaml")  # Hermes' managed config; a fixed path, so no setting can move it
 REFUSAL_LIMIT = 2000  # characters of the operator's refusal message
 UNOWNED_WAIT_S = 600.0  # this app's own delegation waits this long for its work to be linked here
 
@@ -24,13 +26,38 @@ class Unlinked(LinearError):
     """This app's own delegation arrived before the work it reports to was linked here: retried shortly."""
 
 
+def _pinned() -> Any:
+    """The list an administrator pinned in ``MANAGED_CONFIG``, which the agent cannot edit, or None. It beats
+    everything the agent can set. The file is read here, not through Core's reader: an agent's own ``.env`` can
+    make that one report an empty managed config (a config backend, the test flag) or forget another folder
+    (``HERMES_MANAGED_DIR``, which is therefore not followed). Any doubt about the file raises (retryable)."""
+    try:
+        from hermes_yaml import safe_load
+        value: Any = safe_load(MANAGED_CONFIG.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except Exception as exc:
+        raise LinearError("The managed Linear sender allowlist could not be read") from exc
+    for key in ("platforms", "linear", "allowed_users"):
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise LinearError("The managed Linear sender allowlist could not be read")
+        if key not in value:
+            return None
+        value = value[key]
+    return [] if value is None else value
+
+
 def configured() -> set[str]:
-    """The operator's list: ``LINEAR_ALLOWED_USERS``, else ``platforms.linear.allowed_users`` (read whether or
-    not that platform is enabled). No list allows nobody. A list that cannot be read raises a retryable error,
+    """The operator's list: the pinned one, else ``LINEAR_ALLOWED_USERS``, else ``platforms.linear.allowed_users``
+    (read whether or not that platform is enabled). No list allows nobody. A list that cannot be read raises a retryable error,
     so the input waits: it is neither let through nor lost."""
     from gateway.platforms._shared import decode_json_list_literal, platform_gate_env
-    raw: Any = platform_gate_env("LINEAR_ALLOWED_USERS")  # this profile's own value, never another's
-    if not raw:
+    raw: Any = _pinned()
+    if raw is None:
+        raw = platform_gate_env("LINEAR_ALLOWED_USERS") or None  # this profile's own value, never another's
+    if raw is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
         # Core serves defaults or the last good config when config.yaml cannot be read.

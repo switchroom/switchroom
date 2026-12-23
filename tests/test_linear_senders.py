@@ -52,15 +52,19 @@ class SenderTests(unittest.TestCase):
         module.load_config_readonly = lambda: self.config
         package = types.ModuleType("hermes_cli")
         package.config = module
+        hermes_yaml = types.ModuleType("hermes_yaml")
+        hermes_yaml.safe_load = json.loads  # these tests write the managed file as JSON
+        self.managed = self.home / "managed" / "config.yaml"
         shared = types.ModuleType("gateway.platforms._shared")  # Core's helpers; the real ones run in the scenarios
         shared.platform_gate_env = lambda name: os.environ.get(name, "").strip()
         shared.decode_json_list_literal = lambda raw: json.loads(raw) if isinstance(raw, str) and raw[:1] == "[" else raw
         gateway, platforms = types.ModuleType("gateway"), types.ModuleType("gateway.platforms")
         gateway.platforms, platforms._shared = platforms, shared
         environment = {key: value for key, value in os.environ.items() if key != "LINEAR_ALLOWED_USERS"}
-        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "gateway": gateway,
+        for patcher in (patch.dict(sys.modules, {"hermes_cli": package, "hermes_cli.config": module, "hermes_yaml": hermes_yaml, "gateway": gateway,
                                                   "gateway.platforms": platforms, "gateway.platforms._shared": shared}),
                         patch.dict(os.environ, environment, clear=True),
+                        patch.object(senders, "MANAGED_CONFIG", self.managed),
                         patch.object(senders, "configured", senders.configured_real)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -152,6 +156,39 @@ class SenderTests(unittest.TestCase):
         with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": f"other, {USER}"}):
             self.assertTrue(allowed())
             self.assertFalse(allowed(STRANGER))  # the environment list replaces the config list, as in Core
+
+    def pin(self, text):
+        self.managed.parent.mkdir(exist_ok=True)
+        self.managed.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+
+    def test_a_pinned_list_cannot_be_widened_from_the_environment_or_the_agents_config(self):
+        def allowed(user):
+            return senders.allowed(user, own=VIEWER, scope=None)
+        def linear(value):
+            return {"platforms": {"linear": value}}
+        self.config = linear({"allowed_users": ["*"]})
+        with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": "*"}):
+            self.assertTrue(allowed(STRANGER), "no managed config: the list is the agent's own, as before")
+            self.pin(linear({"allowed_users": [USER]}))
+            self.assertEqual((allowed(USER), allowed(STRANGER)), (True, False))
+            for nobody in ([], None, ""):
+                self.pin(linear({"allowed_users": nobody}))
+                self.assertEqual((allowed(USER), allowed(STRANGER)), (False, False), nobody)
+            for broken in (linear({"allowed_users": {"a": 1}}), linear({"allowed_users": [1]}), linear({"allowed_users": 7}),
+                           linear([USER]), linear(USER), {"platforms": ["linear"]}, {"platforms": USER}, [USER], "{not yaml"):
+                self.pin(broken)
+                with self.assertRaises(LinearError, msg=broken) as caught:
+                    allowed(STRANGER)
+                self.assertTrue(caught.exception.retryable)
+            for unrelated in ({}, "null", linear({"enabled": True}), linear(None), {"platforms": None}):
+                self.pin(unrelated)
+                self.assertTrue(allowed(STRANGER), "nothing is pinned")
+
+    def test_an_unreadable_managed_config_holds_the_input_instead_of_using_the_agents_own_list(self):
+        self.managed.mkdir(parents=True)  # neither missing nor a file
+        with patch.dict(os.environ, {"LINEAR_ALLOWED_USERS": "*"}), self.assertRaises(LinearError) as caught:
+            senders.allowed(STRANGER, own=VIEWER, scope=None)
+        self.assertTrue(caught.exception.retryable)
 
     def test_a_missing_or_contradictory_sender_is_nobody(self):
         created, prompted = self.event(USER), self.event(USER, action="prompted")
