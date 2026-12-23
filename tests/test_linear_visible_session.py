@@ -1,7 +1,9 @@
 """A person can find a delegated issue's Agent Session from the issue, and see what the worker is doing in it."""
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import time
 import unittest
 from types import SimpleNamespace
@@ -11,7 +13,7 @@ import test_linear_delegation_entry_scenarios as entry_scenarios
 import test_linear_intake_scenarios as intake_scenarios
 from test_linear_intake_scenarios import CORE, ISSUE
 from hermes_fleet_linear_plugin import diag, presence
-from hermes_fleet_linear_plugin.api import LinearError
+from hermes_fleet_linear_plugin.api import LinearError, RateLimited
 from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED
 from hermes_fleet_linear_plugin.store import Store
 
@@ -47,6 +49,7 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
 
     def on_issue(self):
         self.bridge.flush()
+        presence.deliver(self.bridge)  # what tick() does after the ordered writes
         return [c["body"] for c in self.authority.comment_records.values() if c["issue"]["id"] == ISSUE]
 
     def links(self):
@@ -107,14 +110,143 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
         await self.ingest(self.threadless("session-2"))
         self.assertEqual(self.links(), [presence.link_note(page("session-1"))])
 
-    async def test_a_link_that_cannot_be_saved_never_undoes_the_start(self):
-        with patch.object(self.bridge, "_binding_adapter", side_effect=LinearError("unavailable")):
-            self.bridge._link_session(signed_session("session-1"), ISSUE)  # no binding yet
+    # -- delivery: nothing waits for these comments, and none is posted late --------------------
+    def failing_comments(self, answer=None, land=False):
+        """Linear answers 503 to every comment; with ``land`` it had already kept the comment."""
+        real = self.authority.transport
+
+        def transport(url, body, headers):
+            if b"commentCreate" not in body:
+                return real(url, body, headers)
+            self.tried.append(json.loads(body)["variables"]["input"]["body"])
+            if land:
+                real(url, body, headers)
+            return answer or (503, {}, b'{"errors": [{"message": "unavailable"}]}')
+        self.tried = []
+        return patch.object(self.bridge.api, "transport", transport)
+
+    def later(self, seconds):
+        self.bridge.clock = lambda now=self.bridge.clock() + seconds: now
+
+    async def test_a_failing_link_or_issue_copy_holds_back_nothing_else(self):
+        with self.failing_comments():
+            task_id = await self.started()
+            self.assertEqual(self.on_issue(), [])
+            self.assertEqual(self.authority.issues[ISSUE]["state"]["name"], "In Progress")
+            self.block(task_id, "Which colour?")
+            self.assertEqual(self.on_issue(), [])
+            self.assertEqual([kind for kind, body in self.activities("session-1") if "Which colour" in (body or "")], ["elicitation"])
+            self.assertEqual(self.authority.issues[ISSUE]["state"]["name"], "Blocked")
+            self.assertEqual(self.bridge.store.pending(ISSUE), [])
+        self.later(61)
+        self.assertEqual([("Follow along" in body, "Which colour" in body) for body in self.on_issue()], [(True, False), (False, True)])
+
+    async def test_an_uncertain_question_is_never_created_after_its_answer(self):
+        for land in (False, True):
+            with self.subTest(landed=land):
+                task_id = self.tasks()[0] if self.tasks() else await self.started()
+                self.on_issue()
+                if land:
+                    with self.board.conn() as conn:
+                        kb.claim_task(conn, task_id, claimer="native-test-worker")
+                question = f"Which colour, {land}?"
+                self.block(task_id, question)
+                with self.failing_comments(land=land):
+                    self.on_issue()
+                self.assertEqual(len(self.tried), 1)
+                await self.ingest(self.prompt("session-1", f"answer-{land}", "Blue"))
+                self.later(61)
+                with self.failing_comments():  # counts any second attempt
+                    shown = [body for body in self.on_issue() if question in body]
+                self.assertEqual((len(shown), self.tried), (int(land), []))
+                self.assertIsNone(self.bridge.store.begin_notice(self.bridge.clock() + 3600))  # settled
+
+    async def test_an_uncertain_question_still_open_is_posted_once(self):
         task_id = await self.started()
-        self.bridge.store.drop(self.bridge._link_id(ISSUE, "session-1"))
-        with patch.object(self.bridge, "_binding_adapter", side_effect=LinearError("unavailable")):
-            self.bridge._link_session(signed_session("session-1"), ISSUE)
-        self.assertEqual(self.tasks(), [task_id])
+        self.on_issue()
+        self.block(task_id, "Which colour?")
+        real = self.authority.transport
+
+        def transport(url, body, headers):  # Linear's answer for a comment it already has
+            if b"commentCreate" in body and (known := json.loads(body)["variables"]["input"]["id"]) in self.authority.comment_records:
+                return 200, {}, json.dumps({"data": None, "errors": [{"message": "conflict on insert of Comment", "extensions": {
+                    "code": "INPUT_ERROR", "userPresentableMessage": f"id {known} already exists"}}]}).encode()
+            return real(url, body, headers)
+        with self.failing_comments(land=True):
+            self.on_issue()
+        with patch.object(self.bridge.api, "transport", transport):
+            for _ in range(2):
+                self.later(4000)
+                self.assertEqual(len([body for body in self.on_issue() if "Which colour" in body]), 1)
+        with self.bridge.store._tx() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT state FROM issue_notices")}, {"sent"})
+
+    async def test_a_question_stopped_before_its_issue_copy_went_out_is_not_posted(self):
+        task_id = await self.started()
+        self.on_issue()
+        time.sleep(1.1)  # board events keep whole seconds
+        self.block(task_id, "Which colour?")
+        self.stop("session-1", "stop-1")
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        self.assertFalse([body for body in self.on_issue() if "Which colour" in body])
+
+    async def test_a_link_survives_every_brief_failure_and_a_quota_pause(self):
+        self.bridge._link_session(signed_session("session-1"), ISSUE)  # told before the work exists
+        self.assertEqual(self.links(), [])
+        await self.started()
+        self.later(61)
+        for name, error in (("_effect_issue", LinearError("unavailable")), ("_binding_adapter", sqlite3.OperationalError("locked"))):
+            with patch.object(self.bridge, name, side_effect=error), self.assertLogs(diag.LOGGER_NAME, "WARNING") as logs:
+                presence.deliver(self.bridge)
+            self.assertEqual(len([line for line in logs.output if "issue_notice" in line]), 1, logs.output)
+            self.later(700)
+        until = self.bridge.clock() + 90
+        with patch.object(self.bridge, "_effect_issue", side_effect=RateLimited(until)):
+            presence.deliver(self.bridge)
+        self.assertEqual(self.links(), [])
+        self.later(91)
+        self.assertEqual(self.links(), [presence.link_note(page("session-1"))])
+
+    async def test_a_link_never_sent_is_given_up_after_a_day_and_logged(self):
+        with self.failing_comments():
+            await self.started()
+            self.on_issue()
+            self.later(86_401)
+            with self.assertLogs(diag.LOGGER_NAME, "WARNING") as logs:
+                self.on_issue()
+        self.assertEqual(len(self.tried), 1)
+        self.assertTrue([line for line in logs.output if "issue_notice" in line and "outcome=gave_up" in line], logs.output)
+
+    async def test_the_service_tick_delivers_after_the_ordered_writes(self):
+        task_id = await self.started()
+        self.block(task_id, "Which colour?")
+        with patch.object(self.bridge, "flush", side_effect=lambda: self.assertEqual(self.authority.comment_records, {})):
+            self.bridge.tick()
+        self.assertEqual(len(self.authority.comment_records), 2)
+        with patch.object(self.bridge.store, "begin_notice", side_effect=sqlite3.OperationalError("locked")):
+            self.bridge.tick()
+
+    async def test_a_step_refused_by_an_unsettled_status_never_delays_a_question(self):
+        task_id = await self.started()
+        self.bridge.store.enqueue("status", {"issue_id": ISSUE, "task_id": task_id, "state": "in_progress"})
+        row = self.bridge.store.pending(ISSUE)[-1]
+        self.bridge.store.rewrite(row["id"], {**row["payload"], "write_started": True}, self.bridge.clock() + 3600)
+        with self.board.conn() as conn, kb.write_txn(conn):
+            kb._append_event(conn, task_id, "heartbeat", {"note": presence.TESTS})
+        self.bridge.pump_kanban()
+        self.assertEqual(self.bridge.store.get(ISSUE)["last_event_id"], self.board.history(task_id, 0)[-1].id)
+        self.assertEqual(self.steps(), [])
+        self.bridge.store.drop(row["id"])  # the status settles: the question goes at once, on no backoff
+        self.block(task_id, "Which colour?")
+        self.assertEqual([kind for kind, body in self.activities("session-1") if "Which colour" in (body or "")], ["elicitation"])
+
+    async def test_a_run_that_ends_without_evidence_says_so_on_the_issue(self):
+        task_id = await self.started()
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=self.board.get(task_id).current_run_id, result="done"))
+        self.reconcile()
+        self.assertEqual(len([body for body in self.on_issue() if "ended without evidence" in body]), 1)
+        self.assertEqual(self.authority.issues[ISSUE]["state"]["name"], "Blocked")
 
     def test_only_this_sessions_own_page_is_ever_linked(self):
         good = signed_session("s-1")
@@ -163,8 +295,7 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
         self.assertIn(f"after a reply in the [agent session]({page('session-1')}), the agent continues", asked[0])
         self.assertNotRegex(asked[0], "(?i)reply here|waiting on you")  # most readers cannot answer it
         self.assertEqual([kind for kind, body in self.activities("session-1") if "Which colour" in (body or "")], ["elicitation"])
-        self.assertFalse(self.bridge.store.outbox_row(self.bridge._link_id("another-issue", "session-1")))
-        self.assertEqual(self.bridge._session_link({"issue_id": "another-issue", "owner_ref": "session-1"}), "")
+        self.assertEqual(self.bridge.store.session_page("another-issue", "session-1"), "")
 
     async def test_every_later_question_is_asked_and_its_answer_continues_the_same_task(self):
         """Core sends the second question in a row to triage; to the people here it is one more question."""
@@ -345,6 +476,7 @@ class VisibleSessionWithTheChatOn(entry_scenarios.DelegationEntryScenarios):
         await self.ingest(event)
         await self.ingest(event)
         self.reconcile()
+        presence.deliver(self.bridge)
         self.assertEqual([c["body"] for c in self.authority.comment_records.values() if "/agent-session/" in c["body"]],
                          [presence.link_note(page("session-1"))])
 
@@ -390,7 +522,9 @@ class Spacing(unittest.TestCase):
                 test.timers.append((test.now + wait, lambda: call(*args)))
 
             def start(self):
-                pass
+                if test.no_threads:
+                    raise RuntimeError("can't start new thread")
+        self.no_threads = False
         self.steps = presence.Steps(lambda said: self.written.append((self.now, said)) or True, lambda: self.now, Timer)
 
     def start(self, at, tool):
@@ -417,6 +551,15 @@ class Spacing(unittest.TestCase):
         self.start(601, "read_file")
         self.until(602)
         self.assertEqual(self.written[2:], [(601, presence.READING)])
+
+    def test_a_thread_that_cannot_start_does_not_silence_later_steps(self):
+        self.no_threads = True
+        self.start(0, "read_file")
+        self.timers.clear()
+        self.no_threads = False
+        self.start(5, "read_file")
+        self.until(6)
+        self.assertEqual(self.written, [(5, presence.READING)])
 
     def test_a_failed_write_is_quiet_and_the_next_step_still_goes_out(self):
         self.steps.write, good = (lambda said: 1 / 0), self.steps.write

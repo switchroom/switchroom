@@ -2124,36 +2124,28 @@ class Bridge:
             elif event.get("action") == "prompted":
                 self._prompted(event, issue, session_id, row, activity)
 
-    def _link_id(self, issue_id: str, session_id: str) -> str:
-        return stable_uuid4("session-link", self.profile, issue_id, session_id)
     def _link_session(self, session: dict, issue_id: str) -> None:
-        """One issue comment per session that owns this work, leading to it: Linear shows no thread for it.
+        """One issue comment per session, leading to it, when Linear shows no thread for it (presence.py).
 
-        The stable id makes a redelivery, a restart or a repeated delegation find the first one. A session
-        that was refused, or that another session's work answered, owns nothing and gets none."""
-        row = self.store.get(issue_id)
-        if not row or row.get("origin") != "native" or row.get("owner_ref") != session["id"]:
-            return
-        if presence.threaded(session):
-            return self.store.mark_session_thread(issue_id, session["id"])
-        link = presence.session_link(session)
-        if not link:  # its questions still reach the issue, without a link
+        Only saved here, so nothing Linear answers now can lose it or undo the start. The fixed id makes a
+        redelivery or a repeated delegation find the first one, and it is posted only while this session
+        owns the work: one that was refused, or that another session's work answered, owns nothing."""
+        page = presence.THREAD if presence.threaded(session) else presence.session_link(session)
+        self.store.save_session_page(issue_id, session["id"], page)
+        if not page:  # its questions still reach the issue, without a link
             diag.warn("content.write", "skipped", "session_address_rejected" if session.get("url") else
                       "session_address_missing", kind="session_link", iss=issue_id, sess=session["id"])
-            return
-        row_id = self._link_id(issue_id, session["id"])
-        try:
-            if (self.store.outbox_row(row_id) or self._binding_adapter(issue_id).require_task(row["task_id"]).status
-                    in ("done", "archived") or not self.authorize_specialist_effect(issue_id)):
-                return
-            self.store.enqueue("comment", {"id": row_id, "issue_id": issue_id, "body": presence.link_note(link),
-                                           "session_link": link, **self._alert_route(row)}, at=self.clock())
-        except (LinearError, ValueError) as exc:  # the work is already admitted; a missing link never undoes that
-            diag.warn("content.write", "failed", diag.exc_reason(exc), kind="session_link", iss=issue_id, sess=session["id"])
-    def _session_link(self, row: dict) -> str:
-        """The owner session's page, as its issue comment gave it, or ""."""
-        saved = self.store.outbox_row(self._link_id(row["issue_id"], row.get("owner_ref") or ""))
-        return str(saved["payload"].get("session_link") or "") if saved else ""
+        elif page != presence.THREAD:
+            self.store.queue_notice({"id": stable_uuid4("session-link", self.profile, issue_id, session["id"]), "issue_id": issue_id,
+                "session_id": session["id"], "task_id": "", "event_id": 0, "body": presence.link_note(page)}, self.clock())
+    def _issue_copy(self, row: dict, body: str, event_id: int) -> list:
+        """What the session was just told, for the issue too, unless Linear shows that session there."""
+        page = self.store.session_page(row["issue_id"], row.get("owner_ref") or "")
+        if not row.get("owner_ref") or page == presence.THREAD:
+            return []
+        return [("notice", {"id": stable_uuid4("issue-copy", self.profile, row["issue_id"], row["task_id"], str(event_id)),
+                            "issue_id": row["issue_id"], "session_id": row["owner_ref"], "task_id": row["task_id"], "event_id": event_id,
+                            "body": presence.on_issue(_public(checkpoints.redact(body)), page)})]
 
     def _finished_notice(self, row: dict) -> str | None:
         """The result of finished work for a session opened after it finished (FM2: a record_done
@@ -4178,10 +4170,7 @@ class Bridge:
                     for kind, report in writes:
                         if kind == "activity":
                             report.update(native_progress=True, native_progress_states=sorted(milestone_states))
-                    # A session with no thread shows it to nobody on the issue, so say it there too.
-                    if not self.store.session_thread(issue_id, row["owner_ref"]):
-                        shown = _public(checkpoints.redact(activity["body"]))
-                        writes.append(issue_note(presence.on_issue(shown, self._session_link(row)), milestone_states))
+                    writes += self._issue_copy(row, activity["body"], event.id)
                 else:
                     writes = [w for w in writes if w[0] != "activity"]
                     writes.append(issue_note(activity["body"], milestone_states))
@@ -4320,7 +4309,8 @@ class Bridge:
                                          ("activity", {"issue_id": issue_id, "session_id": row["owner_ref"],
                                                        "task_id": row["task_id"],
                                                        "terminal": True, "owner_issue_id": issue_id,
-                                                       "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id)
+                                                       "content": {"type": "error", "body": body}}),
+                                         *self._issue_copy(row, body, event_id or 0)], at=self.clock(), event_id=event_id)
             return None
         assessment = ""
         reader = getattr(adapter, "issue_comment", None)
@@ -4337,7 +4327,8 @@ class Bridge:
                                              ("activity", {"issue_id": issue_id, "session_id": row["owner_ref"],
                                                            "task_id": row["task_id"],
                                                            "terminal": True, "owner_issue_id": issue_id,
-                                                           "content": {"type": "error", "body": body}})], at=self.clock(), event_id=event_id)
+                                                           "content": {"type": "error", "body": body}}),
+                                             *self._issue_copy(row, body, event_id or 0)], at=self.clock(), event_id=event_id)
                 return None
         binding = self.store.native_binding(issue_id)
         completion = self._completion_identity(issue_id, adapter, task)
@@ -6100,6 +6091,7 @@ class Bridge:
         try:
             self.flush()
         finally:
+            presence.deliver(self)  # after the ordered writes, which it can neither hold nor fail; never raises
             if failure is not None:
                 raise failure  # the stage's failure, never one a failing flush would put in its place
         return diag.activity() != before

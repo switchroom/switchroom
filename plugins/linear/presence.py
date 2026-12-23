@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import diag
+from .api import RateLimited
 
 TESTS, READING, CODE = "Running the tests", "Reading the files", "Checking the code"
 EDITING, COMMAND, BROWSER = "Editing the files", "Running a command", "Using the browser"
@@ -203,6 +204,9 @@ def observer(state_database: Callable[[], Path]) -> Callable[..., None]:
     return on_tool_start
 
 
+THREAD = "thread"  # in place of a session's page: Linear shows the session on the issue itself
+
+
 def threaded(session: dict[str, Any]) -> bool:
     """Linear gave this session a comment thread, which leads people on the issue to it."""
     return bool(session.get("comment") or session.get("commentId"))
@@ -232,3 +236,70 @@ def on_issue(body: str, link: str) -> str:
     where = f"[agent session]({link})" if link else "agent session"
     body = body.replace("**Waiting on you**", "**Waiting for an answer**")
     return re.sub(r"reply here(?: when ready)? and", lambda _: f"after a reply in the {where},", body)
+
+
+def deliver(bridge: Any) -> None:
+    """Post the due issue comments about sessions: a link, or a copy of a question, pause or failure.
+
+    They have a table of their own, so one that fails holds back no status, answer or other comment. The id is
+    fixed, so a repeated send never makes a second one, the attempt is saved first, and each attempt first checks
+    that the comment is still true. Never raises: reporting goes on."""
+    try:
+        with bridge._priority("essential"):
+            while note := bridge.store.begin_notice(bridge.clock()):
+                if not _deliver(bridge, note):
+                    return
+    except Exception as exc:  # noqa: BLE001 - the saved attempt retries it
+        diag.warn("outbox.retry", "held", "exception", kind="issue_notice", exc=type(exc).__name__)
+
+
+def _deliver(bridge: Any, note: dict[str, Any]) -> bool:
+    where = {"kind": "issue_notice", "iss": note["issue_id"], "sess": note["session_id"]}
+    try:
+        with bridge.lock(note["issue_id"]):  # an answer or Stop is handled wholly before or after this
+            state = _post(bridge, note)
+    except RateLimited as exc:
+        bridge.store.settle_notice(note, "pending", until=exc.until)
+        return False
+    except Exception as exc:  # noqa: BLE001 - one comment's failure never holds the next
+        state = "pending" if getattr(exc, "retryable", True) else "failed"
+        diag.warn("outbox.retry", "retry" if state == "pending" else "failed", diag.exc_reason(exc), attempt=note["attempts"],
+                  exc=type(exc).__name__, **where)
+    else:
+        if state != "pending":
+            diag.evt("content.write", "applied" if state == "sent" else "skipped", *(() if state == "sent" else ("obsolete_progress",)), **where)
+    if state != "pending":
+        bridge.store.settle_notice(note, state)
+    return True
+
+
+def _post(bridge: Any, note: dict[str, Any]) -> str:
+    """"sent", "dropped", or "pending" while this delegation has no work yet."""
+    work = bridge.store.get(note["issue_id"])
+    if not work:
+        return "pending"
+    if work.get("origin") != "native" or work.get("owner_ref") != note["session_id"]:
+        return "dropped"
+    with bridge._outbox_requester_scope({"payload": bridge._alert_route(work)}):
+        if not _current(bridge, note, work):
+            return "dropped"  # also when an earlier send went unanswered: landed or not, it is never created now
+        bridge.api.create_comment(note["id"], note["issue_id"], note["body"])
+    return "sent"
+
+
+def _current(bridge: Any, note: dict[str, Any], work: dict[str, Any]) -> bool:
+    """Still true and still ours to say: the work has not moved on, been stopped, closed or handed over."""
+    from .bridge import CLOSED, NATIVE_PHASE_EVENTS
+    adapter = bridge._binding_adapter(note["issue_id"])
+    task = adapter.require_task(work["task_id"])
+    if not note["event_id"]:  # a link leads to unfinished work
+        if task.status in ("done", "archived"):
+            return False
+    else:
+        events = adapter.history(task.id, 0)
+        if (task.id != note["task_id"] or task.status == "archived" or bridge._held_by(adapter, task.id, events)[0] == "stop"
+                or any(event.id > note["event_id"] and event.kind in NATIVE_PHASE_EVENTS for event in events)):
+            return False
+    issue = bridge._effect_issue(note["issue_id"])
+    return (not bridge.store.scope_fenced(note["issue_id"]) and bridge._report_delegate_allowed(issue)
+            and (issue.get("state") or {}).get("type") not in CLOSED)

@@ -298,7 +298,10 @@ treated as a plan update.
 **The session on the issue.** Linear opens no comment thread for the session of a delegated issue
 ("Null for sessions without a comment thread" in its API), so nothing on the issue leads there. When a
 session takes ownership of the work and Linear's signed event shows it has no thread, the plugin posts
-one issue comment with that session's own `linear.app` address. Its id is fixed per issue and session,
+one issue comment with that session's own `linear.app` address. This comment and the issue copies below
+wait in a small table of their own (`issue_notices`), not in the ordered outbox, so one that fails holds back
+no status, question or other comment. It is retried for a day under the
+same id, and each attempt first checks that nothing was answered, stopped, finished, closed or handed over. Its id is fixed per issue and session,
 so a redelivery, restart or repeated delegation posts nothing new; a refused request, or a session whose
 work another session already owns, gets none. Linear's own thread, when there is one, replaces it. The
 address is used only when it is that session's own page, ending in its id or short id (`slugId`); a missing
@@ -312,7 +315,7 @@ the native reason stay in native history. Each checkpoint and milestone appears 
 only its regular issue comment, with no repeated session thought. With a session, a milestone
 Linear shows as a thread reply (an elicitation such as "Waiting on you", a response or an error)
 is only that activity, which keeps the comment's phase recheck; unless Linear's event showed a thread for
-the session it is an issue comment too, redacted, saying the answer goes in the session, with the link when
+the session it is an issue comment too (as is a run that ended without evidence), redacted, saying the answer goes in the session, with the link when
 there is one. A second question in a row, which Core parks in triage, is asked like the first, and a reply in
 the session continues the same task; only a technical problem that repeats waits for an operator. A Stop on
 either holds until the issue is delegated again. A session-only thought milestone
@@ -326,9 +329,9 @@ and no command, argument, path or result can appear. The phrase travels as a sto
 task, written only while the task is linked to an issue with a session. A worker's own `kanban_heartbeat`
 note shows too, cut to one plain sentence with commands, paths and secrets removed. A session gets at most
 one step per 30 seconds, one per 5 minutes after the first ten, and the same step not again within 10
-minutes. Steps are optional work: they never hold up a question, a status or the closing comment, and one
-not yet sent when the work stops or finishes is dropped. The keepalive ("Still on this; nothing is needed
-from you") covers a session that has shown nothing for most of Linear's stale window. Workers are not
+minutes. Steps are optional work: they never hold up a question, a status or the closing comment. One refused
+while a status write is unsettled, or not yet sent when the work stops or finishes, is dropped. The
+keepalive ("Still on this; nothing is needed from you") covers a session that has shown nothing for most of Linear's stale window. Workers are not
 asked for a note per sub-step, and
 resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
