@@ -4199,7 +4199,9 @@ class Bridge:
         writes = [(kind, report) for kind, report in writes if not (report.get("native_progress_states") and
                   self._obsolete_native_progress({"kind": kind, "payload": {**report, "write_started": False}, "attempts": 0}))]
         writes = self._report_writes(row, writes)
-        self._capture_native_event(issue_id, event.id, writes, at=self.clock())
+        if not self._capture_native_event(issue_id, event.id, writes, at=self.clock()) and event.kind == "heartbeat" and writes:
+            # A step is optional: one refused while another write is unsettled is dropped, never waited for.
+            self._capture_native_event(issue_id, event.id, [], at=self.clock())
     def _step(self, row: dict, route: dict, note: Any, at: int) -> list:
         """One kept session step for a heartbeat note, spaced out and never repeated soon (presence.py).
 
