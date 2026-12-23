@@ -1,7 +1,7 @@
 {
-  "digest": "sha256:32711faccd7a82d2aba99c536b03a51885beceb2f7aca53665739426efe474b6",
-  "immutable_ref": "ghcr.io/switchroom/hermes-agent@sha256:32711faccd7a82d2aba99c536b03a51885beceb2f7aca53665739426efe474b6",
+  "digest": "sha256:c469318baabeac71190ee0e9623f880e04cfa519905d1d0c408cc375372ca7e5",
+  "immutable_ref": "ghcr.io/switchroom/hermes-agent@sha256:c469318baabeac71190ee0e9623f880e04cfa519905d1d0c408cc375372ca7e5",
   "repository": "ghcr.io/switchroom/hermes-agent",
-  "revision": "7cca4b508512093cd5cedabe77625868a7fda113",
+  "revision": "ee17df51299908cb12f91e162aaa2dfa23ede231",
   "schema_version": 1
 }
