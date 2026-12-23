@@ -300,7 +300,9 @@ treated as a plan update.
 session takes ownership of the work and Linear's signed event shows it has no thread, the plugin posts
 one issue comment with that session's own `linear.app` address. Its id is fixed per issue and session,
 so a redelivery, restart or repeated delegation posts nothing new; a refused request, or a session whose
-work another session already owns, gets none. Linear's own thread, when there is one, replaces it.
+work another session already owns, gets none. Linear's own thread, when there is one, replaces it. The
+address is used only when it is that session's own page, ending in its id or short id (`slugId`); a missing
+or other address posts no link and logs `session_address_missing` or `session_address_rejected`.
 
 The issue thread has no other "Started" comment: In Progress shows the
 start, and a running Agent Session shows Started as a session step. It receives meaningful
@@ -309,8 +311,11 @@ and why in at most two plain sentences, and **Next:**; code, commands, paths and
 the native reason stay in native history. Each checkpoint and milestone appears once in the issue thread. A checkpoint is
 only its regular issue comment, with no repeated session thought. With a session, a milestone
 Linear shows as a thread reply (an elicitation such as "Waiting on you", a response or an error)
-is only that activity, which keeps the comment's phase recheck; when the session has no thread it is an
-issue comment too, with the session's address where it says to reply. A session-only thought milestone
+is only that activity, which keeps the comment's phase recheck; unless Linear's event showed a thread for
+the session it is an issue comment too, redacted, saying the answer goes in the session, with the link when
+there is one. A second question in a row, which Core parks in triage, is asked like the first, and a reply in
+the session continues the same task; only a technical problem that repeats waits for an operator. A Stop on
+either holds until the issue is delegated again. A session-only thought milestone
 (review, wait, dependency) is only the issue comment. The session keeps Started, heartbeat notes,
 questions and lifecycle updates.
 

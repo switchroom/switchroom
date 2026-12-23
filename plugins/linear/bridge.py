@@ -805,7 +805,9 @@ def _block_message(payload: dict, task_status: str, *, session: bool = False) ->
         # Waiting on other issues, a delivery or CI, not on a person. A repeated wait lands in
         # triage through the block-loop breaker and still resumes by itself.
         return "thought", waits.notice(wait)
-    if task_status == "triage":
+    if task_status == "triage" and internal:
+        # Core's loop breaker: the second park of one kind in a row. For a technical problem that needs an
+        # operator; a person asked a second question is only asked again, and their answer resumes it (_note).
         return "error", ("Paused after the same problem came back several times. An operator needs to check "
                          "the task on the agent's board before work continues.")
     if internal:
@@ -2300,7 +2302,7 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
-        question = (park.kind == "blocked" and not reason.startswith(OWN) and reason != "initial_status"
+        question = (park.kind in ("blocked", "block_loop_detected") and not reason.startswith(OWN) and reason != "initial_status"
                     and _block_message(payload, "blocked")[0] == "elicitation")
         return ("question" if question else "other"), park
     def note(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
@@ -2369,7 +2371,7 @@ class Bridge:
                      and native_event_payload(event).get("author") == note_author(marker)), None)
         held, park = self._held_by(adapter, task.id, events)
         status = adapter.require_task(task.id).status
-        if (held == "question" and status == "blocked" and mine is not None and mine.id > park.id
+        if (held == "question" and status in ("blocked", "triage") and mine is not None and mine.id > park.id
                 and adapter.resume_wait(task.id, mine.id)):
             reply, reason = NOTE_RESUMED, "question_answered"
         elif held == "stop":
@@ -3575,7 +3577,7 @@ class Bridge:
                 self.store.native_intent_settle(key, {"state": "reconcile", "reason": str(exc)})
                 self._decline(issue_id, session_id, str(exc), activity_id=activity_id)
                 return diag.because("scope_refused")
-            if task.status in ("done", "archived", "triage"):
+            if task.status in ("done", "archived"):  # not triage: a reply resumes a question there, so Stop is recorded
                 stopped = True
                 break
             # The dispatcher claiming/starting work and the worker's own
