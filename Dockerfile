@@ -240,7 +240,7 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
 ARG CLAUDE_CODE_VERSION=2.1.354
 ARG CLAUDE_AGENT_ACP_VERSION=0.119.0
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 ARG GROK_VERSION=1.0.116
 # Grok 1.0.116+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
 COPY package.json package-lock.json /opt/coding-clis/
