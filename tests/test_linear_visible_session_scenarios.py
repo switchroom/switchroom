@@ -13,7 +13,7 @@ import test_linear_delegation_entry_scenarios as entry_scenarios
 from test_linear_delegation_entry_scenarios import CORE, ISSUE
 from hermes_fleet_linear_plugin import diag, presence
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
-from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED
+from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED, RESTARTED_NOTICE
 from hermes_fleet_linear_plugin.store import Store
 
 if CORE is None:
@@ -374,6 +374,29 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
                          (int(event["webhookTimestamp"] // 1000), task_id, stopped))
         await self.ingest(self.prompt("session-3", "answer-3", "Large"))
         self.assertEqual(self.board.get(task_id).status, "ready")
+
+    async def test_a_worker_picked_up_after_a_restart_says_so_once_in_the_session(self):
+        """The gateway's own stop cut the worker short; the core records that and starts the same task again."""
+        task_id, restarts = await self.started(), lambda: [b for _, b in self.activities("session-1") if b == RESTARTED_NOTICE]
+        interrupted = {"exit_kind": "nonzero_exit", "exit_code": 130, "owner_interrupted": True, "retry_status": "ready"}
+        self.event(task_id, "spawned", {"pid": 1})
+        self.event(task_id, "crashed", {"exit_kind": "nonzero_exit", "exit_code": 1, "retry_status": "ready"})
+        self.event(task_id, "spawned", {"pid": 2})
+        self.assertEqual(restarts(), [])  # a worker's own crash is not a restart
+        comments = self.on_issue()
+        self.event(task_id, "crashed", interrupted)
+        self.assertEqual(restarts(), [])  # nothing is carrying on yet
+        self.event(task_id, "spawned", {"pid": 3})
+        self.reconcile()
+        self.assertEqual(restarts(), [RESTARTED_NOTICE])
+        self.assertEqual((self.on_issue(), self.tasks()), (comments, [task_id]))
+        self.event(task_id, "crashed", interrupted)
+        self.event(task_id, "spawned", {"pid": 4})
+        self.assertEqual(len(restarts()), 2)  # each restart says it once
+        # A person's Stop also ends a worker that way, but parks the task: delegating again says "Resumed" instead.
+        for kind, payload in (("blocked", {"reason": "Stopped by the user"}), ("crashed", interrupted), ("unblocked", {}), ("spawned", {"pid": 5})):
+            self.event(task_id, kind, payload)
+        self.assertEqual(len(restarts()), 2)
 
     async def test_a_technical_problem_that_repeats_still_goes_to_an_operator(self):
         task_id = await self.started()

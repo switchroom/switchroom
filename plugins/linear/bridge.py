@@ -15,6 +15,7 @@ import urllib.parse
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -609,6 +610,7 @@ NOTE_EMPTY = "This message had no text, so nothing was passed to the agent."
 NOTE_HELD = ("Your note couldn't be passed to the agent's work, so nothing changed. An operator needs to check the "
              "task on the agent's board.")
 RESUMED_NOTICE = "Resumed: the agent continues the stopped work on this issue; updates appear here."
+RESTARTED_NOTICE = "The agent was restarted and is carrying on with this work."
 # The one response that ends a session whose issue was closed in Linear and whose work ended here (Bridge._close_work).
 # A response, not a thought: Linear shows a session as active until a response, so a thought left it on "Thinking...".
 CLOSED_NOTICE = ("Closed in Linear ({state}): the agent stopped this work and archived its task unfinished. "
@@ -2113,7 +2115,8 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
-        # A Stop is never applied in the same second as a resume, so one pressed by then is spent.
+        # Board events keep whole seconds, so a resume ends every Stop up to the end of its own second. No Stop
+        # is lost: this rule is for a card parked again, and no worker asks a new question within a second of resuming.
         resumed = max((int(event.created_at) + 1 for event in events if event.kind in STOP_SUPERSEDERS), default=0)
         pressed = self.store.applied_stop(issue_id, task_id, park.id, max(park.created_at, resumed))
         if pressed is not None:
@@ -3846,6 +3849,12 @@ class Bridge:
             return None
         return next((event for event in reversed(adapter.history(task.id, 0))
                      if event.kind == "claimed" and getattr(event, "run_id", None) == task.current_run_id), None)
+    def _after_restart(self, issue_id: str, task_id: str, spawned) -> bool:
+        """This worker replaces one the gateway's own stop cut short. A person's Stop parks the task in between."""
+        before = [event for event in self._binding_adapter(issue_id).history(task_id, 0) if event.id < spawned.id]
+        gap = list(takewhile(lambda event: event.kind != "spawned", reversed(before)))
+        return (any(event.kind == "crashed" and native_event_payload(event).get("owner_interrupted") is True for event in gap)
+                and not any(event.kind in WAIT_LIFECYCLE for event in gap))
     def _task_event(self, row: dict[str, Any], event, task_status: str,
                     captured: dict[tuple[str, str], int]) -> None:
         payload, issue_id = native_event_payload(event), row["issue_id"]
@@ -3923,6 +3932,9 @@ class Bridge:
             # Started is said once per binding, as a session step only: In Progress already
             # shows the start, so the issue thread gets no "Started" comment.
             writes = [self._progress_activity(row, route, "Started", "Reading the ticket")]
+        elif (event.kind == "spawned" and task_status not in NATIVE_PROGRESS_SUPERSEDED and row.get("owner_ref")
+              and self._after_restart(issue_id, row["task_id"], event)):
+            writes = [message("thought", RESTARTED_NOTICE)]
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
             writes = self._step(row, route, payload.get("note"), int(event.created_at))
         elif event.kind == "commented" and (
