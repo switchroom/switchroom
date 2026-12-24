@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import api, ops, store as store_module, transport
@@ -715,7 +715,7 @@ class IdleTickTests(unittest.TestCase):
         from hermes_fleet_linear_plugin import bridge as bridge_module
         from hermes_fleet_linear_plugin.bridge import Bridge
         producer, store = IngressStore(self.inbox), Store(self.home / "state.db")
-        store.put("iss-1", "chat", "owner")
+        put_work(store, "iss-1", "chat", "owner")
         route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
         for tag, event in (("d1", {"type": "unused"}), ("d2", {"type": "Issue", "action": "update",
                            "data": {"id": "iss-1"}, "actor": {"id": "human"}}), ("d3", {"type": "unused"})):

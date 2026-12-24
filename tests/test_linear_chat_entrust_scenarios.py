@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, add_checkpoint
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
 CORE = None
@@ -314,13 +314,7 @@ class ChatEntrustScenarios(unittest.TestCase):
 
     def checkpoint(self, task_id, body):
         with self.board.conn() as conn:
-            if "human_checkpoint" in __import__("inspect").signature(kb.add_comment).parameters:
-                kb.add_comment(conn, task_id, "worker", body, human_checkpoint=True, request_id=str(uuid.uuid4()))
-            else:
-                with kb.write_txn(conn):
-                    comment = kb.add_comment(conn, task_id, "worker", body)
-                    kb._append_event(conn, task_id, "checkpoint", {"author": "worker", "body": body,
-                                                                 "comment_id": comment, "request_id": str(uuid.uuid4())})
+            add_checkpoint(kb, conn, task_id, "worker", body)
 
     def assert_reports_in_session(self, issue_id, task_id, session_id, *, done=True):
         """Live session activity stays intact; milestones and closeout also reach the issue."""

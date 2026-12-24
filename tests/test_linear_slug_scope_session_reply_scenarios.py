@@ -81,7 +81,7 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
         task_id = self.session_task()
         with self.board.conn() as conn:
             self.fixture.checkpoint(conn, task_id, "worker", "Reproduced the slug hold on the bound task.")
-        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
+        checkpoint = max(self.board.checkpoint_events(task_id))
         self.rename()
         with patch.object(bridge_module, "task_issue_scope", exact_url_scope):
             for _ in range(2):
@@ -121,7 +121,7 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
             self.assertTrue(native.kb.edit_task(conn, task_id,
                 body="Linear issue OPS-2: https://linear.example/ws/issue/OPS-2/a-11-synthetic-issue"))
             self.fixture.checkpoint(conn, task_id, "worker", "Progress on the other issue.")
-        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
+        checkpoint = max(self.board.checkpoint_events(task_id))
         self.rename()
         before = self.store.pending()
         self.bridge.pump_kanban()

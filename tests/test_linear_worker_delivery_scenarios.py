@@ -1,12 +1,11 @@
 """Delegated work keeps its checkpoints and single closeout in order across lost replies."""
 import asyncio
 import json
-import inspect
 import os
 import unittest
-import uuid
 from unittest.mock import patch
 
+from linear_fake_api import add_checkpoint
 from linear_session_fixture import LinearSession
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC")
@@ -27,15 +26,7 @@ class WorkerDeliveryScenarios(LinearSession):
 
     async def checkpoint(self, task, body):
         with self.board.conn() as conn:
-            request = str(uuid.uuid4())
-            if 'human_checkpoint' in inspect.signature(self.board.kb.add_comment).parameters:
-                self.board.kb.add_comment(conn, task.id, 'worker', body,
-                    human_checkpoint=True, request_id=request)
-            else:  # The retained notification-contract fixture predates the explicit producer.
-                with self.board.kb.write_txn(conn):
-                    comment = self.board.kb.add_comment(conn, task.id, 'worker', body)
-                    self.board.kb._append_event(conn, task.id, 'checkpoint',
-                        {'author':'worker', 'body':body, 'comment_id':comment, 'request_id':request})
+            add_checkpoint(self.board.kb, conn, task.id, 'worker', body)
         await asyncio.to_thread(self.bridge.pump_kanban)
 
     def checkpoint_row(self, body):

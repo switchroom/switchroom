@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from linear_fake_api import load_plugin, Clock, SELF
+from linear_fake_api import load_plugin, Clock, SELF, put_work
 load_plugin()
 from hermes_fleet_linear_plugin import chat, ops
 from hermes_fleet_linear_plugin.transport import NativeContext
@@ -101,7 +101,7 @@ class DescriptionSettlementTests(unittest.TestCase):
         self.remote.add_issue('issue-1', 'ABC-1', project=None)
         self.remote.set_delegate('issue-1', {'id': SELF})
         self.store = Store(self.path)
-        self.store.put('issue-1', 'chat', 'chat')
+        put_work(self.store, 'issue-1', 'chat', 'chat')
         self.notes: list[tuple[str, str]] = []
         self.api = LinearAPI(lambda: 'synthetic', endpoint=self.remote.url)
         self.bridge = Bridge(self.store, self.api, SimpleNamespace(), profile='alpha', clock=self.clock)

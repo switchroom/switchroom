@@ -54,7 +54,7 @@ PARK_TRAIL = frozenset({"worker_result", "heartbeat", "terminal_worker_reaped"})
 # Board bookkeeping that never answers or ends a wait (HF-889): the worker's own notes and plan
 # updates, links, edits, attachments, reassignment, priority, human checkpoints. A wait used to
 # wedge for hours on the worker's own plan comment written right after it parked.
-PARK_NEUTRAL = frozenset({"linked", "unlinked", "edited", "assigned", "checkpoint", "attached", "reprioritized",
+PARK_NEUTRAL = frozenset({"linked", "unlinked", "edited", "assigned", "attached", "reprioritized",
                           "notify_subscribed", "notify_unsubscribed"})
 UNBOUND_SCAN_GAP = 60.0  # seconds between local scans for parks on tasks no issue is bound to (HF-827)
 def park_trail(event, park, own: frozenset = frozenset()) -> bool:
@@ -1659,30 +1659,27 @@ class Bridge:
         except LinearError: return None
     def _alert_reauthorization(self) -> None:
         diag.warn("auth.reauth_required", "held", "auth_unavailable")
-    def status(self, issue_id: str, state: str, *, claim: bool = False, seen: str | None = None,
+    def status(self, issue_id: str, state: str, *, seen: str | None = None,
                row: dict[str, Any] | None = None, terminal: bool = False,
                source_ms: float | None = None) -> str:
-        """Queue reporting; retained execution claims are held for reconciliation at delivery."""
+        """Queue a status report."""
         if not self.authorize_specialist_effect(issue_id):
             return ""
         row = row or self.store.get(issue_id)
         if row and row.get("origin") == "native":
             self._native_effect_task(issue_id)
         route = self._alert_route(row)
-        return self.store.enqueue("status", {"issue_id": issue_id, "state": state, "claim": claim, "seen": seen,
+        return self.store.enqueue("status", {"issue_id": issue_id, "state": state, "seen": seen,
                                              "terminal": terminal, "source_ms": source_ms, **route}, at=self.clock())
     def _alert_route(self, row: dict[str, Any] | None) -> dict[str, Any]:
         if not row:
             return {}
         binding = {}
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
-            session = row.get("owner_ref") if row["origin"] == "native" else row.get("linear_session_id")
-            binding = {"requester_sessions": {row["issue_id"]: session}}
+            binding = {"requester_sessions": {row["issue_id"]: row.get("owner_ref")}}
             activity = self._requester_activity_for_issue(row["issue_id"], row)
             if activity:
                 binding["requester_activities"] = {row["issue_id"]: activity}
-        if row["origin"] == "chat":
-            return {"session_key": row["owner_ref"], **binding}
         return {**({"task_id": row["task_id"]} if row.get("task_id") else {}), **binding}
     def _progress_activity(self, row: dict[str, Any], route: dict[str, Any], action: str, parameter: str,
                            *, ephemeral: bool = False) -> tuple[str, dict[str, Any]]:
@@ -2028,10 +2025,7 @@ class Bridge:
             return diag.decision("session.start", diag.because("reconciliation_required"), **fields)
         created = (self.store.native_intent(f"create:{issue_id}") or {}).get("payload") or {}
         if row.get("owner_ref") == session_id:
-            # A redelivery of the session this work is already linked to: it was answered the first time. A
-            # task an earlier build parked until this session's model turn committed starts now (HF-917).
-            if created.get("requires_native_input"):
-                self.release_parked(issue_id)
+            # A redelivery of the session this work is already linked to: it was answered the first time.
             return diag.evt("session.reuse", "applied", "same_session", **fields) or True
         if ((event.get("agentSession") or {}).get("creatorId") and created.get("origin") == "chat"
                 and not created.get("record_done")
@@ -2470,7 +2464,6 @@ class Bridge:
         if not self._bind_created(intent_key, payload, task, fresh, owner_ref=session_id, project_id=project, at=stamp):
             return diag.because("bind_refused", False, "held")
         stopped = self._pending_assignment_stop(self.store.get(issue_id))  # A Stop recorded meanwhile wins (and says so).
-        # An earlier build's retried request may still say ``requires_native_input``: it starts now all the same.
         self.release_parked(issue_id, announce=False)
         self.kanban.subscribe(task.id, issue_id, issue=fresh)
         status = self.kanban.require_task(task.id).status
@@ -2484,9 +2477,7 @@ class Bridge:
 
         Only our creation's pristine park (create + initial block, nothing since) is lifted, with
         upstream's plain unblock; a Stop that lands in between wins (``Kanban.resume_wait``). It is
-        decided once (``release:`` intent). A delegation is released at once: an earlier build's task
-        parked until its Linear conversation input committed (``requires_native_input``) is released
-        the same way, since that input no longer exists (HF-917). record_done is never released. The
+        decided once (``release:`` intent). A delegation is released at once. record_done is never released. The
         service loop (``recovery``) finishes only an interrupted Linear delegation. A person's Linear
         delegation (``delegated_ms``) is fresh authority for a chat start that never got going. Every
         release re-reads the issue: it must be open, and its delegate this app (a chat start may also
@@ -3928,12 +3919,6 @@ class Bridge:
             writes = [self._progress_activity(row, route, "Started", "Reading the ticket")]
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
             writes = self._step(row, route, payload.get("note"), int(event.created_at))
-        elif event.kind == "checkpoint":
-            # An older Core's own checkpoint event: Linear only (that Core sends it to chats itself).
-            if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
-                    and payload["request_id"] and (body := payload["body"])):
-                # One record: the regular issue comment. A session thought would repeat it.
-                writes = [issue_note(body)]
         elif event.kind == "commented" and (
                 checkpoint := self._binding_adapter(issue_id).checkpoint_text(row["task_id"], event.id)) is not None:
             # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
@@ -3941,7 +3926,7 @@ class Bridge:
             if body := checkpoint:
                 writes = [issue_note(body)]
         activity = next((write["content"] for kind, write in writes if kind == "activity"), None)
-        if activity and event.kind != "checkpoint" and not (writes and writes[0][1].get("ephemeral")):
+        if activity and not (writes and writes[0][1].get("ephemeral")):
             key = (activity.get("type"), activity.get("body") or activity.get("parameter"))
             if captured.get(key, 0):
                 captured[key] -= 1; writes = []
@@ -4436,10 +4421,10 @@ class Bridge:
             self._hold_terminal(row, "Status response does not match the native reporting binding")
         current = self.store.outbox_row(row["id"])
         self.store.rewrite(row["id"], {**current["payload"], "issue_write_receipt": receipt}, current["next_at"])
-    def may_write(self, issue: dict[str, Any], claim: bool, queued_at: float = 0.0, seen: str | None = None,
+    def may_write(self, issue: dict[str, Any], queued_at: float = 0.0, seen: str | None = None,
                   source_ms: float | None = None, history_fence: bool = True) -> bool:
-        if claim or (issue.get("state") or {}).get("type") in CLOSED:
-            return diag.because("claim_retained" if claim else "issue_closed")
+        if (issue.get("state") or {}).get("type") in CLOSED:
+            return diag.because("issue_closed")
         row = self.store.get(issue["id"])
         if row and row.get("origin") == "native":
             fence = source_ms if source_ms is not None else queued_at * 1000
@@ -4826,7 +4811,6 @@ class Bridge:
         def checks():
             row = self.store.outbox_row(row_id)
             payload = (row or {}).get("payload", {})
-            admission_id = payload.get("admission_id")
             if row and not self._authorize_outbox_effect(row): raise SendDeferred
             if row:
                 self._require_outbox_native_scope(row)
@@ -4856,15 +4840,10 @@ class Bridge:
                     raise SendDeferred
             if row and ((payload.get("requester_sessions") and payload.get("terminal")) or
                         payload.get("superseded_receipt")):
-                receipt_ids = {payload.get("requires_status_id")}
                 for issue_id in self._outbox_scope_issue_ids(row):
                     issue = self._effect_issue(issue_id)
-                    delegate = (issue.get("delegate") or {}).get("id")
-                    receipts = [self.store.outbox_row(r) for r in receipt_ids if r]
-                    released = delegate is None and any(r and r["payload"].get("issue_id") == issue_id and
-                        self.store.verified_release(r["id"]) for r in receipts)
                     state = (issue.get("state") or {}).get("type")
-                    if ((not self._report_delegate_allowed(issue, payload) and not released) or state == "canceled" or
+                    if (not self._report_delegate_allowed(issue, payload) or state == "canceled" or
                             (row["kind"] == "status" and state in CLOSED)): raise SendDeferred
             if row and row["kind"] == "delegate":
                 if payload.get("write_started") is not False:
@@ -4880,11 +4859,9 @@ class Bridge:
                     raise SendDeferred
                 if row["kind"] == "description" and current.get("description") != payload["expected_description"]:
                     raise SendDeferred
-            if admission_id:
-                raise SendDeferred  # Retained legacy admission is inspectable, never executable.
             if row and row["kind"] == "status":
                 current = self._effect_issue(payload["issue_id"])
-                if not self.may_write(current, bool(payload.get("claim")), float(payload.get("enqueued_at", 0)),
+                if not self.may_write(current, float(payload.get("enqueued_at", 0)),
                                       payload.get("seen"), payload.get("source_ms")):
                     raise LinearError("Human changed issue state or assignment; reporting status held", retryable=False)
             if payload.get("native_outcome_pointer") and not self.store.outcome_comment_applied(payload):
@@ -4986,8 +4963,6 @@ class Bridge:
         if not binding or binding.get("origin") != "native" or binding.get("task_id") != payload["task_id"]:
             return False
         status = self._native_effect_task(payload["issue_id"]).status
-        if payload.get("acceptance_status_id"):
-            return True  # An older build's "Verifying" keepalive: nothing waits on PR checks any more (F28).
         states = payload.get("native_progress_states")
         if states:
             if status not in states:
@@ -5007,8 +4982,6 @@ class Bridge:
         payload, kind = row["payload"], row["kind"]
         attempted_progress = ((payload.get("native_progress") is True or payload.get("native_history") is True) and
                               (payload.get("write_started") is not False or row["attempts"]))
-        if payload.get("claim") or payload.get("admission_id"):
-            raise LinearError("Retained execution admission needs reconciliation; it cannot replay", retryable=False)
         if kind == "delegate":
             return self._send_delegate(row)
         if kind == "description" and (payload.get("write_started") or
@@ -5022,8 +4995,6 @@ class Bridge:
             if current.get("description") != payload.get("expected_description"):
                 self.store.rewrite(row["id"], {**payload, "superseded": True}, row["next_at"])
                 return diag.because("human_edit")
-        release_status = self.store.outbox_row(payload.get("requires_status_id", ""))
-        if release_status and release_status["payload"].get("release") and self.store.superseded(release_status): return diag.because("release_superseded")
         if kind == "status" and payload.get("issue_write_receipt"):
             if not self._receipt_scope(payload, payload["issue_write_receipt"]):
                 self._hold_terminal(row, "Persisted status receipt no longer matches its reporting scope")
@@ -5038,14 +5009,11 @@ class Bridge:
                 # (a person's routing change since wins, else the state is written again).
                 issue = self._effect_issue(payload["issue_id"])
                 target = self.state_id(issue, payload["state"]) if payload.get("state") else None
-                if (target and (issue.get("state") or {}).get("id") == target
-                        and not payload.get("claim") and not payload.get("release")):
+                if target and (issue.get("state") or {}).get("id") == target:
                     return diag.skip("same_state")
             if "write_started" not in payload:
                 payload["write_started"] = False
                 self.store.rewrite(row["id"], payload, row["next_at"])
-        if kind == "status" and not payload.get("terminal") and payload.get("work_owner") and self.store.superseded(row):
-            return diag.because("superseded_owner")  # an old chat's queued blocker/progress cannot overwrite its successor
         if kind == "status" and payload.get("terminal") and self.store.superseded(row):
             self.store.rewrite(row["id"], {**payload, "superseded": True}, row["next_at"])
             return diag.because("superseded_terminal")
@@ -5069,12 +5037,10 @@ class Bridge:
             if not pointer_ready(self, row):
                 raise SendDeferred
             payload = row["payload"]
-        if payload.get("terminal") and not payload.get("admission_id"):
+        if payload.get("terminal"):
             owner_issue_id = payload.get("owner_issue_id") or payload["issue_id"]
             issue = self._effect_issue(owner_issue_id)
-            delegate = (issue.get("delegate") or {}).get("id")
-            released = (delegate is None and self.store.verified_release(payload.get("requires_status_id", "")))
-            if ((not self._report_delegate_allowed(issue, payload) and not released)
+            if (not self._report_delegate_allowed(issue, payload)
                     or (issue.get("state") or {}).get("type") == "canceled"):
                 return diag.because("takeover_or_canceled")  # no completion message or update after a human takeover/cancel
         elif kind in ("comment", "activity", "description") and \
@@ -5092,9 +5058,7 @@ class Bridge:
                 return diag.because("content_owner_changed")
         if kind == "status":
             issue = self._effect_issue(payload["issue_id"])  # exact target on every re-read
-            if payload.get("admission_id"):
-                return diag.because("admission_retained")
-            if not self.may_write(issue, bool(payload.get("claim")), float(payload.get("enqueued_at", 0)),
+            if not self.may_write(issue, float(payload.get("enqueued_at", 0)),
                                   payload.get("seen"), payload.get("source_ms")):
                 if (payload.get("terminal") and payload.get("state") == "done"
                         and row["attempts"] and (issue.get("state") or {}).get("type") == "completed"
@@ -5102,32 +5066,20 @@ class Bridge:
                     self._alert_uncertain_terminal(row)
                     self.store.report(row["id"])
                 return False
-            name, target = self.state_name(issue, payload["state"]), self.state_id(issue, payload["state"])
+            target = self.state_id(issue, payload["state"])
             current = issue.get("state") or {}
             if (payload["state"] == "in_progress" and current.get("type") == "started" and
                     current.get("id") not in (self.state_id(issue, "blocked"), self.state_id(issue, "in_review"))):
                 target = None  # A human's own started state (e.g. QA) stands over In Progress.
             if payload.get("archived") and not self._app_set_started_state(issue):
                 target = None  # Backlog, Todo, closed, or a human's later choice stays as it is.
-            if payload.get("release") and not target:
-                raise LinearError("Unfinished release requires a configured parked workflow state", retryable=False)
-            fields = {"stateId": target} if target and (target != current.get("id") or payload.get("release")) else {}
-            if payload.get("claim"):
-                fields["delegateId"] = self.api.viewer_id()
-            if payload.get("release"):
-                fields["delegateId"] = None
+            fields = {"stateId": target} if target and target != current.get("id") else {}
             if not fields: diag.skip("same_state" if target else "human_started_state" if payload["state"] == "in_progress" and current.get("type") == "started" else "app_not_last_mover" if payload.get("archived") else "no_state_mapping")
             if fields:
                 def update():
                     result = self.api.update_issue(payload["issue_id"], fields)
                     self._record_status_receipt(row, issue, fields, result)
                 self._mutate_outbox(row["id"], update, terminal=bool(payload.get("terminal")))
-            if payload.get("release"):
-                verified = self._effect_issue(payload["issue_id"])
-                if (verified.get("id") != payload["issue_id"] or "delegate" not in verified or
-                        (verified.get("delegate") or {}).get("id") is not None or
-                        (verified.get("state") or {}).get("name") != name):
-                    raise LinearError("Release write was not verified; reconcile before further work")
             return True  # a configured null status is an intentional, accepted no-op
         elif kind == "comment":
             if payload.get("parked_delivery") and not self._parked_notice_allowed(payload):

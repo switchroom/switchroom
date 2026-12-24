@@ -270,10 +270,8 @@ is queued once per board, task, checkpoint and chat in a small chat outbox in th
 attempt is recorded before the send, so a send a restart cut short goes out again (at least once),
 on the reporting outbox's retry schedule (1 minute doubling to 1 hour, given up 24 hours after
 it was queued), and a chat's later line waits for its earlier one. A line usually arrives within one
-idle tick (15 s). Desktop sessions get no checkpoint lines. An older Core's own `checkpoint` event
-(`kanban_comment` with `human_checkpoint`) is still read for Linear below, and never sent to a chat
-from here: that Core sends it itself. A failed or given-up send logs `checkpoint.send` with
-`retry` or `gave_up`.
+idle tick (15 s). Desktop sessions get no checkpoint lines. A failed or given-up send logs
+`checkpoint.send` with `retry` or `gave_up`.
 
 An explicit native human
 checkpoint with a stable request ID is always projected to a regular top-level issue comment,
@@ -635,13 +633,10 @@ for its next run (no In Review, Todo, In Progress flip per wait); an Agent
 Session that owns reporting gets one plain step when the wait starts and when it ends. Only a real
 human question (`kanban_block` with `needs_input`) reads "Waiting on you".
 
-Older workers parked with `kanban_block` `kind: dependency`, which core re-kinds to `needs_input`
-(`requested_kind: dependency`) when no native parent is open. Those legacy parks are read and
-resumed the same way until none remain. Where Core has the `kanban_wait_claim` hook (HF-850) the
-plugin still claims such a CI, delivery-gate or issue wait on this profile's own task, so Core
-records it as a board hold (`source: external_wait`) with no ping and no loop count. A dependency
-block naming nothing checkable, the 21st park on a task and every wait under
-`specialist_scope` are not claimed and alert as before.
+A worker may park with `kanban_block` `kind: dependency` instead, which core re-kinds to `needs_input`
+(`requested_kind: dependency`) when no native parent is open. Such a park is read and resumed the same
+way. One naming nothing checkable, the 21st park on a task and every wait under `specialist_scope`
+ask a person instead.
 
 The bridge's own new card for an issue is created ready with no assignee and assigned to this
 profile once it is bound (HF-889): nothing dispatches an unassigned card and core records no

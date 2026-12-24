@@ -63,7 +63,7 @@ class RetryQuotaScenarios(unittest.TestCase):
         fixture = events.EventDataScenarios()
         # A checkpoint writes an issue comment, so its capture first proves the task's scope with a Linear read
         # (an event that writes nothing, like this session-less link's heartbeat note, needs no read at all).
-        with fixture.event_case("checkpoint", {"body": "Current progress", "request_id": "quota-checkpoint"},
+        with fixture.event_case("checkpoint", {"body": "Current progress"},
                                 invalid=False) as case:
             self.mark_issue(case)
             original = case.reporter._native_effect_task

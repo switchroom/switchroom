@@ -20,7 +20,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from linear_fake_api import Clock, load_plugin
+from linear_fake_api import Clock, load_plugin, put_work
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC")
 if SOURCE:
@@ -493,7 +493,7 @@ class NativeFrontdoorTests(unittest.TestCase):
 
     def test_content_with_retained_stopped_chat_does_not_adopt_or_execute_it(self):
         self.bind_api()
-        self.bridge.store.put("issue-1", "chat", "retained-old-chat")
+        put_work(self.bridge.store, "issue-1", "chat", "retained-old-chat")
         prior = self.bridge.store.get("issue-1")
         result = self.call({"action": "add_comment", "issue": "ABC-1", "id": str(uuid.uuid4()), "body": "### Reconciliation\nRetain the original execution."})
         self.assertTrue(result["ok"], result)

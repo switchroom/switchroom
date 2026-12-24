@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import canonical_uuid4, load_plugin
+from linear_fake_api import canonical_uuid4, load_plugin, put_work
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin.api import LinearError  # noqa: E402
@@ -388,7 +388,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
 
 
     def test_legacy_chat_record_never_uses_a_plugin_stop_controller(self):
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         self.bridge.handle_webhook({**self.session_event("prompted"), "agentActivity": {
             "id": ACTIVITY, "user": {"id": USER}, "signal": "stop"}})
@@ -910,12 +910,11 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
 
 
     def test_store_refuses_fenced_admissions_without_changing_prior_state(self):
-        self.store.put(ISSUE, "chat", "owner", project_id=PROJECT)
+        put_work(self.store, ISSUE, "chat", "owner", project_id=PROJECT)
         saved = self.store.get(ISSUE)
         pending_id = self.store.enqueue("comment", {"issue_id": ISSUE, "body": "saved"}, at=1)
         pending = self.store.outbox_row(pending_id)
         self.store.fence_scope(ISSUE, "permanent denial", at=2)
-        self.assertFalse(self.store.put(ISSUE, "kanban", SESSION, task_id="task", project_id=PROJECT))
         with self.assertRaises(ValueError):
             self.store.update(ISSUE, owner_ref="changed", last_event_id=9)
         self.assertFalse(self.store.enqueue("status", {"issue_id": ISSUE, "state": "done"}, at=3))
@@ -1082,7 +1081,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
 
     def test_recovery_preserves_legacy_records_without_prompt_injection(self):
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         self.store.fence_scope(ISSUE, "permanent denial", at=2)
         self.bridge.recover()
@@ -1094,7 +1093,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
 
     def test_fence_between_content_authorization_and_enqueue_preserves_history(self):
         from hermes_fleet_linear_plugin import chat
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         enqueue = self.store.enqueue
         def fenced_enqueue(*args, **kwargs):
@@ -1126,7 +1125,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             with self.subTest(action=action):
                 issue_id = f"{ISSUE}-{action}"
                 self.authority.issues[issue_id] = issue_record(id=issue_id)
-                self.store.put(issue_id, "chat", "legacy-owner", project_id=PROJECT)
+                put_work(self.store, issue_id, "chat", "legacy-owner", project_id=PROJECT)
                 before = self.store.get(issue_id)
                 self.store.fence_scope(issue_id, "permanent denial", at=1.0)
                 pending = self.store.pending()
@@ -1190,7 +1189,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.pending(issue_id), pending)
 
     def test_terminal_capture_refuses_persisted_fence_atomically(self):
-        self.store.put(ISSUE, "chat", "owner", project_id=PROJECT)
+        put_work(self.store, ISSUE, "chat", "owner", project_id=PROJECT)
         before = self.store.get(ISSUE)
         self.store.fence_scope(ISSUE, "permanent denial", at=1.0)
         self.assertFalse(self.store.finish(ISSUE, [("status", {"issue_id": ISSUE, "state": "done"})], at=2.0))
@@ -1404,10 +1403,9 @@ class SessionRequesterTests(unittest.TestCase):
             id=11, kind="commented", payload={"author": "worker", "len": 29}, created_at=11), "running", {})
         self.assertFalse(any(item["payload"]["content"].get("body") == "Checked the Sydney stock file"
                              for item in self.store.pending() if item["kind"] == "activity"))
+        self.kanban.checkpoint_text = lambda task_id, event_id: "Checked the Sydney stock file" if event_id == 12 else None
         self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(
-            id=12, kind="checkpoint", payload={"body": "Checked the Sydney stock file",
-                                                 "request_id": "stock-checkpoint-1"}, created_at=12),
-            "running", {})
+            id=12, kind="commented", payload={"author": "worker", "len": 29}, created_at=12), "running", {})
         actions = [item["payload"] for item in self.store.pending()
                    if item["kind"] == "activity" and item["payload"]["content"].get("type") == "action"]
         thoughts = [item["payload"]["content"].get("body") for item in self.store.pending()

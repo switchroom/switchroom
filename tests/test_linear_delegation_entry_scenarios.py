@@ -588,35 +588,6 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-2")
         self.assertIn("Resumed", self.said("session-2")[-1])
 
-    async def test_a_task_staged_by_the_previous_build_is_released_after_a_restart(self):
-        # HF-917 (plan review point 5): the previous build created a delegated task parked until its
-        # Linear conversation input committed (``requires_native_input``). A restart while that input
-        # was in flight left a bound task that nothing would ever release.
-        from hermes_fleet_linear_plugin.bridge import TASK_BODY
-        stamp = time.time() * 1000
-        task = self.board.create(title="OPS-1: Count lines of code per directory", created_by="linear",
-                                 body=TASK_BODY.format(ident="OPS-1", url="", context="Count the lines."),
-                                 idempotency_key=f"linear:{ISSUE}", completion_contract="local-only", hold="unassigned")
-        payload = {"kind": "create", "issue_id": ISSUE, "profile": "default", "board": "default",
-                   "external_key": f"linear:{ISSUE}", "title": task.title, "body": task.body, "created_by": "linear",
-                   "completion_contract": "local-only", "source_ms": stamp, "parked": True, "hold": "unassigned",
-                   "requires_native_input": True}
-        self.bridge.store.native_intent_prepare(f"create:{ISSUE}", payload)
-        self.assertTrue(self.bridge.store.bind_native(ISSUE, task.id, "default", "default", owner_ref="session-1",
-                                                      completion_scope=Bridge._completion_scope(self.board, task, "outcome"),
-                                                      at=stamp))
-        self.bridge.store.native_intent_settle(f"create:{ISSUE}", {"state": "applied", "task_id": task.id})
-        self.assertEqual(self.history(task.id), ["created"])
-        # The restarted service: a new bridge over the same state, and Linear redelivers the delegation.
-        self.bridge = Bridge(Store(self.home / "linear.db"), self.authority.api(scope=None), self.board, profile="default")
-        self.bridge.profile_home = self.home
-        delivery = await self.ingest(self.delegation(), "redelivered-after-restart")
-        self.assertEqual(self.inbox_status(delivery), "imported")
-        self.assertEqual(self.assert_one_owner(), task.id)
-        self.assertEqual(self.history(task.id), ["created", "assigned"])
-        self.assertEqual(self.board.get(task.id).status, "ready")
-        self.assertIn("On it", self.said("session-1")[-1])
-
     async def test_a_staged_task_with_no_redelivery_is_released_by_the_service_loop(self):
         from hermes_fleet_linear_plugin.bridge import TASK_BODY
         stamp = time.time() * 1000
@@ -626,8 +597,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.bridge.store.native_intent_prepare(f"create:{ISSUE}", {
             "kind": "create", "issue_id": ISSUE, "profile": "default", "board": "default",
             "external_key": f"linear:{ISSUE}", "title": task.title, "body": task.body, "created_by": "linear",
-            "completion_contract": "local-only", "source_ms": stamp, "parked": True, "hold": "unassigned",
-            "requires_native_input": True})
+            "completion_contract": "local-only", "source_ms": stamp, "parked": True, "hold": "unassigned"})
         self.assertTrue(self.bridge.store.bind_native(ISSUE, task.id, "default", "default", owner_ref="session-1",
                                                       completion_scope=Bridge._completion_scope(self.board, task, "outcome"),
                                                       at=stamp))

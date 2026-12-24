@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work, add_checkpoint
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
 CORE = None
@@ -90,19 +90,7 @@ class NativeBridgeScenarios(unittest.TestCase):
             return kb.list_comments_after(conn, task_id)
 
     def checkpoint(self, conn, task_id, author, body):
-        """Produce an explicit checkpoint on candidate Core and its historical event shape on the pinned host."""
-        import inspect
-        import uuid
-
-        request_id = str(uuid.uuid4())
-        if "human_checkpoint" in inspect.signature(kb.add_comment).parameters:
-            return kb.add_comment(conn, task_id, author, body,
-                                  human_checkpoint=True, request_id=request_id)
-        with kb.write_txn(conn):
-            comment_id = kb.add_comment(conn, task_id, author, body)
-            kb._append_event(conn, task_id, "checkpoint", {"author": author, "body": body,
-                                                         "comment_id": comment_id, "request_id": request_id})
-        return comment_id
+        return add_checkpoint(kb, conn, task_id, author, body)
 
     def tasks(self):
         with self.board.conn() as conn:
@@ -385,7 +373,7 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertEqual(len(self.tasks()), 1)
         self.assertEqual(self.board.get(task_id).status, "done")
         self.assertEqual([note.body for note in self.comments(task_id)], ["continue"])
-        self.store.put("legacy", "chat", "retained-session")
+        put_work(self.store, "legacy", "chat", "retained-session")
         status = self.bridge.native_status("legacy")
         self.assertFalse(status["linked"])
         self.assertEqual(status["retained"]["origin"], "chat")

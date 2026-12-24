@@ -557,33 +557,6 @@ class ClosedBindingScenarios(unittest.TestCase):
         self.settle()
         self.assertIn("issue-done", self.closed())
 
-    def test_bindings_from_before_closing_open_at_migration_and_the_first_pump_closes_the_finished_ones(self):
-        # Live had 383 bindings, nearly all finished, when this shipped: they open, then close on the first pump.
-        from hermes_fleet_linear_plugin.store import Store
-        self.add("done-a")
-        self.add("done-b")
-        self.settle()
-        self.assertEqual(self.closed(), {"issue-done-a", "issue-done-b"})
-        path = self.reporter.store.path
-        with closing(sqlite3.connect(path)) as db:  # the store as the previous build left it
-            for trigger in ("reopen_work_outbox_insert", "reopen_work_outbox_update"):
-                db.execute(f"DROP TRIGGER {trigger}")
-            db.execute("ALTER TABLE work DROP COLUMN closed_at")
-            db.commit()
-        store = Store(path)
-        restarted = native.Bridge(store, self.reporter.api, self.board, profile="default", clock=self.clock)
-        self.assertEqual(self.closed(), set())
-        self.assertEqual({row["issue_id"] for row in store.open_work("native")},
-                         {"issue-live", "issue-done-a", "issue-done-b"})
-        outbox = lambda: sqlite3.connect(path).execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
-        rows = outbox()
-        restarted.pump_kanban()
-        restarted.flush()
-        self.assertEqual(self.closed(), {"issue-done-a", "issue-done-b"})
-        self.assertEqual({row["issue_id"] for row in store.open_work("native")}, {"issue-live"})
-        self.assertEqual(outbox(), rows)  # closing reported nothing again
-        self.assertEqual(Store(path).open_work("native"), store.open_work("native"))  # opening again keeps it
-
     def test_a_new_reporting_row_for_its_issue_opens_it(self):
         self.add("done")
         self.settle()

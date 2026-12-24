@@ -52,8 +52,6 @@ CREATE TABLE IF NOT EXISTS issue_notices (
   body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
   queued_at REAL NOT NULL);
 """
-# Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
-RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
 # The legacy hold scan is a pure function of outbox rows, work identity and native bindings.
 # SQLite triggers count every change to those inputs, in every writing process, so the scan
 # reruns only after one. Bump HOLD_RULES_VERSION whenever the hold rules change.
@@ -168,9 +166,6 @@ class Store:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
-            outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
-            if "hold_reason" not in outbox_columns:
-                db.execute("ALTER TABLE outbox ADD COLUMN hold_reason TEXT")
             db.commit()
             db.executescript(HOLD_TRIGGERS)
             self._current_trigger(db, "hold_inputs_outbox_update", HOLD_OUTBOX_UPDATE)
@@ -181,36 +176,8 @@ class Store:
                 db.executescript(OUTBOX_INDEXES)
             except sqlite3.Error:
                 pass  # Lookups stay correct, only slower, if a retained payload cannot be indexed.
-            columns = {row[1] for row in db.execute("PRAGMA table_info(work)")}
-            if "linear_session_id" not in columns:
-                db.execute("ALTER TABLE work ADD COLUMN linear_session_id TEXT")
-            if "last_event_id" not in columns:
-                db.execute("ALTER TABLE work ADD COLUMN last_event_id INTEGER NOT NULL DEFAULT 0")
-            if "closed_at" not in columns:  # existing bindings start open; the first pump closes the finished ones
-                db.execute("ALTER TABLE work ADD COLUMN closed_at REAL")
-            db.commit()
             db.executescript(REOPEN_TRIGGERS)
             db.commit()
-            self._drop_retired_tables(db)
-            self._retire_unsent(db)
-    @staticmethod
-    def _retire_unsent(db: sqlite3.Connection) -> None:
-        """Settle, unsent, what an older build left queued for a sender that is gone: a delegated worker's live
-        step (or the repair one caused), a chat reply, a Linear project update and a plan written into the issue.
-
-        Nothing sends, rereads or waits for these rows any more. A store with none is only read. A held row
-        is left for its operator; a failure here never blocks the store opening."""
-        left = ("state IN ('pending','failed') AND hold_reason IS NULL AND json_type(payload,'$.applied') IS NULL "
-                "AND (kind='project_update' OR kind='comment' AND json_type(payload,'$.native_plan_section') IS NOT NULL "
-                "OR kind='activity' AND (json_type(payload,'$.worker_step')='object' "
-                "OR json_extract(payload,'$.worker_step_repair')=1 OR json_extract(payload,'$.native_reply_version')=1))")
-        try:
-            if db.execute("SELECT 1 FROM outbox WHERE " + left + " LIMIT 1").fetchone():
-                db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
-                           "'$.outcome_reason','retired') WHERE " + left)
-                db.commit()
-        except sqlite3.Error:
-            db.rollback()
     @staticmethod
     def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
         """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
@@ -228,28 +195,6 @@ class Store:
         except BaseException:
             db.execute("ROLLBACK")
             raise
-    @staticmethod
-    def _drop_retired_tables(db: sqlite3.Connection) -> None:
-        """Drop each retired table that exists and is empty; tables with rows are kept and named on each open."""
-        kept = []
-        for table in RETIRED_TABLES:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                continue
-            db.execute("BEGIN IMMEDIATE")  # existence, emptiness and the drop commit together
-            try:
-                # Another process opening the same store may have dropped it before this lock.
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                    pass
-                elif db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
-                    kept.append(table)
-                else:
-                    db.execute(f"DROP TABLE {table}")
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        if kept:
-            diag.warn("service.start", "held", "retired_table_kept", fields=",".join(kept))
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         active = getattr(self._local, "db", None)
@@ -532,12 +477,7 @@ class Store:
             if payload.get("reconciliation") or not self.uncertain(row, payload) and not row["hold_reason"]: return False
             payload["reconciliation"] = {"outcome": outcome, "evidence": evidence.strip(), "at": at}
             payload["reconcile_required"], payload["reported"] = True, 1  # the operator acted; no alert
-            if payload.get("release"):
-                payload["applied"] = int(outcome == "applied")
-                # External release verification is not proof that retained execution ended.
-                # Keep its checkpoints, Stop and ownership/effect history unchanged.
-            state = "sent" if (payload.get("release") and payload.get("applied") or
-                               row["kind"] == "delegate" and outcome == "applied") else "failed"
+            state = "sent" if row["kind"] == "delegate" and outcome == "applied" else "failed"
             db.execute("UPDATE outbox SET payload=?, state=? WHERE id=?", (json.dumps(payload), state, row_id))
             return True
     DISMISSED = "dismissed-delivery:"
@@ -1016,15 +956,6 @@ class Store:
                 if latest is None:
                     latest = payload
             return bool(latest and (latest.get("content") or {}).get("type") == "response")
-    def put(self, issue_id: str, origin: str, owner_ref: str, *, task_id: str | None = None,
-            project_id: str | None = None, last_updated_at: float = 0.0) -> bool:
-        """Import a retained record without adopting/replacing existing work; grants no execution."""
-        with self._tx() as db:
-            if not self._effect_admitted(db, issue_id):
-                return False
-            return bool(db.execute(
-                "INSERT OR IGNORE INTO work (issue_id,origin,owner_ref,task_id,project_id,last_updated_at) "
-                "VALUES (?,?,?,?,?,?)", (issue_id,origin,owner_ref,task_id,project_id,last_updated_at)).rowcount)
     def update(self, issue_id: str, **fields: Any) -> bool:
         allowed = {"project_id", "last_updated_at", "linear_session_id", "last_event_id"}
         if not fields or not set(fields) <= allowed:
@@ -1559,10 +1490,6 @@ class Store:
         if not row or not row["intent"]: return None
         return {"id": row["id"], "state": row["intent"], "refused": self._refused_in_progress(row),
                 "recovered": row["claim_event"] is not None}
-    def verified_release(self, row_id: str) -> bool:
-        row = self.outbox_row(row_id)
-        return bool(row and not row.get("hold_reason") and row["state"] == "sent" and row["kind"] == "status"
-                    and row["payload"].get("release") and row["payload"].get("applied"))
     @staticmethod
     def history_status_settled(row: dict | None) -> bool:
         if not row or row["kind"] != "status" or row.get("hold_reason"):

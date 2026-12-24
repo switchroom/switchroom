@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from linear_fake_api import Clock, SELF, load_plugin
+from linear_fake_api import Clock, SELF, load_plugin, put_work
 from test_linear_content_actions import ContentRemote
 
 load_plugin()
@@ -64,7 +64,7 @@ class NativeMigrationTests(unittest.TestCase):
         return bridge
 
     def stopped_work(self):
-        self.assertTrue(self.store.put(ISSUE, "chat", "retained-old-chat"))
+        put_work(self.store, ISSUE, "chat", "retained-old-chat")
         return self.store.get(ISSUE)
 
     def old_delivery(self, kind="status", *, attempts=0, delivery_state="pending", **fields):
@@ -340,21 +340,6 @@ class NativeMigrationTests(unittest.TestCase):
         self.assertTrue(any(item["ref"] == old and item["act"] and "resolve" in item["action"] for item in items))
         self.assertEqual(self.history(old), before)
         self.assertIsNone(self.store.outbox_row(old)["hold_reason"])
-
-    def test_schema_upgrade_preserves_unknown_description_and_all_delivery_history(self):
-        legacy = self.home / "old-schema.db"
-        payload = {"issue_id": ISSUE, "body": "old unknown write", "content_action": True, "write_started": True}
-        with sqlite3.connect(legacy) as db:
-            db.execute("CREATE TABLE outbox(id TEXT PRIMARY KEY,kind TEXT,payload TEXT,attempts INTEGER,next_at REAL,state TEXT)")
-            db.execute("INSERT INTO outbox VALUES(?,?,?,?,?,?)", ("old", "description", json.dumps(payload), 2, 19, "pending"))
-            before = db.execute("SELECT * FROM outbox").fetchone()
-        migrated = Store(legacy)
-        self.assertFalse(migrated.delivery_allowed("old"))
-        with sqlite3.connect(legacy) as db:
-            self.assertEqual(db.execute("SELECT id,kind,payload,attempts,next_at,state FROM outbox").fetchone(), before)
-        self.assertTrue(migrated.reconcile_terminal("old", outcome="not_applied", evidence="Checked current remote body", at=self.clock()))
-        self.assertTrue(migrated.outbox_row("old")["hold_reason"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
-from . import api as api_module, chat, ops, waits
+from . import api as api_module, chat, ops
 from .api import ENDPOINT, LinearAPI, LinearError, RateLimited, backoff_delay
 from .bridge import Bridge, Kanban, file_signature, validate_activation_cutoff_ms, validate_ingress_profile
 from .oauth import ReauthorizationRequired, token_provider
@@ -738,8 +738,6 @@ def register(ctx: Any) -> None:
     # In a worker process: its real steps, for the Agent Session of the issue it works on.
     from . import presence
     ctx.register_hook("on_tool_start", presence.observer(lambda: paths()[0]))
-    # A worker's CI / issue / delivery wait this bridge resumes is quiet board state (Core kanban_wait_claim).
-    waits.register_wait_claim(ctx)
 
     # Official upstream has on_unload/spawn_task, not the fork's profile-service API.
     scope = contextvars.copy_context()

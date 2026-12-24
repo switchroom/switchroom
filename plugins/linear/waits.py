@@ -6,9 +6,9 @@ Native ``scheduled`` is waiting on time or an external event, not on a human: no
 no needs-input label, no block-loop count. The bridge rechecks the condition and resumes the card
 itself (``bridge._settle_wait``) once it holds or its window passes.
 
-Older workers parked with ``kanban_block(kind=dependency)``; with no open native parent, Core
+A worker may instead use ``kanban_block(kind=dependency)``; with no open native parent, Core
 re-kinds that to ``needs_input`` (payload ``requested_kind: dependency``, ``rekind_reason:
-no_open_parent``). Those legacy parks are read the same way (``parse``) until none remain.
+no_open_parent``). Those parks are read the same way (``parse``).
 
 Reason grammar, one line per condition (case-insensitive labels; a leading list bullet, bold
 markers and backticks around the label or target are ignored; CRLF is fine)::
@@ -39,20 +39,12 @@ CI gate: a parked worker holds no slot and makes no model call. The bridge reads
 (``gh api repos/...``, so the host's per-owner token routing applies) until every GitHub Actions run
 and commit status on the exact head has finished, or the window has passed. The verdict covers
 every run on that head, a superset of the required checks; merging still binds the required checks
-to the reviewed head.
-
-Where Core has the ``kanban_wait_claim`` hook (HF-850) the plugin still claims a legacy
-``kanban_block`` wait before Core writes it (``claim_wait``), so a worker on an older prompt stays
-quiet. A wait naming nothing checkable, a park past ``WAIT_MAX_PARKS``, a task of another profile
-and any wait under a specialist scope are not claimed. A specialist scope also leaves gate-only waits
-(CI, delivery) resuming by themselves; only a wait on other issues needs authority to read them.
+to the reviewed head. Under a specialist scope, CI and delivery waits still resume by themselves;
+only a wait on other issues needs authority to read them.
 """
 from __future__ import annotations
 
-import json
 import re
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
@@ -88,7 +80,6 @@ WAIT_MAX_PARKS = 20
 # Conclusions that do not fail CI. Anything else (failure, cancelled, timed_out, action_required,
 # startup_failure, stale, an unknown value) is a failed verdict the worker must look at.
 CI_PASSING = frozenset({"success", "skipped", "neutral"})
-WAIT_CLAIM_HOOK = "kanban_wait_claim"
 
 
 def _window(match: re.Match | None, default: int) -> int:
@@ -185,7 +176,7 @@ def parse_reason(reason: str) -> dict[str, Any] | None:
 
 
 def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """The condition a legacy re-kinded worker dependency block waits on, or None.
+    """The condition a re-kinded worker dependency block waits on, or None.
 
     None for every other block (a question, a Stop, a handover pause, a runtime fault), and for a
     dependency block naming nothing the bridge can check, which still needs a person to resume it.
@@ -196,58 +187,12 @@ def parse(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def parse_event(kind: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """The wait a park event carries: a native ``scheduled`` wait, or a legacy re-kinded block."""
+    """The wait a park event carries: a native ``scheduled`` wait, or a re-kinded block."""
     if kind == "scheduled":
         return parse_reason(str(payload.get("reason") or ""))
     if kind in ("blocked", "block_loop_detected"):
         return parse(payload)
     return None
-
-
-def resumable(reason: str, earlier: list[dict[str, Any]]) -> bool:
-    """Whether the bridge resumes a parentless dependency wait with this ``reason`` by itself (HF-850).
-
-    Core asks (``kanban_wait_claim``) before it writes the block; a claimed wait is quiet board
-    state: no "needs attention" ping, no wake, no block-loop count. ``earlier`` are the payloads of
-    the task's earlier ``blocked`` / ``block_loop_detected`` events. A wait naming nothing the bridge
-    checks, or a park past ``WAIT_MAX_PARKS`` (the bridge leaves that one for a person), is not
-    claimed and alerts as before.
-    """
-    wait = parse_reason(reason)
-    if wait is None:
-        return False
-    return 1 + sum(1 for payload in earlier if parse(payload)) <= WAIT_MAX_PARKS
-
-
-def register_wait_claim(ctx: Any) -> None:
-    """Answer Core's ``kanban_wait_claim`` when Core has it; an older Core reports every wait as before.
-
-    Not under a specialist scope: there the bridge may decline to read other issues or to resume.
-    """
-    try:
-        from hermes_cli.plugins import VALID_HOOKS
-    except ImportError:
-        return
-    if WAIT_CLAIM_HOOK in VALID_HOOKS and not ctx.get_config("specialist_scope"):
-        ctx.register_hook(WAIT_CLAIM_HOOK, claim_wait)
-
-
-def claim_wait(*, task_id: str, board: str, reason: str, profile_name: str, **_: Any) -> dict[str, bool] | None:
-    """``{"resumes": True}`` for a wait on this profile's own task the bridge resumes (``resumable``).
-
-    Called in the worker before Core writes the block; one read-only look at the task's earlier blocks.
-    """
-    from hermes_cli import kanban_db
-
-    path = Path(kanban_db.kanban_db_path(board=board))
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as conn:
-        task = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        rows = conn.execute("SELECT payload FROM task_events WHERE task_id = ? AND kind IN "
-                            "('blocked', 'block_loop_detected')", (task_id,)).fetchall()
-    if task is None or task[0] != profile_name or not isinstance(reason, str):
-        return None
-    earlier = [payload for payload in (json.loads(row[0]) if row[0] else None for row in rows) if isinstance(payload, dict)]
-    return {"resumes": True} if resumable(reason, earlier) else None
 
 
 def ci_label(gate: dict[str, Any]) -> str:

@@ -59,9 +59,9 @@ OUTCOMES = frozenset({
 REASONS = frozenset({
     "-",
     # status refusal (_send / may_write)
-    "release_superseded", "obsolete_progress", "superseded_owner", "superseded_terminal",
+    "obsolete_progress", "superseded_terminal",
     "prereq_status_unapplied", "takeover_or_canceled", "content_owner_changed", "delegate_not_ours",
-    "claim_retained", "issue_closed", "updated_after_source", "human_routing_change", "admission_retained",
+    "issue_closed", "updated_after_source", "human_routing_change",
     "unlinked_content_required", "not_applied",
     # status skip
     "same_state", "human_started_state", "app_not_last_mover", "no_state_mapping",
@@ -100,7 +100,6 @@ REASONS = frozenset({
     # service / api / config
     "shutdown", "crash", "identity_unavailable", "socket_owned", "tick_exception", "duplicate_create",
     "readback_differs", "id_reused", "hourly_cap", "internal_wording", "budget_deferred",
-    "retired_table_kept",  # store open: a retired legacy table still has rows, so it was not dropped
     # tool replies (chat.py codes)
     "request_refused", "service_unavailable", "context_unavailable", "unsupported_action",
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
