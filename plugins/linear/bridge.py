@@ -29,8 +29,8 @@ from . import intake
 from . import presence
 from . import senders
 log = logging.getLogger(diag.LOGGER_NAME)
-class ProjectUpdateDeferred(Exception):
-    """The quiet period or another sender moved this batch before publication."""
+class SendDeferred(Exception):
+    """This queued write cannot go out yet, or another sender moved it: it stays queued."""
 class NativeProgressSuperseded(Exception):
     """Native work entered a wait, halt or terminal state before transient progress reached Linear."""
 CLOSED = ("completed", "canceled")
@@ -149,50 +149,6 @@ def _progress_text(value: Any, limit: int = 240) -> str:
     return " ".join(str(value or "").split())[:limit]
 def _bridge_comment_author(author: str) -> bool:
     return author == "linear" or author.startswith("linear:")
-def resolve_comment_body(comments, author: str, length: int, *, event_at: int | None = None,
-                         claimed=frozenset()) -> str:
-    """Match the comment row written in the same core transaction as the event.
-
-    add_comment stores author.strip() and body.strip(), then records the raw
-    author and len(raw body). The event timestamp identifies that row. Length
-    is only a cross-check. An exact length match is not preferred over another
-    row, and more than one candidate is refused. ``claimed`` are comment ids
-    another event already names (a checkpoint's own comment, HF-833): such a
-    row is never this event's, so a checkpoint in the same second does not
-    make a plan update ambiguous.
-    """
-    raw_author = str(author or "")
-    stored_author = raw_author.strip()
-    if (not stored_author or _bridge_comment_author(raw_author)
-            or _bridge_comment_author(stored_author) or event_at is None):
-        return ""
-    try:
-        raw_len = int(length)
-        stamped = int(event_at)
-    except (TypeError, ValueError):
-        return ""
-    candidates = []
-    earlier = []
-    for item in comments:
-        if getattr(item, "author", None) != stored_author or getattr(item, "id", None) in claimed:
-            continue
-        created = getattr(item, "created_at", None)
-        body = item_body(item)
-        if len(body) > raw_len:
-            continue
-        if created == stamped:
-            candidates.append(body)
-        elif created == stamped - 1:
-            earlier.append(body)
-    if len(candidates) == 1:
-        return candidates[0]
-    if candidates:
-        return ""
-    if len(earlier) == 1:
-        return earlier[0]
-    return ""
-def item_body(item) -> str:
-    return str(getattr(item, "body", "") or "")
 def _visible_activity(content: dict[str, Any]) -> str:
     if content.get("body"):
         return str(content["body"])
@@ -630,18 +586,6 @@ def _done_body(summary: str, evidence: list[str], *, pr_lines: bool = False) -> 
     if missing:
         body += ("\n\nAlso: " if _EVIDENCE_HEADING.search(summary) else "\n\nEvidence: ") + " ".join(missing)
     return body
-PROJECT_LINE_LIMIT = 1200
-def _project_line(summary: str, evidence: list[str]) -> str:
-    """A finished issue's line in a project update: the closing note, trimmed at a readable boundary."""
-    short = _project_summary(summary, PROJECT_LINE_LIMIT, keep_paths=True)
-    if short != summary.strip():
-        short += "\n\nThe full summary is on the issue."
-    return _done_body(short, evidence)
-def _update_line(ident: str, line: str) -> str:
-    """One bullet per issue; a multi-line note stays nested under it, so lists and breaks survive."""
-    first, _, rest = line.partition("\n")
-    nested = "\n".join(f"  {part}" if part.strip() else "" for part in rest.split("\n")) if rest else ""
-    return f"- {ident}: {first}" + (f"\n{nested}" if rest else "")
 # The plugin's own notices sometimes carry an internal reason (an exception's text); a person gets the plain one.
 HELD_NOTICE = ("The agent couldn't safely act on this, so nothing changed. An operator needs to check the "
                "task on the agent's board.")
@@ -822,40 +766,6 @@ def _block_message(payload: dict, task_status: str, *, session: bool = False) ->
     return "elicitation", ("**Paused**\n\n" + _sentence(reason or "Work was stopped") + "\n\n**Next:** " +
                            ("reply here when ready and the agent continues the same task." if session else
                             "ask the agent to resume when ready and it continues the same task."))
-# The agent-owned living plan at the end of the issue description. A worker sends the whole section as
-# one native comment whose first line is this heading; the bridge replaces only that trailing section,
-# and only while it is still exactly what the bridge last wrote there.
-PLAN_HEADING = "## Plan and progress (agent)"
-PLAN_SECTION_LIMIT = 8000
-_FENCE_LINE = re.compile(r" {0,3}(`{3,}|~{3,})")
-def plan_section(body) -> str:
-    """The normalized plan section a worker comment carries, or "" when it is not one."""
-    if not isinstance(body, str):
-        return ""
-    text = body.replace("\r\n", "\n").replace("\r", "\n").strip()
-    first, _, rest = text.partition("\n")
-    if first.rstrip() != PLAN_HEADING or not rest.strip() or len(text) > PLAN_SECTION_LIMIT:
-        return ""
-    if plan_split(rest)[1] is not None:
-        return ""  # One section per update; a second heading would make ownership ambiguous.
-    return f"{PLAN_HEADING}\n{rest.strip()}"
-def plan_split(description) -> tuple[str, str | None]:
-    """(text before the agent section, the section to the end) at the last heading outside code."""
-    text = description if isinstance(description, str) else ""
-    lines, fence, at, offset = text.split("\n"), None, None, 0
-    for line in lines:
-        marker = _FENCE_LINE.match(line)
-        if fence is None and marker:
-            fence = marker.group(1)
-        elif fence is not None and marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
-            fence = None
-        elif fence is None and line.rstrip() == PLAN_HEADING:
-            at = offset
-        offset += len(line) + 1
-    return (text, None) if at is None else (text[:at], text[at:])
-def plan_comment(section: str) -> str:
-    """The same update as a regular comment, for when the description section is not the agent's to edit."""
-    return "**Plan and progress**\n\n" + section.partition("\n")[2].strip()
 # What may follow a completion's own text in its captured outcome comment: an older build's
 # "head moved" note, then this build's PR state lines. Nothing else is accepted as the same result.
 _CAPTURED_TAIL = re.compile(r"(?:\n\nThe pull request changed after the work finished; its required checks passed on "
@@ -1336,16 +1246,6 @@ class Kanban:
     def comments(self, conn, task_id: str):
         return [self.kb.Comment.from_row(native_text_row(row, "id", "task_id", "author", "body", "created_at"))
                 for row in conn.execute("SELECT * FROM task_comments WHERE task_id=?", (task_id,))]
-    def comment_text(self, task_id: str, author: str, length: int, event_at: int) -> str:
-        with self.read_conn() as conn:
-            comments = self.comments(conn, task_id)
-            # A human checkpoint writes its comment row with a checkpoint event naming it, not a
-            # commented event: that row cannot be the one a commented event refers to (HF-833).
-            claimed = {event.payload.get("comment_id") for event in self.history_rows(conn, task_id)
-                       if event.kind == "checkpoint" and isinstance(event.payload, dict)}
-            # A checkpoint this plugin wrote (checkpoints.py) is named by its own row, not by text.
-            claimed |= set(checkpoints.marked(conn, task_id).values())
-        return resolve_comment_body(comments, author, length, event_at=event_at, claimed=claimed)
     def checkpoint_events(self, task_id: str) -> dict[int, int]:
         """The task's checkpoints written by this plugin: stock commented event id -> comment id."""
         with self.read_conn() as conn:
@@ -1691,7 +1591,6 @@ class Bridge:
         self.contracts = settings.get("completion_contracts") or {}
         self.refusal_message = senders.refusal_message(settings.get("refusal_message"))
         self.workspace_projects = workspace_project_map(settings.get("workspace_projects"))
-        self.quiet = float(settings.get("quiet_minutes", 30)) * 60
         self.recheck_every = float(settings.get("recheck_minutes", 5)) * 60
         if self.recheck_every > 600:  # the keepalive must beat Linear's 30 min stale mark
             log.warning("linear: recheck_minutes above 10 is capped at 10")
@@ -1821,36 +1720,8 @@ class Bridge:
             self.activity(row["issue_id"], row["owner_ref"], kind, body, row=row)
         else:
             self.comment(row["issue_id"], body, row=row)
-    def project_update(self, session_id: str, project_id: str | None, ident: str, line: str,
-                       *, session_key: str = "", quiet: bool = True, issue_id: str = "",
-                       terminal: bool = False, requires_status_id: str = "") -> bool:
-        """One update per project per session, sent after the quiet period (or now for Kanban terminal).
-        An unknown project (work started while Linear was down) is resolved from ``issue_id`` at send."""
-        if not project_id and not issue_id:
-            return False
-        if self._specialist_scope_active() and not self.authorize_specialist_effect(issue_id):
-            return False
-        due = self.clock() + (self.quiet if quiet else 0)
-        with self.lock(f"update:{session_id}:{project_id or issue_id}"):
-            return self._queue_update(session_id, project_id, ident, line, session_key, quiet, issue_id, due,
-                                      terminal, requires_status_id)
-    def _queue_update(self, session_id, project_id, ident, line, session_key, quiet, issue_id, due,
-                      terminal, requires_status_id) -> bool:
-        binding = self.store.native_binding(issue_id)
-        if binding:
-            self._native_effect_task(issue_id)
-            session_id = self._project_batch(binding, session_id)
-        return self.store.queue_project_update({"issue_id": f"update:{session_id}:{project_id or issue_id}",
-                                         "session_id": session_id, "session_key": session_key,
-                                         **self._alert_route(self.store.get(issue_id)),
-                                         "project_id": project_id, "resolve": issue_id,
-                                         "terminal": terminal, "owner_issue_id": issue_id if terminal else "",
-                                         "requires_status_id": requires_status_id,
-                                         "lines": {ident: line}, "line_issues": {ident: issue_id},
-                                         "terminal_lines": {ident: requires_status_id} if terminal else {}},
-                                        due=due, quiet=quiet)
     @staticmethod
-    def _project_batch(binding: dict, session_id: str | None = None) -> str:
+    def _completion_batch(binding: dict, session_id: str | None = None) -> str:
         # Task IDs are board-local. This is only a reporting batch key, never a worker identity.
         return json.dumps([binding["profile"], binding["board"], session_id or binding["task_id"]], separators=(",", ":"))
     def _specialist_scope_active(self) -> bool:
@@ -1906,11 +1777,7 @@ class Bridge:
         return False
     def _outbox_scope_issue_ids(self, row: dict[str, Any]) -> list[str]:
         payload = row["payload"]
-        if row["kind"] != "project_update":
-            return [payload.get("owner_issue_id") or payload.get("issue_id") or ""]
-        candidates = [payload.get("owner_issue_id"), payload.get("resolve")]
-        candidates.extend((payload.get("line_issues") or {}).values())
-        return list(dict.fromkeys(issue_id for issue_id in candidates if issue_id))
+        return [payload.get("owner_issue_id") or payload.get("issue_id") or ""]
     @contextmanager
     def _one_try(self, row):
         """Retire disposable notices; attempted native messages keep readback-only reconciliation."""
@@ -1924,9 +1791,9 @@ class Bridge:
             with self.api.requester_session(row["payload"].get("requester_sessions") or {},
                     activity_id=row["payload"].get("requester_activities") or None): yield
         else: yield
-    def _authorize_outbox_effect(self, row: dict[str, Any], issue_ids=None) -> bool:
+    def _authorize_outbox_effect(self, row: dict[str, Any]) -> bool:
         if not self._specialist_scope_active(): return True
-        targets = issue_ids if issue_ids is not None else self._outbox_scope_issue_ids(row)
+        targets = self._outbox_scope_issue_ids(row)
         with self._outbox_requester_scope(row):
             return bool(targets) and all(self.authorize_specialist_effect(issue_id) for issue_id in targets)
     @contextmanager
@@ -3174,9 +3041,9 @@ class Bridge:
             return False
         return self.store.capture_event(issue_id, event_id, writes, at=at)
 
-    def _require_outbox_native_scope(self, row, issue_ids=None):
+    def _require_outbox_native_scope(self, row):
         payload = row["payload"]
-        selected = issue_ids if issue_ids is not None else self._outbox_scope_issue_ids(row)
+        selected = self._outbox_scope_issue_ids(row)
         if payload.get("task_id"):
             for issue_id in selected:
                 self._native_effect_task(issue_id)
@@ -3190,11 +3057,8 @@ class Bridge:
             return
         if row["kind"] == "comment" and payload.get("assessment") and payload.get("completion_reconcile_request_id"):
             self._require_assessment_repair(payload)
-        # Completion messages and batched project lines already name their
-        # exact terminal status dependency. Reuse it instead of another ledger
-        # or a batch-wide token that could hold an unrelated issue's progress.
-        ids = {payload.get("requires_status_id"), payload.get("reconciled_status_id"),
-               *(payload.get("terminal_lines") or {}).values()} - {None, ""}
+        # Completion messages already name their exact terminal status dependency.
+        ids = {payload.get("requires_status_id"), payload.get("reconciled_status_id")} - {None, ""}
         for status_id in ids:
             status = self.store.outbox_row(status_id)
             source = status["payload"] if status else {}
@@ -4013,11 +3877,6 @@ class Bridge:
             if states is not None:
                 payload.update(native_progress=True, native_progress_states=sorted(states))
             return "comment", payload
-        def plan_note(section: str) -> tuple[str, dict[str, Any]]:
-            # Delivered as a silent edit of the agent's description section; ``body`` is the same
-            # update as a comment, used only when that section is not the agent's to edit.
-            kind, note = issue_note(plan_comment(section))
-            return kind, {**note, "native_plan_section": section}
         milestone_states = {task_status}
         wait_step = False
         if event.kind in ("blocked", "block_loop_detected") and str(payload.get("reason") or "").startswith(OWN):
@@ -4064,8 +3923,8 @@ class Bridge:
                 writes = [message("thought", _sentence(f"{label}: {detail or fallback}"))]
         elif (event.kind == "spawned" and task_status not in NATIVE_PROGRESS_SUPERSEDED and row.get("owner_ref")
               and not self.store.progress_reported(issue_id, row["task_id"], "Started")):
-            # Started is said once per binding, as a session step only: In Progress and the agent's
-            # plan section already show the start, so the issue thread gets no "Started" comment.
+            # Started is said once per binding, as a session step only: In Progress already
+            # shows the start, so the issue thread gets no "Started" comment.
             writes = [self._progress_activity(row, route, "Started", "Reading the ticket")]
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
             writes = self._step(row, route, payload.get("note"), int(event.created_at))
@@ -4074,25 +3933,13 @@ class Bridge:
             if (isinstance(payload.get("body"), str) and isinstance(payload.get("request_id"), str)
                     and payload["request_id"] and (body := payload["body"])):
                 # One record: the regular issue comment. A session thought would repeat it.
-                section = plan_section(body)
-                writes = [plan_note(section) if section else issue_note(body)]
+                writes = [issue_note(body)]
         elif event.kind == "commented" and (
                 checkpoint := self._binding_adapter(issue_id).checkpoint_text(row["task_id"], event.id)) is not None:
             # A checkpoint written with linear_work_reference (checkpoints.py): the same one issue
             # comment. Its chat lines go out from the chat outbox, linked or not.
             if body := checkpoint:
-                section = plan_section(body)
-                writes = [plan_note(section) if section else issue_note(body)]
-        elif event.kind == "commented" and task_status != "archived":
-            # A plan update is an ordinary comment by the task's own agent, so chat subscribers are
-            # not pinged for it; every other native comment stays native.
-            author = str(payload.get("author") or "").strip()
-            task = self._binding_adapter(issue_id).get(row["task_id"])
-            if author and author == str(getattr(task, "assignee", "") or "").strip() and isinstance(payload.get("len"), int):
-                section = plan_section(self._binding_adapter(issue_id).comment_text(
-                    row["task_id"], payload.get("author"), payload["len"], int(event.created_at)))
-                if section:
-                    writes = [plan_note(section)]
+                writes = [issue_note(body)]
         activity = next((write["content"] for kind, write in writes if kind == "activity"), None)
         if activity and event.kind != "checkpoint" and not (writes and writes[0][1].get("ephemeral")):
             key = (activity.get("type"), activity.get("body") or activity.get("parameter"))
@@ -4287,12 +4134,7 @@ class Bridge:
         writes = [("status", {"issue_id": issue_id, "state": "done", "task_id": row["task_id"],
                               "evidence": evidence, "native_completion": completion}),
                   ("activity", {"issue_id": issue_id, "session_id": row["owner_ref"], "task_id": row["task_id"],
-                                "content": {"type": "response", "body": ("Assessment completed." if assessment else _done_body(summary, evidence, pr_lines=True)) + head_note}}),
-                  ("project_update", {"issue_id": issue_id,
-                                      "session_id": self._project_batch(self.store.native_binding(issue_id)), "session_key": "",
-                                      "task_id": row["task_id"], "project_id": row["project_id"], "resolve": issue_id,
-                                      "lines": {task.title.split(":")[0]: "Assessment completed." if assessment else _project_line(summary, evidence)},
-                                      "line_issues": {task.title.split(":")[0]: issue_id}})]
+                                "content": {"type": "response", "body": ("Assessment completed." if assessment else _done_body(summary, evidence, pr_lines=True)) + head_note}})]
         if assessment:
             prior_id = self.store.assessment_comment_id(issue_id, assessment,
                 completion=completion if reconcile_request_id else None)
@@ -4305,7 +4147,7 @@ class Bridge:
             if not prior_id:
                 comment_id = stable_uuid4("assessment-comment", issue_id,
                     hashlib.sha256(assessment.encode()).hexdigest(),
-                    reconcile_request_id or f"{self._project_batch(binding)}:{completed_id}")
+                    reconcile_request_id or f"{self._completion_batch(binding)}:{completed_id}")
                 writes.insert(1, ("comment", {
                     "id": comment_id, "issue_id": issue_id, "body": assessment, "assessment": True,
                     "task_id": row["task_id"], "native_completion": completion,
@@ -4325,7 +4167,7 @@ class Bridge:
         Only the worker's own park (the newest park-lifecycle event: a native ``scheduled`` wait,
         or a legacy dependency block core re-kinded for lack of a native parent; see waits.py),
         already reported, with nothing since that supersedes it (``park_tail``). Decided by
-        ``_settle_wait``. Nothing is written on the issue: the resumed worker's own plan section and
+        ``_settle_wait``. Nothing is written on the issue: the resumed worker's own
         checkpoints say what happens next; a session that owns reporting gets one plain step.
 
         A park on a task no Linear issue is bound to is resumed the same way by
@@ -4914,7 +4756,7 @@ class Bridge:
                             progress = ((self.store.outbox_row(row["id"]) or {}).get("state") == "failed") or progress
                         diag.count("held"); diag.warn("outbox.retry", "held", "requester_session_missing" if missing else "auth_unavailable", **diag.outbox_fields(row))
                         continue
-                    if row["kind"] != "project_update" and not (
+                    if not (
                             self.store.independent_message(row["kind"], row["payload"]) or
                             self.store.reporting_notice(row["kind"], row["payload"])) and any(
                             self.store.issue_reconciliation_blocked(issue_id, except_id=row["id"])
@@ -4925,7 +4767,7 @@ class Bridge:
                         applied = self._send(row)
                     except NativeProgressSuperseded:
                         applied = diag.because("obsolete_progress")
-                    except ProjectUpdateDeferred:
+                    except SendDeferred:
                         current = self.store.outbox_row(row["id"])
                         if current is None:
                             progress = True
@@ -4976,27 +4818,18 @@ class Bridge:
             if progress:
                 self.store.revive_failed(self.clock())
         return sent
-    def _mutate_outbox(self, row_id: str, action: Callable[[], None], *, terminal: bool = False, issue_ids=None) -> None:
+    def _mutate_outbox(self, row_id: str, action: Callable[[], None], *, terminal: bool = False) -> None:
         if not self.store.delivery_allowed(row_id):
-            raise ProjectUpdateDeferred
+            raise SendDeferred
         prior_started = {}
         @contextmanager
         def checks():
             row = self.store.outbox_row(row_id)
             payload = (row or {}).get("payload", {})
             admission_id = payload.get("admission_id")
-            if row and not self._authorize_outbox_effect(row, issue_ids): raise ProjectUpdateDeferred
+            if row and not self._authorize_outbox_effect(row): raise SendDeferred
             if row:
-                try:
-                    self._require_outbox_native_scope(row, issue_ids)
-                except RateLimited:
-                    raise
-                except LinearError:
-                    if row["kind"] == "project_update":
-                        # The existing unstarted-create path can reproject and
-                        # split held lines; an uncertain send remains frozen.
-                        raise ProjectUpdateDeferred from None
-                    raise
+                self._require_outbox_native_scope(row)
             if row and self._obsolete_native_progress(row):
                 raise NativeProgressSuperseded
             if row:
@@ -5006,7 +4839,7 @@ class Bridge:
                     work, task = self._native_task(payload["issue_id"])
                     pending = self._binding_adapter(payload["issue_id"]).history(task.id, work["last_event_id"])
                     if any(event.kind in NATIVE_STATUS_EVENTS for event in pending):
-                        raise ProjectUpdateDeferred  # Capture the new native state before this ordinary write.
+                        raise SendDeferred  # Capture the new native state before this ordinary write.
                 current = self._effect_issue(payload["issue_id"])
                 receipt = self._history_receipt_allows(payload, current)
                 if ((not self._report_delegate_allowed(current, payload) and not receipt)
@@ -5020,11 +4853,11 @@ class Bridge:
                         ((issue.get("state") or {}).get("type") in CLOSED and
                          float(payload.get("source_ms") or 0) < self.closure_ms(issue))):
                     self.store.retire_advisory(row_id, self.clock())  # moot once ownership moved; never hold it
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
             if row and ((payload.get("requester_sessions") and payload.get("terminal")) or
                         payload.get("superseded_receipt")):
-                receipt_ids = {payload.get("requires_status_id"), *(payload.get("terminal_lines") or {}).values()}
-                for issue_id in issue_ids if issue_ids is not None else self._outbox_scope_issue_ids(row):
+                receipt_ids = {payload.get("requires_status_id")}
+                for issue_id in self._outbox_scope_issue_ids(row):
                     issue = self._effect_issue(issue_id)
                     delegate = (issue.get("delegate") or {}).get("id")
                     receipts = [self.store.outbox_row(r) for r in receipt_ids if r]
@@ -5032,35 +4865,35 @@ class Bridge:
                         self.store.verified_release(r["id"]) for r in receipts)
                     state = (issue.get("state") or {}).get("type")
                     if ((not self._report_delegate_allowed(issue, payload) and not released) or state == "canceled" or
-                            (row["kind"] == "status" and state in CLOSED)): raise ProjectUpdateDeferred
+                            (row["kind"] == "status" and state in CLOSED)): raise SendDeferred
             if row and row["kind"] == "delegate":
                 if payload.get("write_started") is not False:
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
                 self._delegate_preflight(payload)
             elif (payload.get("content_action") or row and row.get("kind") == "description") and not payload.get("unlinked_content"):
                 work = self.store.get(payload.get("issue_id", ""))
                 if not work or work.get("owner_ref") != payload.get("session_key"):
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
                 current = self._effect_issue(payload["issue_id"])
                 if ((current.get("delegate") or {}).get("id") != self.api.viewer_id() or
                         (current.get("state") or {}).get("type") in CLOSED):
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
                 if row["kind"] == "description" and current.get("description") != payload["expected_description"]:
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
             if admission_id:
-                raise ProjectUpdateDeferred  # Retained legacy admission is inspectable, never executable.
+                raise SendDeferred  # Retained legacy admission is inspectable, never executable.
             if row and row["kind"] == "status":
                 current = self._effect_issue(payload["issue_id"])
                 if not self.may_write(current, bool(payload.get("claim")), float(payload.get("enqueued_at", 0)),
                                       payload.get("seen"), payload.get("source_ms")):
                     raise LinearError("Human changed issue state or assignment; reporting status held", retryable=False)
             if payload.get("native_outcome_pointer") and not self.store.outcome_comment_applied(payload):
-                raise ProjectUpdateDeferred  # The applied comment's own stable-id create is its receipt (HF-924).
+                raise SendDeferred  # The applied comment's own stable-id create is its receipt (HF-924).
             prior_started["value"] = payload.get("write_started")
             prior_started["attempt_id"] = uuid.uuid4().hex
             options = {"mutation_attempt_id": prior_started["attempt_id"],
                        "require_unattempted": prior_started["value"] is False}
-            if not self.store.admit_mutation(row_id, terminal=terminal, **options): raise ProjectUpdateDeferred
+            if not self.store.admit_mutation(row_id, terminal=terminal, **options): raise SendDeferred
             entered_transport = False
             try:
                 if (prior_started.get("value") is False and
@@ -5074,7 +4907,7 @@ class Bridge:
                                 and latest["payload"].get("task_id") == payload.get("task_id")))
                     if changed:
                         # Still before guard yield: this request has made no HTTP call.
-                        raise ProjectUpdateDeferred
+                        raise SendDeferred
                 if row:
                     self._require_native_session_history_order(row)
                 entered_transport = True
@@ -5088,11 +4921,7 @@ class Bridge:
             # takeover or cancel that lands while the request is being built still stops it (HF-924).
             with self._issue_snapshot(), checks():
                 yield
-        if (self.store.outbox_row(row_id) or {}).get("kind") == "project_update":
-            guard.rejected = lambda: self.store.project_not_applied(
-                row_id, known_rejection=True, started_before=prior_started.get("value"),
-                attempt_id=prior_started.get("attempt_id"))
-        elif (self.store.outbox_row(row_id) or {}).get("kind") == "delegate":
+        if (self.store.outbox_row(row_id) or {}).get("kind") == "delegate":
             guard.rejected = lambda: self.store.delegate_not_applied(
                 row_id, started_before=prior_started.get("value"), attempt_id=prior_started.get("attempt_id"))
         elif ((self.store.outbox_row(row_id) or {}).get('payload', {}).get('native_outcome_comment') or
@@ -5118,9 +4947,9 @@ class Bridge:
                 marked = (adapter.checkpoint_events(work['task_id'])
                           if any(event.kind == 'commented' for event in history) else {})
                 if any(checkpoints.is_checkpoint_event(event, marked) for event in history):
-                    raise ProjectUpdateDeferred
+                    raise SendDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):
-                raise ProjectUpdateDeferred
+                raise SendDeferred
 
     def _history_receipt_allows(self, payload: dict, issue: dict) -> bool:
         if payload.get("native_history") is not True or (issue.get("state") or {}).get("type") == "canceled":
@@ -5172,69 +5001,9 @@ class Bridge:
         # Only unattempted generated progress is coalesced; authored checkpoints keep history.
         return any(event.id > source and event.kind in NATIVE_PHASE_EVENTS
                    for event in self._binding_adapter(payload["issue_id"]).history(payload["task_id"], source))
-    def _send_plan_section(self, row: dict[str, Any]) -> bool:
-        """Edit the agent's section at the end of the issue description silently, or post it as a comment.
-
-        The section is the agent's only while it is what this bridge last wrote there, or what an
-        edit of this bridge may have written before a lost response (HF-823: read back on the retry
-        or on the next update, it settles as the agent's own edit). An update older than the one
-        already written is not sent again over it. When a person edited or removed it, or the
-        guarded replacement is refused, the plan goes back to people: this and later updates are
-        regular comments (an unchanged update is not repeated) and the description is left alone.
-        Text above the section is never rewritten."""
-        payload = row["payload"]
-        issue_id, section, fallback = payload["issue_id"], payload["native_plan_section"], payload["body"]
-        order = payload.get("native_history_event_id")
-        order = order if isinstance(order, int) and not isinstance(order, bool) else None
-        chosen: dict[str, str] = {}
-        def as_comment(state: dict) -> None:
-            if state.get("last_comment") == section and state.get("comment_row") != row["id"]:
-                chosen["mode"] = "unchanged"
-                return
-            self.store.plan_record(issue_id, backoff=True, last_comment=section, comment_row=row["id"])
-            chosen["mode"] = "comment"
-            verify = getattr(self.api, "verify_comment", None)
-            if self.api.create_comment(row["id"], issue_id, fallback) is True and callable(verify) and not verify(
-                    row["id"], issue_id, fallback):  # it already existed under this id: read that one back
-                raise LinearError("Comment target/body readback did not match; reconcile before retrying")
-        def write() -> None:
-            state = self.store.plan_state(issue_id)
-            if state.get("backoff"):
-                return as_comment(state)
-            newest = state.get("written_event")
-            if order is not None and isinstance(newest, int) and order < newest:
-                chosen["mode"] = "superseded"  # A newer update is already in the description.
-                return
-            current = self._effect_issue(issue_id)
-            description = current.get("description") or ""
-            human, tail = plan_split(description)
-            if tail is not None and markdown_matches(tail, section):
-                chosen["mode"] = "description"  # Already there, including after a lost response.
-                self.store.plan_record(issue_id, written=section, written_event=order, pending=None, pending_row=None)
-                return
-            # What this bridge last sent, by this row or an earlier one whose response was lost.
-            written, pending = state.get("written"), state.get("pending")
-            ours = (not written) if tail is None else bool(
-                (written and markdown_matches(tail, written)) or (pending and markdown_matches(tail, pending)))
-            if not ours:
-                diag.evt("content.write", "skipped", "plan_section_human_edit", iss=issue_id[:8])
-                return as_comment(state)
-            text = f"{human.rstrip()}\n\n{section}" if human.strip() else section
-            self.store.plan_record(issue_id, pending=section, pending_row=row["id"])
-            try:
-                self.api.replace_description(issue_id, description, text, current=current)
-            except LinearError as exc:
-                if exc.retryable:
-                    raise
-                diag.evt("content.write", "skipped", "plan_section_guard", iss=issue_id[:8])
-                return as_comment(self.store.plan_state(issue_id))
-            chosen["mode"] = "description"
-            self.store.plan_record(issue_id, written=section, written_event=order, pending=None, pending_row=None)
-        self._mutate_outbox(row["id"], write)
-        return True
     def _send(self, row: dict[str, Any]) -> bool:
         if not self.store.delivery_allowed(row["id"]):
-            raise ProjectUpdateDeferred
+            raise SendDeferred
         payload, kind = row["payload"], row["kind"]
         attempted_progress = ((payload.get("native_progress") is True or payload.get("native_history") is True) and
                               (payload.get("write_started") is not False or row["attempts"]))
@@ -5259,8 +5028,7 @@ class Bridge:
             if not self._receipt_scope(payload, payload["issue_write_receipt"]):
                 self._hold_terminal(row, "Persisted status receipt no longer matches its reporting scope")
             return True  # The atomic mutation response already proves this effect; never send it again.
-        if kind != "project_update":
-            self._require_outbox_native_scope(row)
+        self._require_outbox_native_scope(row)
         if self._obsolete_native_progress(row):
             return diag.because("obsolete_progress")
         if kind == "status":
@@ -5281,12 +5049,12 @@ class Bridge:
         if kind == "status" and payload.get("terminal") and self.store.superseded(row):
             self.store.rewrite(row["id"], {**payload, "superseded": True}, row["next_at"])
             return diag.because("superseded_terminal")
-        if kind != "project_update" and payload.get("requires_status_id") and \
+        if payload.get("requires_status_id") and \
                 not self.store.terminal_status_applied(payload["requires_status_id"]):
             status = self.store.outbox_row(payload["requires_status_id"])
             history_released = (payload.get("native_history") is True or payload.get("native_progress") is True) and self.store.history_status_settled(status)
             if (payload.get("native_history") is True or payload.get("native_progress") is True) and not history_released:
-                raise ProjectUpdateDeferred  # Unknown/legacy status is not an unapplied prerequisite.
+                raise SendDeferred  # Unknown/legacy status is not an unapplied prerequisite.
             if not history_released and (not status or not status["payload"].get("superseded") or kind not in ("activity", "comment")):
                 return diag.because("prereq_status_unapplied")
             if not history_released:
@@ -5299,9 +5067,9 @@ class Bridge:
         if payload.get("native_outcome_pointer"):
             from .outcome import pointer_ready
             if not pointer_ready(self, row):
-                raise ProjectUpdateDeferred
+                raise SendDeferred
             payload = row["payload"]
-        if kind != "project_update" and payload.get("terminal") and not payload.get("admission_id"):
+        if payload.get("terminal") and not payload.get("admission_id"):
             owner_issue_id = payload.get("owner_issue_id") or payload["issue_id"]
             issue = self._effect_issue(owner_issue_id)
             delegate = (issue.get("delegate") or {}).get("id")
@@ -5362,8 +5130,6 @@ class Bridge:
                     raise LinearError("Release write was not verified; reconcile before further work")
             return True  # a configured null status is an intentional, accepted no-op
         elif kind == "comment":
-            if payload.get("native_plan_section"):
-                return self._send_plan_section(row)
             if payload.get("parked_delivery") and not self._parked_notice_allowed(payload):
                 return diag.because("sender_not_allowed")
             closing = bool(payload.get("native_outcome_comment") or payload.get("assessment"))
@@ -5397,114 +5163,7 @@ class Bridge:
                 ephemeral=bool(payload.get("ephemeral")) and "kept_step_at" not in payload,
                 **({"signal": payload["signal"], "signal_metadata": payload.get("signal_metadata")} if payload.get("signal") else {})))
             return True
-        elif kind == "project_update":
-            return self._send_project_update(row["id"])
         return False
-    SHORT_LIVED_MS = 10 * 60 * 1000  # an issue opened and closed within this is not project news (HF-823)
-    def _short_lived(self, issue: dict[str, Any]) -> bool:
-        """Created and closed within SHORT_LIVED_MS: a quick probe or fix, said on the issue alone."""
-        created = iso_ms(issue.get("createdAt")) if issue.get("createdAt") else 0.0
-        if not created or (issue.get("state") or {}).get("type") not in CLOSED:
-            return False
-        closed = iso_ms(issue.get("completedAt")) if issue.get("completedAt") else self.clock() * 1000
-        return 0 <= closed - created < self.SHORT_LIVED_MS
-    def _send_project_update(self, row_id: str) -> bool:
-        if not self.store.delivery_allowed(row_id):
-            raise ProjectUpdateDeferred
-        for _ in range(10):
-            current = self.store.outbox_row(row_id)
-            if not current or current["state"] != "pending":
-                raise ProjectUpdateDeferred
-            if current["next_at"] > self.clock():
-                raise ProjectUpdateDeferred
-            payload = current["payload"]
-            lines_to_send = []
-            issue_ids_to_send = []
-            waiting_lines: set[str] = set()
-            for ident, line in sorted(payload["lines"].items()):
-                issue_id = payload.get("line_issues", {}).get(ident) or ident
-                if self.store.issue_reconciliation_blocked(issue_id):
-                    waiting_lines.add(ident)
-                    continue
-                try:
-                    issue = self._effect_issue(issue_id)
-                except RateLimited:
-                    raise  # The app-wide pause still applies to every request.
-                except LinearError as exc:
-                    if exc.retryable:
-                        waiting_lines.add(ident)
-                    continue  # A removed issue cannot authorize its old line.
-                try:
-                    task = self._native_effect_task(issue_id, issue)
-                except LinearError:
-                    waiting_lines.add(ident)
-                    continue
-                terminal_id = payload.get("terminal_lines", {}).get(ident)
-                if not terminal_id and payload.get("terminal") and \
-                        (issue["id"] == payload.get("owner_issue_id") or len(payload["lines"]) == 1):
-                    terminal_id = payload.get("requires_status_id")
-                if terminal_id and not self.store.terminal_status_applied(terminal_id):
-                    if self.store.status_pending(terminal_id):
-                        waiting_lines.add(ident)
-                    continue
-                release_status = self.store.outbox_row(terminal_id) if terminal_id else None
-                if release_status and release_status["payload"].get("state") == "done":
-                    try:
-                        self._require_completion_report(release_status["payload"])
-                    except LinearError:
-                        waiting_lines.add(ident)
-                        continue
-                if release_status and release_status["payload"].get("release") and self.store.superseded(release_status): continue
-                if ((issue.get("delegate") or {}).get("id") != self.api.viewer_id() and
-                        self.store.pending_claim(issue["id"])):
-                    raise LinearError(f"claim for {ident} is still pending")
-                delegate = (issue.get("delegate") or {}).get("id")
-                released = delegate is None and terminal_id and self.store.verified_release(terminal_id)
-                if ((not self._report_delegate_allowed(issue, {**payload, "task_id": task.id}) and not released) or
-                        (issue.get("state") or {}).get("type") == "canceled" or
-                        ((issue.get("state") or {}).get("type") in CLOSED and not terminal_id) or
-                        self._short_lived(issue)):
-                    continue
-                lines_to_send.append(_update_line(ident, line))
-                issue_ids_to_send.append(issue["id"])
-            if waiting_lines:
-                if payload.get("frozen"):
-                    if self.store.project_not_applied(row_id): continue
-                    raise ProjectUpdateDeferred
-                if not lines_to_send:
-                    raise ProjectUpdateDeferred
-                split = self.store.split_project_update(row_id, payload, self.clock(), waiting_lines)
-                if split is None or split:
-                    continue
-                raise ProjectUpdateDeferred
-            project_id = payload["project_id"] or ((self._effect_issue(payload["resolve"]).get("project") or {})
-                                                       .get("id"))
-            body = "Agent update\n\n" + "\n".join(lines_to_send) if lines_to_send else ""
-            if payload.get("frozen"):
-                if body != payload.get("send_body") or project_id != payload.get("send_project_id"):
-                    if self.store.project_not_applied(row_id): continue
-                    raise LinearError("project update changed after an uncertain create; reconcile the remote update")
-                if not project_id or not body:
-                    return False
-            else:
-                if not project_id or not body:
-                    dropped = self.store.drop_unpublished_update(row_id, payload, self.clock())
-                    if dropped is None:
-                        continue
-                    raise ProjectUpdateDeferred  # no create occurred; later work may queue a new batch
-                frozen = self.store.freeze_project_update(row_id, payload, self.clock(), body, project_id)
-                if frozen is None:
-                    continue  # a terminal capture committed during preflight; read it again
-                if not frozen:
-                    raise ProjectUpdateDeferred
-            try:
-                self._mutate_outbox(row_id, lambda: self.api.create_project_update(
-                    row_id, project_id, body, issue_ids=issue_ids_to_send), issue_ids=issue_ids_to_send)
-            except ProjectUpdateDeferred:
-                if self.store.project_not_applied(row_id): continue
-                raise
-            return True
-        raise LinearError("project update changed repeatedly during send preflight")
     def _loud(self, row: dict[str, Any], exc: Exception) -> bool:
         # Reporting failures remain visible in the outbox/CLI without waking a worker.
         diag.warn("outbox.retry", "failed", row["payload"].get("failure_reason") or diag.exc_reason(exc), **diag.outbox_fields(row))

@@ -204,7 +204,6 @@ class LinearPluginUnitTests(unittest.TestCase):
             ("issueUpdate", lambda api: api.update_issue("issue-1", {"stateId": "done"})),
             ("commentCreate", lambda api: api.create_comment("client-1", "issue-1", "body")),
             ("agentActivityCreate", lambda api: api.create_activity("client-1", "session-1", {"type": "response"})),
-            ("projectUpdateCreate", lambda api: api.create_project_update("client-1", "project-1", "body")),
         )
         malformed = (False, None, 1, "true", {}, "missing")
         for mutation, invoke in mutations:
@@ -227,7 +226,6 @@ class LinearPluginUnitTests(unittest.TestCase):
             ("issueUpdate", lambda api: api.update_issue("issue-1", {"stateId": "done"})),
             ("commentCreate", lambda api: api.create_comment("client-1", "issue-1", "body")),
             ("agentActivityCreate", lambda api: api.create_activity("client-1", "session-1", {"type": "response"})),
-            ("projectUpdateCreate", lambda api: api.create_project_update("client-1", "project-1", "body")),
         )
         for mutation, invoke in mutations:
             with self.subTest(mutation=mutation):

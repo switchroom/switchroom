@@ -142,7 +142,6 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         self.assertEqual(self.store.native_binding(scenarios.ISSUE), binding)
         self.assertTrue(any(row["kind"] == "status" and row["payload"].get("state") == "done"
                             for row in self.store.pending()))
-        self.assertTrue(any(row["kind"] == "project_update" for row in self.store.pending()))
         self.assertEqual(len(self.fixture.tasks()), 1)
 
     def test_stop_during_creation_is_never_undone(self):

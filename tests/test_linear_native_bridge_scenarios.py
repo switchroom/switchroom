@@ -2112,34 +2112,7 @@ class NativeBridgeScenarios(unittest.TestCase):
         reporter.flush()
         self.assertEqual(remote.state(ISSUE), "Done")
         self.assertTrue(remote.comments)
-        self.assertTrue(remote.project_updates)
         self.assertFalse(reporter.store.pending())
-
-    def test_issue_opened_and_closed_within_ten_minutes_gets_no_project_update(self):
-        # HF-823: a quick throwaway or fix is said on the issue; the project update is for real news.
-        from linear_fake_api import Clock, FakeLinear
-        from hermes_fleet_linear_plugin.api import LinearAPI
-        for age, expected in ((60, 0), (11 * 60, 1)):
-            with self.subTest(age=age):
-                clock = Clock()
-                remote = FakeLinear(clock)
-                self.addCleanup(remote.close)
-                remote.add_issue(ISSUE, "OPS-1")["createdAt"] = clock.iso(-age)
-                reporter = Bridge(Store(self.home / f"short-lived-{age}.db"),
-                                  LinearAPI(lambda: "synthetic", endpoint=remote.url, clock=clock),
-                                  self.board, profile="default", clock=clock)
-                with self.board.conn() as conn:
-                    task_id = kb.create_task(conn, title="OPS-1: quick task", assignee="default")
-                reporter.track(ISSUE, task_id)
-                with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
-                    kb.complete_task(conn, task_id, result="Verified findings: https://example.test/findings")
-                reporter.pump_kanban()
-                clock.now += 10
-                reporter.flush()
-                self.assertEqual(remote.state(ISSUE), "Done")
-                self.assertTrue(any(body.startswith("Done.") for body in remote.bodies(ISSUE)))
-                self.assertEqual(len(remote.project_updates), expected)
-                self.assertFalse(reporter.store.pending())
 
     def test_restart_catchup_preserves_human_state_changed_after_native_event(self):
         from linear_fake_api import Clock, FakeLinear
@@ -2165,202 +2138,21 @@ class NativeBridgeScenarios(unittest.TestCase):
         self.assertEqual(remote.state(ISSUE), "In Progress")
         self.assertEqual(self.board.get(task_id).status, "blocked")
 
-    # HF-748: the agent's living plan in the description, milestone wording and blocker detail.
-    HUMAN_TEXT = "### Outcome\n\nShip the fix.\n\n### Acceptance\n\n- [ ] Live on every agent"
-    PLAN_A = "## Plan and progress (agent)\nStatus: in progress, nothing needed from anyone\n\n- [ ] Plan reviewed\n- [ ] PR merged"
-    PLAN_B = ("## Plan and progress (agent)\nStatus: waiting on review\n\n- [x] Plan reviewed\n"
-              "- [ ] PR merged ([PR 12](https://github.example/pr/12))")
-    PLAN_C = "## Plan and progress (agent)\nStatus: done\n\n- [x] Plan reviewed\n- [x] PR merged"
-
-    def plan_fixture(self, name, session_owned=False):
-        fixture = self.session_reporting_fixture if session_owned else self.reporting_fixture
-        clock, remote, reporter, task_id = fixture(name)
-        remote.issues[ISSUE]["description"] = self.HUMAN_TEXT
+    def test_a_workers_own_comment_stays_on_its_task_and_never_edits_the_description(self):
+        clock, remote, reporter, task_id = self.reporting_fixture("own-comment")
+        remote.issues[ISSUE]["description"] = "### Outcome\n\nShip the fix."
         self.native_progress(clock, task_id)
         reporter.pump_kanban()
         reporter.flush()
-        return clock, remote, reporter, task_id
-
-    def plan_update(self, clock, reporter, task_id, section, *, author="default", checkpoint=False):
-        """The worker's plan update: an ordinary native comment, so chat subscribers are not pinged."""
+        said = list(remote.comments)
         clock.now += 1
         with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
-            if checkpoint:
-                self.checkpoint(conn, task_id, author, section)
-            else:
-                kb.add_comment(conn, task_id, author, section)
+            kb.add_comment(conn, task_id, "default", "## Plan and progress (agent)\nStatus: in progress")
         reporter.pump_kanban()
         clock.now += 1
         reporter.flush()
-
-    def test_plan_section_is_a_silent_description_edit_that_ticks_in_place(self):
-        for session_owned in (False, True):
-            with self.subTest(session_owned=session_owned):
-                clock, remote, reporter, task_id = self.plan_fixture("plan-ticks-" + str(session_owned), session_owned)
-                before = list(thread_bodies(remote, ISSUE))
-                self.plan_update(clock, reporter, task_id, self.PLAN_A)
-                self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_A)
-                self.plan_update(clock, reporter, task_id, self.PLAN_B)
-                self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_B)
-                # A checkpoint-shaped plan update is the same silent edit, never a second record.
-                self.plan_update(clock, reporter, task_id, self.PLAN_C, checkpoint=True)
-                self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_C)
-                self.assertTrue(remote.issues[ISSUE]["description"].startswith(self.HUMAN_TEXT))
-                # Edits are silent: no comment and no session activity carries the plan.
-                self.assertEqual(thread_bodies(remote, ISSUE), before)
-                self.assertFalse(any("Plan and progress" in body for body in remote.bodies(ISSUE)))
-                self.assertFalse(reporter.store.pending())
-                restarted = Bridge(Store(reporter.store.path), reporter.api, self.board, profile="default", clock=clock)
-                restarted.recover()
-                restarted.flush()
-                self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_C)
-
-    def test_human_edit_of_the_plan_section_moves_updates_to_comments(self):
-        from hermes_fleet_linear_plugin.bridge import plan_comment
-        for edit in ("section", "removed", "appended"):
-            with self.subTest(edit=edit):
-                clock, remote, reporter, task_id = self.plan_fixture("plan-human-" + edit)
-                self.plan_update(clock, reporter, task_id, self.PLAN_A)
-                written = remote.issues[ISSUE]["description"]
-                human = {"section": written.replace("- [ ] PR merged", "- [x] PR merged (Sam checked)"),
-                         "removed": self.HUMAN_TEXT, "appended": written + "\n\nSam: please keep the old index."}[edit]
-                remote.issues[ISSUE]["description"] = human
-                self.plan_update(clock, reporter, task_id, self.PLAN_B)
-                self.assertEqual(remote.issues[ISSUE]["description"], human)
-                self.assertEqual([c["body"] for c in remote.comments], [plan_comment(self.PLAN_B)])
-                # Later updates stay comments; an unchanged update is not repeated.
-                self.plan_update(clock, reporter, task_id, self.PLAN_C)
-                self.plan_update(clock, reporter, task_id, self.PLAN_C)
-                self.assertEqual(remote.issues[ISSUE]["description"], human)
-                self.assertEqual([c["body"] for c in remote.comments], [plan_comment(self.PLAN_B), plan_comment(self.PLAN_C)])
-
-    def test_human_edit_above_the_plan_section_is_kept(self):
-        clock, remote, reporter, task_id = self.plan_fixture("plan-human-above")
-        self.plan_update(clock, reporter, task_id, self.PLAN_A)
-        edited = self.HUMAN_TEXT.replace("Ship the fix.", "Ship the fix before Friday.")
-        remote.issues[ISSUE]["description"] = remote.issues[ISSUE]["description"].replace(self.HUMAN_TEXT, edited)
-        self.plan_update(clock, reporter, task_id, self.PLAN_B)
-        self.assertEqual(remote.issues[ISSUE]["description"], edited + "\n\n" + self.PLAN_B)
-        self.assertEqual(remote.comments, [])
-
-    def test_refused_plan_edit_falls_back_to_one_comment(self):
-        from hermes_fleet_linear_plugin.bridge import plan_comment
-        clock, remote, reporter, task_id = self.plan_fixture("plan-guard")
-        refused = LinearError("Description changed or could not be verified; no replacement made", retryable=False)
-        with patch.object(reporter.api, "replace_description", side_effect=refused) as attempted:
-            self.plan_update(clock, reporter, task_id, self.PLAN_A)
-        self.assertEqual(attempted.call_count, 1)
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT)
-        self.assertEqual([c["body"] for c in remote.comments], [plan_comment(self.PLAN_A)])
-        self.plan_update(clock, reporter, task_id, self.PLAN_B)
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT)
-        self.assertEqual(len(remote.comments), 2)
-
-    def test_lost_plan_edit_response_settles_without_a_second_append(self):
-        clock, remote, reporter, task_id = self.plan_fixture("plan-lost")
-        remote.lose_next_response = True
-        self.plan_update(clock, reporter, task_id, self.PLAN_A)
-        clock.now += 120
-        reporter.recover()
-        reporter.flush()
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_A)
-        self.assertEqual(remote.comments, [])
-        self.assertFalse(reporter.store.pending())
-        self.plan_update(clock, reporter, task_id, self.PLAN_B)
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_B)
-
-    def test_plan_section_survives_linears_own_markdown_rewrite(self):
-        # Live 2026-11-19: Linear stored the section with blank lines after the heading and before
-        # the list, [X] ticks and <url> links. That is still the agent's section: ticks stay silent
-        # description edits, with no retry, no comment and no switch to comments.
-        import re
-        clock, remote, reporter, task_id = self.plan_fixture("plan-linear-rewrite")
-        original = remote._apply
-        def linear_editor(query, variables):
-            status, payload = original(query, variables)
-            fields = (variables or {}).get("input") or {}
-            if "issueUpdate" in query and isinstance(fields.get("description"), str):
-                text = re.sub(r"^(## .+)\n(?!\n)", r"\1\n\n", fields["description"], flags=re.M)
-                text = re.sub(r"^([^\s#>\-].*)\n(- )", r"\1\n\n\2", text, flags=re.M)
-                text = re.sub(r"\]\((https?://[^)\s]+)\)", r"](<\1>)", text.replace("- [x]", "- [X]"))
-                remote.issues[variables["id"]]["description"] = text
-            return status, payload
-        remote._apply = linear_editor
-        plan_a = self.PLAN_A.replace("anyone\n\n-", "anyone\n-")
-        for section in (plan_a, self.PLAN_B, self.PLAN_C):
-            self.plan_update(clock, reporter, task_id, section)
-            description = remote.issues[ISSUE]["description"]
-            self.assertTrue(description.startswith(self.HUMAN_TEXT + "\n\n## Plan and progress (agent)\n\nStatus: "))
-            self.assertEqual(description.count("## Plan and progress (agent)"), 1)
-            self.assertEqual(remote.comments, [])
-            self.assertFalse(reporter.store.pending())
-        self.assertIn("- [X] PR merged", remote.issues[ISSUE]["description"])
-        self.assertFalse(reporter.store.plan_state(ISSUE).get("backoff"))
-
-    def test_lost_plan_edit_that_linear_rewrote_settles_and_the_final_plan_lands(self):
-        # HF-813 (HF-823): the first plan edit applied but its response was lost. Linear stored the
-        # section as `- [X]` on items holding inline code, with blank lines added; the retry's readback
-        # did not see the agent's own text, so this and every later update became comments and the
-        # final ticked plan never reached the description. Covered both ways: the lost row retried
-        # first, and a newer update sent before that retry.
-        import re
-        plan_1 = ("## Plan and progress (agent)\nStatus: both values read.\n"
-                  "- [x] Report the sha256 of `/opt/hermes/plugins/linear/plugin.yaml`: `7c104c4b3759`\n"
-                  "- [ ] Post a checkpoint\n  - [x] plan section posted\n  - [ ] complete")
-        plan_2 = plan_1.replace("- [ ] Post a checkpoint", "- [x] Post a checkpoint").replace("  - [ ] complete", "  - [x] complete")
-        for order in ("retry_first", "newer_first"):
-            with self.subTest(order=order):
-                clock, remote, reporter, task_id = self.plan_fixture("plan-lost-rewrite-" + order)
-                original = remote._apply
-                def linear_editor(query, variables, original=original):
-                    status, payload = original(query, variables)
-                    fields = (variables or {}).get("input") or {}
-                    if "issueUpdate" in query and isinstance(fields.get("description"), str):
-                        text = re.sub(r"^(## .+)\n(?!\n)", r"\1\n\n", fields["description"], flags=re.M)
-                        text = re.sub(r"^(Status: .*)\n(- )", r"\1\n\n\2", text, flags=re.M)
-                        remote.issues[variables["id"]]["description"] = re.sub(r"^(\s*- )\[x\]", r"\1[X]", text, flags=re.M)
-                    return status, payload
-                remote._apply = linear_editor
-                remote.lose_next_response = True
-                self.plan_update(clock, reporter, task_id, plan_1)  # applied, response lost: retried later
-                self.assertIn("- [X] Report the sha256", remote.issues[ISSUE]["description"])
-                if order == "retry_first":
-                    clock.now += 120
-                    reporter.flush()
-                    self.assertFalse(reporter.store.pending())
-                    self.plan_update(clock, reporter, task_id, plan_2)
-                else:
-                    self.plan_update(clock, reporter, task_id, plan_2)  # the newer update goes first
-                    clock.now += 120
-                    reporter.flush()  # the older retry does not write over it
-                description = remote.issues[ISSUE]["description"]
-                self.assertTrue(description.startswith(self.HUMAN_TEXT + "\n\n## Plan and progress (agent)"))
-                self.assertEqual(description.count("## Plan and progress (agent)"), 1)
-                self.assertIn("- [X] Post a checkpoint", description)
-                self.assertIn("  - [X] complete", description)
-                self.assertEqual(remote.comments, [])
-                self.assertFalse(reporter.store.pending())
-                self.assertFalse(reporter.store.plan_state(ISSUE).get("backoff"))
-
-    def test_final_plan_lands_when_a_checkpoint_and_completion_share_its_second(self):
-        # HF-833 (live HF-831): the start plan, then ~14 s later the final plan, a checkpoint and the
-        # completion in the same second. The checkpoint's own comment row matched the plan's commented
-        # event too, so the plan was refused as ambiguous: no outbox row, the start plan stayed.
-        clock, remote, reporter, task_id = self.plan_fixture("plan-same-second")
-        self.plan_update(clock, reporter, task_id, self.PLAN_A)
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_A)
-        clock.now += 10
-        with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
-            kb.add_comment(conn, task_id, "default", self.PLAN_C)
-            self.checkpoint(conn, task_id, "default", "**Checks verified**\nBoth checks passed.")
-            self.assertTrue(kb.complete_task(conn, task_id, result="Verified both checks; nothing remains"))
-        reporter.pump_kanban()
-        clock.now += 10
-        reporter.flush()
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT + "\n\n" + self.PLAN_C)
-        self.assertTrue(any("Checks verified" in body for body in thread_bodies(remote, ISSUE)))
-        self.assertFalse(any("Plan and progress" in body for body in remote.bodies(ISSUE)))
-        self.assertEqual(remote.state(ISSUE), "Done")
+        self.assertEqual(remote.issues[ISSUE]["description"], "### Outcome\n\nShip the fix.")
+        self.assertEqual(remote.comments, said)
 
     def test_completion_during_a_status_pass_goes_straight_to_done(self):
         # HF-813 (HF-823): the task finished between the pump's history read and the status pass,
@@ -2384,16 +2176,6 @@ class NativeBridgeScenarios(unittest.TestCase):
                       db.execute("SELECT payload FROM outbox WHERE kind = 'status' ORDER BY rowid")]
         self.assertNotIn("in_review", states)
         self.assertEqual(states[-1], "done")
-
-    def test_plan_update_from_another_author_or_closed_issue_changes_nothing(self):
-        clock, remote, reporter, task_id = self.plan_fixture("plan-foreign")
-        self.plan_update(clock, reporter, task_id, self.PLAN_A, author="someone-else")
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT)
-        self.assertEqual(remote.comments, [])
-        remote.set_state(ISSUE, "Canceled")
-        self.plan_update(clock, reporter, task_id, self.PLAN_A)
-        self.assertEqual(remote.issues[ISSUE]["description"], self.HUMAN_TEXT)
-        self.assertEqual(remote.comments, [])
 
     def test_blocker_keeps_commands_shas_and_paths_on_the_native_task(self):
         raw = ("Sam needs to approve the rollout in a live chat, because the parked agents run an older "

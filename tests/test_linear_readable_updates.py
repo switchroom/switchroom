@@ -59,7 +59,7 @@ class ReadableSummaryTests(unittest.TestCase):
         paragraphs = "First paragraph is complete.\n\n" + "Second paragraph keeps going " * 10
         self.assertEqual(_project_summary(paragraphs, 60), "First paragraph is complete.")
 
-    def test_one_line_for_project_update_lines(self):
+    def test_one_line_summaries(self):
         self.assertEqual(_project_summary("CI/CD passed.\n\nNext: deploy.", one_line=True),
                          "CI/CD passed. Next: deploy.")
 
@@ -253,8 +253,8 @@ class WorkerPromptTests(unittest.TestCase):
         self.assertNotIn("Started", TASK_BODY)
 
     def test_workers_get_none_of_the_retired_per_stage_instructions(self):
-        from hermes_fleet_linear_plugin.bridge import PLAN_HEADING, REPORTING_CONTRACT
-        for retired in (PLAN_HEADING, "Plan and progress", "checklist", "plan current", "each time a stage",
+        from hermes_fleet_linear_plugin.bridge import REPORTING_CONTRACT
+        for retired in ("Plan and progress", "checklist", "plan current", "each time a stage",
                         "when the stage changes", "WITHOUT human_checkpoint", "child issue", "child card",
                         "read back", "readback", "read it back", "evidence="):
             self.assertNotIn(retired.casefold(), REPORTING_CONTRACT.casefold(), retired)

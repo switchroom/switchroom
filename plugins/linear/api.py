@@ -1017,13 +1017,6 @@ class LinearAPI:
             if signal_metadata is not None:
                 fields["signalMetadata"] = signal_metadata
         self._create("agentActivityCreate", "AgentActivityCreateInput", fields)
-    def create_project_update(self, client_id: str, project_id: str, body: str, *,
-                              issue_ids: list[str] | None = None) -> None:
-        # Agent updates report finished issues without Linear's automatic project-progress diff,
-        # which reads as "Status: Backlog, 0% -> 100%" beside them. Health is left to Linear and the
-        # people who set it, so an agent update never overrides a human "at risk".
-        self._create("projectUpdateCreate", "ProjectUpdateCreateInput",
-                     {"id": client_id, "projectId": project_id, "body": body, "isDiffHidden": True})
     def create_issue(self, client_id: str, team_id: str, title: str, *, description: str | None = None,
                      project_id: str | None = None, parent_id: str | None = None,
                      label_ids: list[str] | None = None) -> dict[str, Any]:

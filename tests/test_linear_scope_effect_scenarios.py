@@ -190,14 +190,10 @@ class ScopeEffectScenarios(unittest.TestCase):
             elif kind == "activity":
                 remote.sessions["scope-session"] = native.ISSUE
                 reporter.activity(native.ISSUE, "scope-session", "response", "Sensitive task activity")
-            else:
-                reporter.project_update("scope-batch", "proj-1", "OPS-1", "Sensitive project progress",
-                                        quiet=False, issue_id=native.ISSUE)
         pending = reporter.store.pending()
         target = next(row for row in pending if row["kind"] == kind)
         previous_state = remote.state(native.ISSUE)
         previous_bodies = remote.bodies(native.ISSUE)
-        previous_projects = list(remote.project_updates)
         mutate = reporter._mutate_outbox
         def changed(*args, **kwargs):
             self.edit_scope(task_id)
@@ -209,7 +205,6 @@ class ScopeEffectScenarios(unittest.TestCase):
             reporter.flush()
         self.assertEqual(remote.state(native.ISSUE), previous_state)
         self.assertEqual(remote.bodies(native.ISSUE), previous_bodies)
-        self.assertEqual(remote.project_updates, previous_projects)
         retained = reporter.store.outbox_row(target["id"])
         self.assertIsNotNone(retained)
         self.assertNotEqual(retained["state"], "sent")
@@ -225,9 +220,6 @@ class ScopeEffectScenarios(unittest.TestCase):
     def test_captured_activity_is_held_when_task_scope_changes_before_flush(self):
         self.delivery("activity")
 
-    def test_captured_project_line_is_held_when_task_scope_changes_before_flush(self):
-        self.delivery("project_update")
-
     def test_final_http_status_guard_holds_scope_change(self):
         self.delivery("status", late=True)
 
@@ -237,46 +229,6 @@ class ScopeEffectScenarios(unittest.TestCase):
     def test_final_http_activity_guard_holds_scope_change(self):
         self.delivery("activity", late=True)
 
-    def test_final_http_project_guard_holds_scope_change(self):
-        self.delivery("project_update", late=True)
-
-    def check_project_split(self, *, late=False):
-        _, remote, reporter, task_id = self.reporting("scope-mixed-project")
-        reporter.flush()
-        remote.add_issue("unaffected", "OPS-2")
-        with self.board.conn() as conn:
-            other = native.kb.create_task(conn, title="Other project work", assignee="default")
-        reporter.track("unaffected", other)
-        reporter.project_update("shared-batch", "proj-1", "OPS-1", "Held native issue detail",
-                                quiet=False, issue_id=native.ISSUE)
-        reporter.project_update("shared-batch", "proj-1", "OPS-2", "Valid independent progress",
-                                quiet=False, issue_id="unaffected")
-        mutate = reporter._mutate_outbox
-        changed_scope = False
-        def changed(*args, **kwargs):
-            nonlocal changed_scope
-            if not changed_scope:
-                self.edit_scope(task_id)
-                changed_scope = True
-            return mutate(*args, **kwargs)
-        if not late:
-            self.edit_scope(task_id)
-        with patch.object(reporter, "_mutate_outbox", side_effect=changed) if late else nullcontext():
-            reporter.flush()
-        bodies = [row["body"] for row in remote.project_updates]
-        self.assertEqual(len(bodies), 1)
-        self.assertIn("Valid independent progress", bodies[0])
-        self.assertNotIn("Held native issue detail", bodies[0])
-        held = next(row for row in reporter.store.pending() if row["kind"] == "project_update")
-        self.assertEqual(held["payload"]["lines"], {"OPS-1": "Held native issue detail"})
-        self.assertEqual(held["payload"]["task_id"], task_id)
-
-    def test_aggregated_project_update_publishes_valid_line_and_preserves_conflicting_line(self):
-        self.check_project_split()
-
-    def test_final_http_scope_hold_splits_unstarted_project_batch_without_holding_valid_line(self):
-        self.check_project_split(late=True)
-
     def test_conflicting_scope_holds_new_native_queue_and_keepalive_but_preserves_status_read(self):
         _, task_id = self.fixture.existing()
         self.fixture.assign()
@@ -284,9 +236,7 @@ class ScopeEffectScenarios(unittest.TestCase):
         before = self.store.pending()
         calls = [lambda: self.bridge.status(native.ISSUE, "in_progress"),
                  lambda: self.bridge.comment(native.ISSUE, "Wrong task report"),
-                 lambda: self.bridge.activity(native.ISSUE, native.SESSION, "response", "Wrong task report"),
-                 lambda: self.bridge.project_update("scope", "proj-1", "OPS-1", "Wrong task progress",
-                                                    quiet=False, issue_id=native.ISSUE)]
+                 lambda: self.bridge.activity(native.ISSUE, native.SESSION, "response", "Wrong task report")]
         for call in calls:
             with self.subTest(effect=call), self.assertRaises(native.LinearError):
                 call()

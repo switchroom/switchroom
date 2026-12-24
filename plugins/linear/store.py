@@ -57,7 +57,7 @@ RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
 # The legacy hold scan is a pure function of outbox rows, work identity and native bindings.
 # SQLite triggers count every change to those inputs, in every writing process, so the scan
 # reruns only after one. Bump HOLD_RULES_VERSION whenever the hold rules change.
-HOLD_RULES_VERSION = 2
+HOLD_RULES_VERSION = 3
 HOLD_INPUTS, HOLD_SCANNED = "hold-inputs-version", "hold-scanned-version"
 # Send bookkeeping and outcomes that the hold rules never read (they read a row's request fields,
 # targets, task and dependencies); a change only to these keys is not an input.
@@ -196,13 +196,14 @@ class Store:
     @staticmethod
     def _retire_unsent(db: sqlite3.Connection) -> None:
         """Settle, unsent, what an older build left queued for a sender that is gone: a delegated worker's live
-        step (or the repair one caused), and a chat reply.
+        step (or the repair one caused), a chat reply, a Linear project update and a plan written into the issue.
 
         Nothing sends, rereads or waits for these rows any more. A store with none is only read. A held row
         is left for its operator; a failure here never blocks the store opening."""
-        left = ("kind='activity' AND state IN ('pending','failed') AND hold_reason IS NULL "
-                "AND json_type(payload,'$.applied') IS NULL AND (json_type(payload,'$.worker_step')='object' "
-                "OR json_extract(payload,'$.worker_step_repair')=1 OR json_extract(payload,'$.native_reply_version')=1)")
+        left = ("state IN ('pending','failed') AND hold_reason IS NULL AND json_type(payload,'$.applied') IS NULL "
+                "AND (kind='project_update' OR kind='comment' AND json_type(payload,'$.native_plan_section') IS NOT NULL "
+                "OR kind='activity' AND (json_type(payload,'$.worker_step')='object' "
+                "OR json_extract(payload,'$.worker_step_repair')=1 OR json_extract(payload,'$.native_reply_version')=1))")
         try:
             if db.execute("SELECT 1 FROM outbox WHERE " + left + " LIMIT 1").fetchone():
                 db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
@@ -344,6 +345,8 @@ class Store:
     def _delivery_hold_reason(cls, db: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> str | None:
         if cls.unlinked_content(kind, payload):
             return None
+        if kind == "project_update":
+            return None  # Retired, and never sent. A new hold on a sent one would reopen its finished work.
         if any(payload.get(key) for key in ("work_owner", "session_key", "admission_id", "claim", "release", "stop_intent_id")):
             return "Retained execution-derived delivery requires explicit reconciliation; automatic replay is disabled"
         if cls.reporting_notice(kind, payload):
@@ -362,7 +365,7 @@ class Store:
                     or not saved.get("profile") or not saved.get("board")):
                 return "Native reporting binding does not match the retained delivery; reconcile before migration"
             matched_task = matched_task or payload["task_id"] == work["task_id"]
-            if kind != "project_update" and payload["task_id"] != work["task_id"]:
+            if payload["task_id"] != work["task_id"]:
                 return "Native reporting binding does not match the retained delivery; reconcile before migration"
         return None if matched_task else "Native report has no matching task binding; reconcile before migration"
     @staticmethod
@@ -399,7 +402,7 @@ class Store:
             changed = False
             for row in db.execute("SELECT id,payload FROM outbox WHERE state IN ('pending','failed','sent') AND hold_reason IS NULL").fetchall():
                 payload = json.loads(row["payload"])
-                dependencies = {payload.get("requires_status_id"), *(payload.get("terminal_lines") or {}).values()} - {None, ""}
+                dependencies = {payload.get("requires_status_id")} - {None, ""}
                 if any(db.execute("SELECT 1 FROM outbox WHERE id=? AND hold_reason IS NOT NULL", (key,)).fetchone() for key in dependencies):
                     db.execute("UPDATE outbox SET hold_reason=? WHERE id=?",
                                ("Reporting depends on a retained delivery requiring explicit reconciliation", row["id"]))
@@ -479,7 +482,7 @@ class Store:
             native_progress = (row["kind"] in ("comment", "activity") and
                                (payload.get("native_progress") is True or payload.get("native_history") is True)
                                and payload.get("task_id"))
-            if terminal or payload.get("terminal") and row["kind"] in ("comment", "activity") or native_progress or row["kind"] in ("status", "description", "delegate", "project_update"):
+            if terminal or payload.get("terminal") and row["kind"] in ("comment", "activity") or native_progress or row["kind"] in ("status", "description", "delegate"):
                 # Every sender replaces this token, including callers that only use
                 # the legacy admission API. An older guard cannot clear its marker.
                 attempt_id = mutation_attempt_id or uuid.uuid4().hex
@@ -560,10 +563,7 @@ class Store:
             return True
     @staticmethod
     def _targets(payload: dict[str, Any]) -> set[str]:
-        return {ident for ident in (payload.get("owner_issue_id"), payload.get("resolve"),
-                                    *(payload.get("line_issues") or {}).values(),
-                                    payload.get("issue_id") if not str(payload.get("issue_id", "")).startswith("update:")
-                                    else None) if ident}
+        return {ident for ident in (payload.get("owner_issue_id"), payload.get("issue_id")) if ident}
     def _row_admitted(self, db: sqlite3.Connection, row_id: str, state: str | None = None) -> bool:
         self._hold_legacy_outbox(db)
         row = db.execute("SELECT kind, state, payload, hold_reason FROM outbox WHERE id=?", (row_id,)).fetchone()
@@ -682,7 +682,7 @@ class Store:
             changed = False
             for row in db.execute("SELECT id,payload FROM outbox WHERE hold_reason IS NULL").fetchall():
                 payload = json.loads(row["payload"])
-                dependencies = {payload.get("requires_status_id"), *(payload.get("terminal_lines") or {}).values()} - {None, ""}
+                dependencies = {payload.get("requires_status_id")} - {None, ""}
                 if dependencies & superseded:
                     db.execute("UPDATE outbox SET hold_reason=? WHERE id=?",
                                ("Reporting depends on a superseded delivery; retained history must not be replayed", row["id"]))
@@ -846,26 +846,6 @@ class Store:
                     return False
             db.execute("UPDATE work SET last_event_id=MAX(last_event_id,?) WHERE issue_id=?", (event_id, issue_id))
             return True
-    PLAN_KEYS = frozenset({"written", "written_event", "pending", "pending_row", "backoff", "last_comment", "comment_row"})
-    def plan_state(self, issue_id: str) -> dict[str, Any]:
-        """What this bridge last wrote in the issue's agent plan section, and whether it backed off."""
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"plan-section:{issue_id}",)).fetchone()
-        return json.loads(row[0]) if row else {}
-    def plan_record(self, issue_id: str, **updates: Any) -> dict[str, Any]:
-        """Merge plan-section bookkeeping; a backed-off section stays backed off."""
-        if not issue_id or not updates or set(updates) - self.PLAN_KEYS:
-            raise ValueError("plan section record needs an issue and known fields")
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"plan-section:{issue_id}",)).fetchone()
-            state = json.loads(row[0]) if row else {}
-            state.update({key: value for key, value in updates.items() if value is not None})
-            for key in [key for key, value in updates.items() if value is None]:
-                state.pop(key, None)
-            state["backoff"] = bool(state.get("backoff")) or bool(updates.get("backoff"))
-            db.execute("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (f"plan-section:{issue_id}", json.dumps(state)))
-            return state
     def native_intent(self, key: str) -> dict[str, Any] | None:
         with self._tx() as db:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-intent:{key}",)).fetchone()
@@ -1100,15 +1080,6 @@ class Store:
                 return False
             if not db.execute("SELECT 1 FROM work WHERE issue_id = ?", (issue_id,)).fetchone(): return False
             if any(not self._admitted(db, *self._targets(payload)) for _, payload in writes): return False
-            for kind, payload in writes:
-                if kind == "project_update":
-                    prior = db.execute("SELECT payload, state FROM outbox WHERE kind='project_update' AND hold_reason IS NULL AND "
-                                       "json_extract(payload, '$.session_id')=? AND "
-                                       "json_extract(payload, '$.project_id') IS ? ORDER BY "
-                                       "CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, rowid DESC LIMIT 1",
-                                       (payload["session_id"], payload["project_id"])).fetchone()
-                    if prior and prior["state"] in ("pending", "failed") and not json.loads(prior["payload"]).get("frozen") \
-                            and not self._admitted(db, *self._targets(json.loads(prior["payload"]))): return False
             status_id = status_id or str(uuid.uuid4())
             for kind, payload in writes:
                 payload = dict(payload)
@@ -1123,35 +1094,9 @@ class Store:
                     status = next((value for key, value in writes if key == "status"), {})
                     if reuse_comment(self, db, row_id, payload, status=status, status_id=status_id, at=at):
                         continue
-                if kind == "project_update":
-                    # Project batches have their own queue: an older coalesced batch
-                    # may depend on a newer status without blocking that status.
-                    payload["issue_id"] = f"update:{payload['session_id']}:{payload['project_id'] or issue_id}"
-                    payload["terminal_lines"] = {ident: status_id for ident in payload["lines"]}
-                    existing = db.execute("SELECT * FROM outbox WHERE kind = 'project_update' AND hold_reason IS NULL AND "
-                                          "json_extract(payload, '$.session_id') = ? AND "
-                                          "json_extract(payload, '$.project_id') IS ? "
-                                          "ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, "
-                                          "rowid DESC LIMIT 1",
-                                          (payload["session_id"], payload["project_id"])).fetchone()
-                    if existing and self._requester_conflict(json.loads(existing["payload"]), payload):
-                        existing = None
-                    if existing:
-                        prior = json.loads(existing["payload"])
-                        if existing["state"] in ("pending", "failed") and not prior.get("frozen"):
-                            prior["lines"].update(payload["lines"])
-                            for key in ("line_issues", "terminal_lines"):
-                                prior.setdefault(key, {}).update(payload.get(key, {}))
-                            self._merge_requesters(prior, payload)
-                            prior.update({key: value for key, value in payload.items()
-                                          if key not in ("lines", "line_issues", "terminal_lines", "requester_sessions", "requester_activities")})
-                            prior["enqueued_at"] = at
-                            db.execute("UPDATE outbox SET payload = ?, next_at = MAX(next_at, ?) WHERE id = ?",
-                                       (json.dumps(prior), at + float(payload.get("quiet", 0)), existing["id"]))
-                        continue
                 body = json.dumps({**payload, "enqueued_at": payload.get("enqueued_at", at)})
                 db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, ?)",
-                           (row_id, kind, body, at + float(payload.get("quiet", 0))))
+                           (row_id, kind, body, at))
             self._sequence_native_history(db, issue_id)
             return True
     def capture_event(self, issue_id: str, event_id: int, writes: list[tuple[str, dict[str, Any]]],
@@ -1387,10 +1332,8 @@ class Store:
         def eligible(alias: str) -> str:
             dependency = f"json_extract({alias}.payload, '$.requires_status_id')"
             return (f"({alias}.hold_reason IS NULL AND NOT EXISTS (SELECT 1 FROM outbox h WHERE h.id={dependency} "
-                    "AND json_extract(h.payload, '$.reconcile_required')=1 AND "
-                    f"({alias}.kind != 'project_update' OR json_extract({alias}.payload, '$.issue_id')="
-                    "json_extract(h.payload, '$.issue_id'))) AND "
-                    f"({alias}.kind = 'project_update' OR COALESCE({dependency}, '') = '' OR "
+                    "AND json_extract(h.payload, '$.reconcile_required')=1) AND "
+                    f"(COALESCE({dependency}, '') = '' OR "
                     f"EXISTS (SELECT 1 FROM outbox s WHERE s.id = {dependency} "
                     "AND (s.state = 'sent' OR (s.state = 'failed' AND (s.attempts = 0 OR EXISTS ("
                     "SELECT 1 FROM outbox l WHERE l.kind = 'status' AND l.state = 'sent' AND l.rowid > s.rowid "
@@ -1833,204 +1776,10 @@ class Store:
                                "WHERE id=?", (now, now, row["id"]))
                     revived += 1
             return revived
-    @staticmethod
-    def _latest_project_update(db: sqlite3.Connection, session_id: str, project_id: str | None):
-        return db.execute("SELECT * FROM outbox WHERE kind = 'project_update' AND hold_reason IS NULL AND "
-                          "json_extract(payload, '$.session_id') = ? AND json_extract(payload, '$.project_id') IS ? "
-                          "ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, "
-                          "rowid DESC LIMIT 1", (session_id, project_id)).fetchone()
-    def project_update(self, session_id: str, project_id: str) -> dict[str, Any] | None:
-        with self._tx() as db:
-            row = self._latest_project_update(db, session_id, project_id)
-        return {**dict(row), "payload": json.loads(row["payload"])} if row else None
     def outbox_row(self, row_id: str) -> dict[str, Any] | None:
         with self._tx() as db:
             row = db.execute("SELECT * FROM outbox WHERE id = ?", (row_id,)).fetchone()
         return {**dict(row), "payload": json.loads(row["payload"])} if row else None
-    @staticmethod
-    def _merge_requesters(prior, payload):
-        # An existing member retains its original evidence coordinates, including
-        # legacy creator-based evidence. A later Activity cannot thaw its request.
-        if not payload.get("requester_sessions"):
-            return
-        sessions = prior.setdefault("requester_sessions", {})
-        for issue, session in payload.get("requester_sessions", {}).items():
-            if issue not in sessions:
-                sessions[issue] = session
-                activity = (payload.get("requester_activities") or {}).get(issue)
-                if activity:
-                    prior.setdefault("requester_activities", {})[issue] = activity
-    @staticmethod
-    def _requester_conflict(prior, payload):
-        old, new = prior.get("requester_sessions") or {}, payload.get("requester_sessions") or {}
-        return bool(old) != bool(new) or any(key in old and old[key] != value for key, value in new.items())
-    def queue_project_update(self, payload: dict[str, Any], *, due: float, quiet: bool) -> bool:
-        """Merge a session's update atomically with terminal capture in finish()."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            if not self._effect_admitted(db, *self._targets(payload)): return False
-            row = self._latest_project_update(db, payload["session_id"], payload["project_id"])
-            if row and self._requester_conflict(json.loads(row["payload"]), payload): row = None
-            if row:
-                prior = json.loads(row["payload"])
-                if (row["state"] not in ("pending", "failed") or prior.get("frozen") or
-                        prior.get("write_started") is True or
-                        ("write_started" not in prior and prior.get("send_body"))):
-                    return True
-                if prior.get("followup") and not set(payload["lines"]) <= set(prior["lines"]):
-                    # A split remainder contains only its original unpublished
-                    # members. Later same-session updates cannot reintroduce a
-                    # published line or expand the once-per-project/session batch.
-                    return True
-                if not self._admitted(db, *self._targets(prior)): return False
-                prior["lines"].update(payload["lines"])
-                prior.setdefault("line_issues", {}).update(payload.get("line_issues", {}))
-                self._merge_requesters(prior, payload)
-                if payload.get("terminal"):
-                    prior["terminal"] = True
-                    prior["owner_issue_id"] = payload.get("owner_issue_id")
-                    prior["requires_status_id"] = payload.get("requires_status_id")
-                    prior.setdefault("terminal_lines", {}).update(payload.get("terminal_lines", {}))
-                else:
-                    terminal_lines = prior.setdefault("terminal_lines", {})
-                    for ident in payload["lines"]:
-                        terminal_lines.pop(ident, None)
-                    if terminal_lines:
-                        ident, status_id = next(reversed(terminal_lines.items()))
-                        prior["terminal"] = True
-                        prior["owner_issue_id"] = prior["line_issues"].get(ident, "")
-                        prior["requires_status_id"] = status_id
-                    else:
-                        prior["terminal"] = False
-                        prior["owner_issue_id"] = ""
-                        prior["requires_status_id"] = ""
-                prior["resolve"] = payload.get("resolve") or prior.get("resolve")
-                next_at = max(due, float(row["next_at"])) if quiet else due
-                db.execute("UPDATE outbox SET payload = ?, next_at = ? WHERE id = ?",
-                           (json.dumps(prior), next_at, row["id"]))
-            else:
-                db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, 'project_update', ?, ?)",
-                           (str(uuid.uuid4()), json.dumps({**payload, "enqueued_at": due}), due))
-            return True
-    def project_not_applied(self, row_id: str, *, known_rejection: bool = False, started_before=None,
-                            attempt_id: str | None = None) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload FROM outbox WHERE id=? AND kind='project_update' AND state='pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row:
-                return False
-            payload = json.loads(row["payload"])
-            if attempt_id is not None and payload.get("mutation_attempt_id") != attempt_id:
-                return False
-            if known_rejection:
-                prior = payload.get("write_started") if started_before is None else started_before
-                legacy_create = prior is None and payload.get("send_body") is not None
-                # Already started, or a prepared legacy create: do not thaw and do not retry.
-                # A missing marker with no send body has not started, even if attempts > 0.
-                if prior is True or legacy_create:
-                    return False
-                if payload.get("send_body") is None:
-                    return True
-                payload["frozen"] = True
-                payload["write_started"] = False
-                db.execute("UPDATE outbox SET payload=? WHERE id=?", (json.dumps(payload), row_id))
-                return True
-            if payload.get("write_started") is not False:
-                return False
-            db.execute("UPDATE outbox SET payload=json_set(payload, '$.frozen', json('false'), '$.write_started', json('false')) WHERE id=?", (row_id,))
-            return True
-    def freeze_project_update(self, row_id: str, expected: dict[str, Any], now: float,
-                              body: str, project_id: str | None) -> bool | None:
-        """Freeze the preflighted body only if it is still unchanged and due."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT * FROM outbox WHERE id = ? AND kind = 'project_update' AND state = 'pending' AND hold_reason IS NULL",
-                             (row_id,)).fetchone()
-            if not row:
-                return False
-            if row["next_at"] > now:
-                return False
-            payload = json.loads(row["payload"])
-            if payload != expected:
-                return None
-            if not self._admitted(db, *self._targets(payload)): return False
-            if not payload.get("frozen"):
-                # write_started true, or a prepared body with no marker, must not be
-                # reprojected. Attempts alone are pre-send retries and may still freeze.
-                if payload.get("write_started") is True or (
-                        "write_started" not in payload and payload.get("send_body")):
-                    return False
-                payload["frozen"] = True
-                payload["write_started"] = False
-                payload["send_body"] = body
-                payload["send_project_id"] = project_id
-                db.execute("UPDATE outbox SET payload = ? WHERE id = ?", (json.dumps(payload), row_id))
-        return True
-    def split_project_update(self, row_id: str, expected: dict[str, Any], now: float,
-                             waiting: set[str]) -> bool | None:
-        """Keep status-blocked lines pending while the eligible lines use this client id."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload, next_at FROM outbox WHERE id=? AND kind='project_update' "
-                             "AND state='pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row or row["next_at"] > now:
-                return False
-            if json.loads(row["payload"]) != expected:
-                return None
-            if not self._admitted(db, *self._targets(expected)): return False
-            # The exact unstarted row may partition again as original held
-            # members regain scope. Sent siblings do not own this request ID.
-            if expected.get("write_started") is True or expected.get("frozen") or (
-                    "write_started" not in expected and expected.get("send_body")):
-                return False
-            if not waiting or waiting == set(expected["lines"]):
-                return False
-            ready, deferred = dict(expected), dict(expected)
-            deferred["followup"] = True
-            for part, idents in ((ready, set(expected["lines"]) - waiting), (deferred, waiting)):
-                part["lines"] = {ident: expected["lines"][ident] for ident in idents}
-                part["line_issues"] = {ident: value for ident, value in expected.get("line_issues", {}).items()
-                                       if ident in idents}
-                part["terminal_lines"] = {ident: value for ident, value in expected.get("terminal_lines", {}).items()
-                                          if ident in idents}
-                part["resolve"] = next(iter(part["line_issues"].values()), expected.get("resolve"))
-                part["terminal"] = bool(part["terminal_lines"])
-                ident = next(iter(part["terminal_lines"]), None)
-                part["owner_issue_id"] = part["line_issues"].get(ident, "") if ident else ""
-                part["requires_status_id"] = part["terminal_lines"].get(ident, "") if ident else ""
-                if part.get("task_id"):
-                    # Each split keeps a native reporting anchor belonging to
-                    # its own lines, never the removed sibling's task identity.
-                    work = db.execute("SELECT task_id FROM work WHERE issue_id=? AND origin='native'",
-                                      (part["resolve"],)).fetchone()
-                    if work:
-                        part["task_id"] = work["task_id"]
-            db.execute("UPDATE outbox SET payload=? WHERE id=?", (json.dumps(ready), row_id))
-            db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, 'project_update', ?, ?)",
-                       (str(uuid.uuid4()), json.dumps(deferred), row["next_at"]))
-        return True
-    def drop_unpublished_update(self, row_id: str, expected: dict[str, Any], now: float) -> bool | None:
-        """Forget an empty batch only if no valid line merged during preflight."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload, next_at FROM outbox WHERE id = ? AND kind = 'project_update' "
-                             "AND state = 'pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row or row["next_at"] > now:
-                return False
-            if json.loads(row["payload"]) != expected:
-                return None
-            if not self._admitted(db, *self._targets(expected)): return False
-            db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
-        return True
-    def pending_claim(self, issue_id: str) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            return bool(db.execute(
-                "SELECT 1 FROM outbox c WHERE c.hold_reason IS NULL AND c.kind = 'status' AND "
-                "json_extract(c.payload, '$.issue_id') = ? AND json_extract(c.payload, '$.claim') = 1 AND "
-                "(c.state = 'pending' OR (c.state = 'failed' AND c.attempts > 0 AND NOT EXISTS ("
-                "SELECT 1 FROM outbox l WHERE l.kind = 'status' AND l.rowid > c.rowid AND "
-                "json_extract(l.payload, '$.issue_id') = ?))) LIMIT 1", (issue_id, issue_id)).fetchone())
     def progress_reported(self, issue_id: str, task_id: str, action: str) -> bool:
         """A native progress milestone for this binding is queued, published, or may have landed.
 
@@ -2049,12 +1798,6 @@ class Store:
                 "(json_extract(payload, '$.content.action') = ? OR "
                 "substr(json_extract(payload, '$.body'), 1, length(?) + 1) = ? || ':') LIMIT 1",
                 (issue_id, task_id, action, action, action)).fetchone())
-    def status_pending(self, row_id: str) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            return bool(db.execute("SELECT 1 FROM outbox WHERE hold_reason IS NULL AND id = ? AND kind = 'status' AND "
-                                   "(state = 'pending' OR (state = 'failed' AND attempts > 0))",
-                                   (row_id,)).fetchone())
     def report(self, row_id: str) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return

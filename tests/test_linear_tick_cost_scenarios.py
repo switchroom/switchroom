@@ -106,7 +106,7 @@ class BoardValidationScenarios(unittest.TestCase):
             handle.write(b"\xff" * 64)
         for _ in range(2):
             with self.assertRaises(native.LinearError):
-                self.board.comment_text(self.task_id, "operator", 10, 0)
+                self.board.find_comment(self.task_id, "note", "marker")
 
     def test_symlinked_board_is_refused_even_when_validated(self):
         moved = self.database.with_name("moved.db")

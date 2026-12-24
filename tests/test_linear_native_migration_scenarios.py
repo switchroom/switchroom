@@ -8,7 +8,6 @@ import unittest
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from linear_fake_api import Clock, SELF, load_plugin
 from test_linear_content_actions import ContentRemote
@@ -16,7 +15,7 @@ from test_linear_content_actions import ContentRemote
 load_plugin()
 from hermes_fleet_linear_plugin import chat, ops
 from hermes_fleet_linear_plugin.api import LinearAPI
-from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+from hermes_fleet_linear_plugin.bridge import Bridge, SendDeferred
 from hermes_fleet_linear_plugin.store import Store
 from hermes_fleet_linear_plugin.transport import NativeContext
 
@@ -129,11 +128,11 @@ class NativeMigrationTests(unittest.TestCase):
     def test_direct_send_and_direct_admission_cannot_bypass_a_hold(self):
         key = self.old_delivery("status", delivery_state="pending", terminal=True, release=True)
         before = self.history(key)
-        with self.assertRaises(ProjectUpdateDeferred):
+        with self.assertRaises(SendDeferred):
             self.bridge._send(self.store.outbox_row(key))
         self.assertFalse(self.store.admit_mutation(key, terminal=True))
         self.assertFalse(self.store.mark_sent(key, True))
-        with self.assertRaises(ProjectUpdateDeferred):
+        with self.assertRaises(SendDeferred):
             self.bridge._mutate_outbox(key, lambda: self.fail("held delivery attempted an effect"))
         self.assertEqual(self.history(key), before)
         self.assertFalse(any(query.startswith("mutation") for query in self.remote.requests))
@@ -212,20 +211,6 @@ class NativeMigrationTests(unittest.TestCase):
         self.assertEqual(self.remote.comments[0]["body"], "Actual native progress")
         self.assertEqual(self.history(old), before)
         self.assertEqual(self.store.get(ISSUE)["last_event_id"], 12)
-
-    def test_held_legacy_claim_does_not_block_new_native_project_reporting(self):
-        self.assertTrue(self.store.bind_native(ISSUE, "native-task", "default", "default", at=self.clock() * 1000))
-        old = self.old_delivery("status", state="in_progress", claim=True)
-        before = self.history(old)
-        self.remote.set_delegate(ISSUE, None)
-        self.bridge = self.restart(native=True)
-        self.assertTrue(self.bridge.project_update("native-task", "project-1", "ABC-1", "Verified native progress",
-                                                  quiet=False, issue_id=ISSUE))
-        self.assertEqual(self.bridge.flush(), 1)
-        self.assertEqual(len(self.remote.project_updates), 1)
-        self.assertIn("Verified native progress", self.remote.project_updates[0]["body"])
-        self.assertEqual(self.history(old), before)
-        self.assertFalse(self.store.pending_claim(ISSUE))
 
     def test_held_rows_are_never_native_progress_or_completion_receipts(self):
         self.assertTrue(self.store.bind_native(ISSUE, "native-task", "default", "default", at=self.clock() * 1000))

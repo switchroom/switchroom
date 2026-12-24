@@ -60,24 +60,18 @@ class CompletionScopeTests(unittest.TestCase):
         pending = self.store.pending(ISSUE)
         self.assertFalse(any(row['kind'] == 'status' and row['payload'].get('state') == 'done'
                              for row in pending), pending)
-        for row in self.store.pending():
-            if row['kind'] == 'project_update':
-                self.assertFalse(any(str(line).startswith('Done')
-                                     for line in row['payload'].get('lines', {}).values()), row)
         self.assertNotEqual(self.authority.issues[ISSUE]['state']['type'], 'completed')
         self.assertEqual(self.authority.issues[ISSUE]['assignee'], {'id': USER})
         self.assertEqual(self.authority.issues[ISSUE]['project'], {'id': PROJECT})
 
-    def test_unchanged_outcome_completion_keeps_normal_done_and_project_delivery(self):
+    def test_unchanged_outcome_completion_keeps_normal_done(self):
         self.track()
         self.complete()
         pending = self.store.pending()
         self.assertTrue(any(row['kind'] == 'status' and row['payload'].get('state') == 'done'
                             for row in pending))
-        self.assertTrue(any(row['kind'] == 'project_update' for row in pending))
         self.bridge.flush()
         self.assertEqual(self.authority.issues[ISSUE]['state']['type'], 'completed')
-        self.assertTrue(any('projectUpdateCreate' in query for query in self.authority.mutations))
         self.assertEqual(self.task.status, 'done')
         self.assertEqual(len(self.kanban.creates), 1)
 
@@ -90,7 +84,7 @@ class CompletionScopeTests(unittest.TestCase):
         self.complete()
         self.assert_no_outcome_closeout()
         reports = self.store.pending()
-        self.assertTrue(any(row['kind'] in {'activity', 'comment', 'project_update'} for row in reports))
+        self.assertTrue(any(row['kind'] in {'activity', 'comment'} for row in reports))
         self.assertEqual(self.task.status, 'done')
 
     def test_post_bind_title_body_and_contract_drift_cannot_close_outcome(self):
@@ -147,7 +141,6 @@ class CompletionScopeTests(unittest.TestCase):
         self.bridge.flush()
         self.assertTrue(reached, 'the fixture must reach the real final mutation guard')
         self.assertFalse(any('issueUpdate' in query for query in self.authority.mutations))
-        self.assertFalse(any('projectUpdateCreate' in query for query in self.authority.mutations))
         self.assertNotEqual(self.store.outbox_row(status['id'])['state'], 'sent')
         self.assertEqual(self.task.status, 'done')
         self.assertNotEqual(self.authority.issues[ISSUE]['state']['type'], 'completed')
@@ -236,7 +229,6 @@ class CompletionScopeTests(unittest.TestCase):
         self.bridge.flush()
         self.assertEqual(self.authority.issues[ISSUE]['state']['type'], 'completed')
         self.assertEqual(sum('issueUpdate' in query for query in self.authority.mutations), 1)
-        self.assertEqual(sum('projectUpdateCreate' in query for query in self.authority.mutations), 1)
 
     def test_finish_only_reconciliation_refuses_unfinished_or_progress_requests(self):
         self.track()

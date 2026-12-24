@@ -69,8 +69,20 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual({name for name, row in rows.items() if row["payload"].get("applied") == 0}, {"queued", "gave-up"})
         self.assertTrue(reopened.session_answered("issue-1", "session-1"))
 
-    def test_opening_settles_a_retired_live_worker_step_unsent(self):
-        """An older build's delegated-worker step, or the repair one caused, is never sent, reread or waited for."""
+    def test_a_sent_project_update_does_not_reopen_finished_work(self):
+        self.bind()
+        with self.store._tx() as db:
+            db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES ('project', 'project_update', ?, 0, 'sent')",
+                       (json.dumps({"issue_id": "update:batch:project-1", "owner_issue_id": "issue-1", "task_id": "task-1"}),))
+            db.execute("UPDATE work SET closed_at=50 WHERE issue_id='issue-1'")
+            db.execute("DELETE FROM metadata WHERE key='hold-scanned-version'")
+        reopened = Store(self.path)
+        self.assertEqual(reopened.due(200), [])  # Runs the hold scan.
+        self.assertIsNone(reopened.outbox_row("project")["hold_reason"])
+        self.assertEqual(reopened.get("issue-1")["closed_at"], 50)
+
+    def test_opening_settles_what_nothing_sends_any_more(self):
+        """An older build's worker step, the repair one caused or its project update is never sent or waited for."""
         self.bind()
         content = {"type": "action", "action": "Working", "parameter": "in the terminal"}
         def insert(row_id, state="pending", hold=None, **fields):
@@ -84,12 +96,19 @@ class NativeStoreTests(unittest.TestCase):
         insert("timed-out", state="failed", worker_step={"run_id": 1}, write_started=True)
         insert("repair", worker_step_repair=True, lifecycle_repair_of="uncertain", write_started=False,
                content={"type": "elicitation", "body": "Choose a color."})
+        with self.store._tx() as db:
+            db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES ('project', 'project_update', ?, 0)",
+                       (json.dumps({"issue_id": "update:batch:project-1", "lines": {"OPS-1": "Done."}}),))
+            for name, state, started in (("plan", "pending", False), ("plan-started", "pending", True), ("plan-failed", "failed", True)):
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state, attempts) VALUES (?, 'comment', ?, 0, ?, 1)",
+                           (name, json.dumps({"issue_id": "issue-1", "task_id": "task-1", "write_started": started,
+                                              "native_plan_section": {"steps": []}, "body": "**Plan and progress**"}), state))
         insert("held", hold="Retained for explicit reconciliation", worker_step={"run_id": 1}, write_started=True)
         insert("shown", state="sent", worker_step={"run_id": 1}, applied=1)
         insert("note", write_started=False, native_progress=True)  # a worker's own heartbeat note
         before = {name: self.store.outbox_row(name) for name in ("held", "shown", "note")}
         reopened = Store(self.path)
-        for name in ("queued", "uncertain", "timed-out", "repair"):
+        for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed"):
             with self.subTest(row=name):
                 row = reopened.outbox_row(name)
                 self.assertEqual((row["state"], row["payload"]["applied"]), ("sent", 0))
@@ -97,39 +116,9 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual({name: reopened.outbox_row(name) for name in before}, before)
         self.assertEqual([row["id"] for row in reopened.due(200)], ["note"])
         # Settled once: a second open changes nothing.
-        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")]
+        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")]
         again = Store(self.path)
-        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")], settled)
-
-    def test_project_merge_retains_original_activity_and_legacy_evidence_per_member(self):
-        self.bind("issue-1", "task-1")
-        self.bind("issue-2", "task-2")
-        first = {"issue_id": "update:batch:project", "session_id": "batch", "project_id": "project",
-            "resolve": "issue-1", "task_id": "task-1",
-            "lines": {"OPS-1": "Original outcome"}, "line_issues": {"OPS-1": "issue-1"},
-            "requester_sessions": {"issue-1": "session-1"},
-            "requester_activities": {"issue-1": "activity-original"}}
-        self.assertTrue(self.store.queue_project_update(first, due=0, quiet=False))
-        second = {**first, "lines": {"OPS-1": "Updated outcome", "OPS-2": "Independent outcome"},
-            "line_issues": {"OPS-1": "issue-1", "OPS-2": "issue-2"},
-            "requester_sessions": {"issue-1": "session-1", "issue-2": "session-2"},
-            "requester_activities": {"issue-1": "later-activity", "issue-2": "activity-2"}}
-        self.assertTrue(self.store.queue_project_update(second, due=0, quiet=False))
-        row = self.store.project_update("batch", "project")
-        self.assertEqual(row["payload"]["requester_activities"],
-            {"issue-1": "activity-original", "issue-2": "activity-2"})
-        self.assertTrue(self.store.split_project_update(row["id"], row["payload"], 0, {"OPS-1"}))
-        parts = [entry for entry in self.store.pending() if entry["kind"] == "project_update"]
-        self.assertEqual(len(parts), 2)
-        for part in parts:
-            self.assertEqual(part["payload"]["requester_activities"], row["payload"]["requester_activities"])
-        # A legacy member cannot gain a later Activity as replacement authority.
-        legacy = {**first, "session_id": "legacy-batch"}
-        legacy.pop("requester_activities")
-        self.assertTrue(self.store.queue_project_update(legacy, due=0, quiet=False))
-        self.assertTrue(self.store.queue_project_update({**second, "session_id": "legacy-batch"}, due=0, quiet=False))
-        payload = self.store.project_update("legacy-batch", "project")["payload"]
-        self.assertEqual(payload["requester_activities"], {"issue-2": "activity-2"})
+        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")], settled)
 
     def test_concurrent_unbound_stops_preserve_maximum_source_and_its_actor(self):
         barrier = threading.Barrier(4)
@@ -232,8 +221,6 @@ class NativeStoreTests(unittest.TestCase):
         self.assertTrue(self.bind("other-issue", "other-task"))
         self.outbox("old-report", "comment", {"issue_id": "issue-1", "task_id": "old-task"}, attempts=2)
         self.outbox("old-sent", "status", {"issue_id": "issue-1", "task_id": "old-task"}, state="sent", attempts=1)
-        self.outbox("old-batch", "project_update", {"issue_id": "update:project-1", "task_id": "old-task",
-                                                    "line_issues": {"first": "issue-1", "second": "other-issue"}})
         self.outbox("dependent", "comment", {"issue_id": "other-issue", "task_id": "other-task",
                                                "requires_status_id": "old-sent"})
         self.outbox("independent", "comment", {"issue_id": "issue-1", "content_action": True,
@@ -244,7 +231,7 @@ class NativeStoreTests(unittest.TestCase):
         before = {row["id"]: row for row in self.rows("outbox")}
         self.assertTrue(self.replace())
         after = {row["id"]: row for row in self.rows("outbox")}
-        for row_id in ("old-report", "old-sent", "old-batch", "dependent"):
+        for row_id in ("old-report", "old-sent", "dependent"):
             self.assertTrue(after[row_id]["hold_reason"], row_id)
             self.assertEqual({k: v for k, v in after[row_id].items() if k != "hold_reason"},
                              {k: v for k, v in before[row_id].items() if k != "hold_reason"})

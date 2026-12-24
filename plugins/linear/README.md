@@ -282,19 +282,6 @@ what changed, what is next and any blocker or decision needed, using the same re
 body on retry. Workers are told to send a checkpoint only for a milestone a person would act
 on, in a few plain sentences with no logs or commands. They are not periodic heartbeat messages.
 
-**Living plan (legacy).** Workers are no longer told to keep a plan section; the bridge still honours one
-sent the old way. The issue description can end with an agent-owned section headed
-`## Plan and progress (agent)`: a one-line status and a checklist from the acceptance criteria.
-The worker sends the whole section as an ordinary native comment from its own profile (not a
-human checkpoint, so chat subscribers are not pinged) whose first line is that heading. The
-bridge replaces only that trailing section, using the exact current description as the guard,
-and only while the section is still exactly what the bridge last wrote there (or what the same
-outbox row may have written before a lost response). Text above it is never rewritten, and the
-edit is silent. When a person edits or removes the section, adds text below it, or the guarded
-replacement is refused, the bridge stops editing it for that issue and posts each changed update
-as a regular comment instead. A comment from anyone other than the task's own profile is never
-treated as a plan update.
-
 **The session on the issue.** Linear opens no comment thread for the session of a delegated issue
 ("Null for sessions without a comment thread" in its API), so nothing on the issue leads there. When a
 session takes ownership of the work and Linear's signed event shows it has no thread, the plugin posts
@@ -332,8 +319,7 @@ one step per 30 seconds, one per 5 minutes after the first ten, and the same ste
 minutes. Steps are optional work: they never hold up a question, a status or the closing comment. One refused
 while a status write is unsettled, or not yet sent when the work stops or finishes, is dropped. The
 keepalive ("Still on this; nothing is needed from you") covers a session that has shown nothing for most of Linear's stale window. Workers are not
-asked for a note per sub-step, and
-resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
+asked for a note per sub-step (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
 another comment or activity. A checkpoint captured before
 a session opens keeps its original issue-comment identity when the session adopts the work;
@@ -431,9 +417,7 @@ or selecting the latest run. An unreadable earlier attempt cannot win ordering a
 publish stale evidence; unused earlier summaries and metadata remain native history.
 
 Invalid events are retained
-for inspection, without being consumed or repaired. Original held project lines can report separately as their scope
-becomes valid; later same-session updates do not republish completed lines.
-Uncertain started project requests retain their frozen content and identity.
+for inspection, without being consumed or repaired.
 Archived tasks and board archives in this native home are inspected as retained history.
 An archived board is never reopened or linked for execution; a completed outcome stays
 history until a deliberate new increment. Intact unrelated archives do not block new work.
@@ -899,7 +883,8 @@ Settings: `platforms.linear.allowed_users` with the real Linear user IDs. No gat
 so `platforms.linear.enabled` is not needed and Linear work never opens a chat with the agent.
 
 Delegated issues do not report the tool running in their Kanban worker: the plugin makes no `session.info`
-request. A live worker step that an older build left queued is settled unsent when the store opens.
+request. A live worker step, chat reply, project update or plan that an older build left queued is settled
+unsent when the store opens.
 
 A Stop is acknowledged once its outcome is verified, it is durably recorded for work not started yet, or a
 later decision by a person replaced it. An unknown outcome keeps the delivery and its original

@@ -14,7 +14,7 @@ load_plugin()
 from hermes_fleet_linear_plugin import chat
 from hermes_fleet_linear_plugin.transport import NativeContext
 from hermes_fleet_linear_plugin.api import LinearAPI, LinearError
-from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+from hermes_fleet_linear_plugin.bridge import Bridge, SendDeferred
 from hermes_fleet_linear_plugin.store import Store
 
 BODY = '### Current status\n\n- Setup verified.\n\n### Remaining\n\n- [ ] Await replies.\n\n```sh\nprintf "a  b"\n```\n[Evidence](https://example.test/proof)'

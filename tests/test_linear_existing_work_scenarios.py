@@ -536,7 +536,6 @@ connection.close()
         adapter.evidence_text(task)
         adapter.completion_summary(task)
         adapter.issue_comment(task)
-        adapter.comment_text(task_id, "operator", 1, 0)
         adapter.find_comment(task_id, "unrelated", "marker")
         adapter.find_created(f"chat-work:{native.ISSUE}")
         self.assertEqual(self.archive_bytes(database.parent), before)
@@ -623,7 +622,6 @@ connection.close()
         database = Path(native.kb.kanban_db_path(board="default"))
         cases = [("task_runs", "started_at", float("inf"), lambda: adapter.evidence_text(task)),
                  ("task_runs", "ended_at", float("-inf"), lambda: adapter.completion_summary(task)),
-                 ("task_comments", "created_at", float("inf"), lambda: adapter.comment_text(task_id, "operator", 14, 0)),
                  ("task_events", "created_at", float("inf"), lambda: adapter.history(task_id, 0)),
                  ("task_events", "run_id", float("inf"), lambda: adapter.history(task_id, 0)),
                  ("task_events", "run_id", "not-an-integer", lambda: adapter.history(task_id, 0))]

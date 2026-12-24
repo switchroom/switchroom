@@ -19,7 +19,7 @@ from .store import Store
 from . import diag
 
 log = logging.getLogger(diag.LOGGER_NAME)
-SETTINGS = ("identity", "credentials", "states", "team_states", "completion_contracts", "quiet_minutes", "recheck_minutes",
+SETTINGS = ("identity", "credentials", "states", "team_states", "completion_contracts", "recheck_minutes",
             "api_url", "board", "ingress_database", "ingress_profile", "state_database", "tick_seconds", "activation_cutoff_ms",
             "specialist_scope", "workspace_projects", "refusal_message")
 IDENTITY_TTL = 600.0  # seconds a verified credential->actor/workspace binding is reused for reads
@@ -82,10 +82,10 @@ class BoundLinearAPI(LinearAPI):
             yield
         finally:
             for key, value in prior.items(): setattr(self._graphql_permit, key, value)
-    def _permit_specialist_operation(self, issue_ids=None, *, session_id=None, project_id=None):
+    def _permit_specialist_operation(self, issue_ids=None, *, session_id=None):
         values = {"depth": getattr(self._graphql_permit, "depth", 0) + 1}
         for key, value in (("issue_targets", tuple(issue_ids) if issue_ids is not None else None),
-                           ("target_session", session_id), ("target_project", project_id)):
+                           ("target_session", session_id)):
             if value is not None: values[key] = value
         return self._scope(**values)
     def requester_session(self, session_id, *, activity_id=None):
@@ -158,11 +158,8 @@ class BoundLinearAPI(LinearAPI):
                     self.specialist_scope.get("requester_basis") == "agent_session"):
                 targets = getattr(self._graphql_permit, "issue_targets", ())
                 if not targets: raise LinearError("Specialist mutation has no issue authority", retryable=False)
-                project = getattr(self._graphql_permit, "target_project", None)
                 for issue_id in targets:
-                    issue = self._mutation_issue(issue_id)
-                    if project is not None and (issue.get("project") or {}).get("id") != project:
-                        raise LinearError("Project update target changed specialist scope", retryable=False)
+                    self._mutation_issue(issue_id)
                 target_session = getattr(self._graphql_permit, "target_session", None)
                 if target_session is not None and self.agent_session(target_session)["issue"]["id"] not in targets:
                     raise LinearError("Agent Activity target changed specialist scope", retryable=False)
@@ -400,20 +397,6 @@ class BoundLinearAPI(LinearAPI):
                     or projects is not None and project.get("id") not in projects):
                 raise LinearError("Refusal target is not this app's session in scope", retryable=False)
             return super().create_activity(client_id, session_id, content)
-
-    def create_project_update(self, client_id, project_id, body, *, issue_ids=None):
-        if self.specialist_scope is not None:
-            if not isinstance(issue_ids, list) or not issue_ids:
-                raise LinearError("Specialist project update requires its owning issue ids", retryable=False)
-            if not self.specialist_scope.get("all_projects") and project_id not in self.specialist_scope["allowed_project_ids"]:
-                raise LinearError("Linear project is outside configured specialist scope", retryable=False)
-            for issue_id in issue_ids:
-                if (self._mutation_issue(issue_id).get("project") or {}).get("id") != project_id:
-                    raise LinearError("Project update issue is outside configured specialist scope", retryable=False)
-        elif self.identity.get("projects") and project_id not in self.identity["projects"]:
-            raise LinearError("Linear project is outside configured scope", retryable=False)
-        with self._permit_specialist_operation(issue_ids, project_id=project_id):
-            return super().create_project_update(client_id, project_id, body)
 
     def create_issue(self, client_id, team_id, title, *, description=None, project_id=None, parent_id=None,
                      label_ids=None):

@@ -541,10 +541,9 @@ class DurableCloseoutTests(unittest.TestCase):
                 kanban.record_completion(task, 1)
                 with patch.object(bridge_module, 'pr_state', return_value=None):
                     bridge._finished(store.get(ISSUE), event_id=1)
-                pending = store.pending()  # Project batches use their own queue; inspect all captured components.
+                pending = store.pending()
                 status = next(row['payload']['state'] for row in pending if row['kind'] == 'status')
                 self.assertEqual(status, 'done' if done else 'blocked')
-                self.assertEqual(any(row['kind'] == 'project_update' for row in pending), done)
                 response = next(row for row in pending if row['kind'] == 'activity')
                 comments = [row for row in pending if row['kind'] == 'comment'
                             and row['payload'].get('native_outcome_comment')]
