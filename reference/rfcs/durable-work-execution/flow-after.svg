@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 566" width="400" height="566" role="img" aria-label="After: the same work takes the correction, one owner stops before another starts, and the draft is checked before anyone calls it done." font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" fill="none">
+<defs><marker id="flowaftersvg-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#52525b"/></marker></defs>
+<rect x="0.5" y="0.5" width="399" height="565" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
+<rect x="20" y="18" width="158" height="22" rx="11" fill="#f4f4f5"/><text x="32" y="33" font-size="12" font-weight="600" fill="#18181b">After · the same draft</text>
+<rect x="20" y="54" width="360" height="78" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+<text x="34" y="75" font-size="13" font-weight="600" fill="#18181b">You assign the launch note and leave</text>
+<text x="34" y="91" font-size="11.5" fill="#52525b">One task starts. You don't activate it.</text>
+<rect x="34" y="101" width="180" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="114" font-size="10.5" font-weight="600" fill="#52525b">Checked in code, 24 Dec 2026</text>
+<path d="M200 136 L200 154" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowaftersvg-ah)"/>
+<text x="210" y="149" font-size="11" fill="#52525b">then, from another chat</text>
+<rect x="20" y="164" width="360" height="78" rx="8" fill="#eaf1fe" stroke="#52525b" stroke-dasharray="5 4"/>
+<text x="34" y="185" font-size="13" font-weight="600" fill="#1466f8">You say &quot;Use Friday instead of Thursday&quot;</text>
+<text x="34" y="201" font-size="11.5" fill="#18181b">The same work changes, on every chat we claim.</text>
+<rect x="34" y="211" width="94" height="18" rx="9" fill="#ffffff" stroke="#52525b" stroke-dasharray="3 3"/><text x="43" y="224" font-size="10.5" font-weight="600" fill="#52525b">Not proven yet</text>
+<path d="M200 246 L200 264" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowaftersvg-ah)"/>
+<text x="210" y="259" font-size="11" fill="#52525b">then</text>
+<rect x="20" y="274" width="360" height="78" rx="8" fill="#eaf1fe" stroke="#52525b" stroke-dasharray="5 4"/>
+<text x="34" y="295" font-size="13" font-weight="600" fill="#1466f8">You ask another specialist to take over</text>
+<text x="34" y="311" font-size="11.5" fill="#18181b">The first one stops before the second one writes.</text>
+<rect x="34" y="321" width="94" height="18" rx="9" fill="#ffffff" stroke="#52525b" stroke-dasharray="3 3"/><text x="43" y="334" font-size="10.5" font-weight="600" fill="#52525b">Not proven yet</text>
+<path d="M200 356 L200 374" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowaftersvg-ah)"/>
+<text x="210" y="369" font-size="11" fill="#52525b">later</text>
+<rect x="20" y="384" width="360" height="93" rx="8" fill="#eaf1fe" stroke="#52525b" stroke-dasharray="5 4"/>
+<text x="34" y="405" font-size="13" font-weight="600" fill="#1466f8">The issue says Done</text>
+<text x="34" y="421" font-size="11.5" fill="#18181b">Someone who didn't do the work opened the draft and found</text>
+<text x="34" y="436" font-size="11.5" fill="#18181b">Friday.</text>
+<rect x="34" y="446" width="94" height="18" rx="9" fill="#ffffff" stroke="#52525b" stroke-dasharray="3 3"/><text x="43" y="459" font-size="10.5" font-weight="600" fill="#52525b">Not proven yet</text>
+<path d="M200 481 L200 499" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowaftersvg-ah)"/>
+<text x="210" y="494" font-size="11" fill="#52525b">so</text>
+<rect x="20" y="509" width="360" height="39" rx="8" fill="#f0fff4" stroke="#9ae6b4"/>
+<text x="34" y="530" font-size="13" font-weight="600" fill="#1c4532">You come back to a result you can check</text>
+</svg>

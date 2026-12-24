@@ -1,0 +1,62 @@
+{
+  "diagrams": [
+    {
+      "file": "flow-today.svg",
+      "title": "Today · leaving a draft with an agent",
+      "alt": "Today: one task starts from an assignment, but the correction, the handover and the finished draft all come back to the principal to check.",
+      "items": [
+        { "box": "You assign the launch note and leave", "text": "One task starts. You don't activate it.", "proof": "code", "date": "24 Dec 2026" },
+        { "arrow": "then, from another chat" },
+        { "box": "You say \"Use Friday instead of Thursday\"", "text": "No passing run in a real chat app is recorded.", "style": "problem", "proof": "unproven" },
+        { "arrow": "then" },
+        { "box": "You ask another specialist to take over", "text": "It refuses. Pausing the first one is your job.", "style": "problem", "proof": "code", "date": "24 Dec 2026" },
+        { "arrow": "later" },
+        { "box": "The issue says Done", "text": "The closing note is the worker's own. The draft isn't read back.", "style": "problem", "proof": "code", "date": "24 Dec 2026" },
+        { "arrow": "so" },
+        { "box": "You open the draft yourself to find out", "style": "problem" }
+      ]
+    },
+    {
+      "file": "flow-after.svg",
+      "title": "After · the same draft",
+      "alt": "After: the same work takes the correction, one owner stops before another starts, and the draft is checked before anyone calls it done.",
+      "items": [
+        { "box": "You assign the launch note and leave", "text": "One task starts. You don't activate it.", "proof": "code", "date": "24 Dec 2026" },
+        { "arrow": "then, from another chat" },
+        { "box": "You say \"Use Friday instead of Thursday\"", "text": "The same work changes, on every chat we claim.", "style": "change", "proof": "unproven" },
+        { "arrow": "then" },
+        { "box": "You ask another specialist to take over", "text": "The first one stops before the second one writes.", "style": "change", "proof": "unproven" },
+        { "arrow": "later" },
+        { "box": "The issue says Done", "text": "Someone who didn't do the work opened the draft and found Friday.", "style": "change", "proof": "unproven" },
+        { "arrow": "so" },
+        { "box": "You come back to a result you can check", "style": "good" }
+      ]
+    },
+    {
+      "file": "rfc-stops.svg",
+      "title": "This RFC, on the job's three moments",
+      "alt": "This RFC on the three moments of the job: leaving the work, changing or stopping it, and coming back to it.",
+      "items": [
+        { "heading": "1 · Leave it" },
+        { "box": "An assignment or a chat request starts one task", "text": "Merged, off in the bare image.", "proof": "code", "date": "24 Dec 2026" },
+        { "heading": "2 · Change it, hand it over or stop it" },
+        { "box": "The same work follows you across chats", "text": "Private trial, after the disposable run passes.", "style": "change", "proof": "unproven" },
+        { "heading": "3 · Come back" },
+        { "box": "The issue matches the draft", "text": "Private trial. A fresh reviewer opens the draft.", "style": "change", "proof": "unproven" }
+      ]
+    },
+    {
+      "file": "vision-goes.svg",
+      "title": "The vision, on the same three moments",
+      "alt": "The product vision on the same three moments. Nothing here has a date, a size or an RFC.",
+      "items": [
+        { "heading": "1 · Leave it" },
+        { "box": "Trusted unsupervised turns, scored", "text": "The share of turns you didn't sit through that needed no rescue.", "style": "quiet", "proof": "vision" },
+        { "heading": "2 · Change it, hand it over or stop it" },
+        { "box": "Telegram, Slack and Desktop all work", "text": "A move or restart keeps identity, tools and sessions.", "style": "quiet", "proof": "vision" },
+        { "heading": "3 · Come back" },
+        { "box": "Every active issue readable on its own", "text": "Owner, latest checkpoint and next action, across projects.", "style": "quiet", "proof": "vision" }
+      ]
+    }
+  ]
+}
