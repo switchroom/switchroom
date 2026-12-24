@@ -297,7 +297,8 @@ def _current(bridge: Any, note: dict[str, Any], work: dict[str, Any]) -> bool:
             return False
     else:
         events = adapter.history(task.id, 0)
-        if (task.id != note["task_id"] or task.status == "archived" or bridge._held_by(adapter, task.id, events)[0] == "stop"
+        if (task.id != note["task_id"] or task.status == "archived"
+                or bridge._held_by(adapter, task.id, events, note["issue_id"])[0] == "stop"
                 or any(event.id > note["event_id"] and event.kind in NATIVE_PHASE_EVENTS for event in events)):
             return False
     issue = bridge._effect_issue(note["issue_id"])

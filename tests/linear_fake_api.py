@@ -102,7 +102,6 @@ class FakeLinear:
         self.history: dict[str, list[dict]] = {}  # IssueHistory, oldest first
         self.comments: list[dict] = []
         self.activities: list[dict] = []
-        self.project_updates: list[dict] = []
         self.ids: set[str] = set()
         self.sessions: dict[str, str] = {}
         self.requests: list[str] = []
@@ -246,8 +245,7 @@ class FakeLinear:
             self.record_history(issue["id"], SELF, before, issue)
             return 200, {"data": {"issueUpdate": {"success": True, "issue": json.loads(json.dumps(issue))}}}
         for mutation, store, entity in (("commentCreate", self.comments, "Comment"),
-                                        ("agentActivityCreate", self.activities, "AgentActivity"),
-                                        ("projectUpdateCreate", self.project_updates, "ProjectUpdate")):
+                                        ("agentActivityCreate", self.activities, "AgentActivity")):
             if mutation in query:
                 fields = dict(variables["input"])
                 if not canonical_uuid4(fields.get("id")):
@@ -402,3 +400,23 @@ def contract_delivery():
     load_plugin()
     from hermes_fleet_linear_plugin.bridge import Bridge
     return patch.object(Bridge, "_deliver_contract", Bridge.deliver_contract_real)
+
+
+def put_work(store, issue_id, origin, owner_ref, *, task_id=None, project_id=None, last_updated_at=0.0):
+    """A work record no current code writes: unbound, or of a retired kind."""
+    with store._tx() as db:
+        db.execute("INSERT OR IGNORE INTO work (issue_id,origin,owner_ref,task_id,project_id,last_updated_at) VALUES (?,?,?,?,?,?)",
+                   (issue_id, origin, owner_ref, task_id, project_id, last_updated_at))
+
+
+def add_checkpoint(kb, conn, task_id, author, body):
+    """A checkpoint as this plugin stores it: Core's own comment, marked in the plugin's table (checkpoints.write)."""
+    import uuid
+    from hermes_fleet_linear_plugin import checkpoints
+    with kb.write_txn(conn):
+        conn.execute(checkpoints.TABLE_SCHEMA)
+        comment = kb.add_comment(conn, task_id, author, body)
+        event = conn.execute("SELECT MAX(id) FROM task_events WHERE task_id=? AND kind='commented'", (task_id,)).fetchone()[0]
+        conn.execute(f"INSERT INTO {checkpoints.TABLE} (id, task_id, comment_id, event_id, created_at) "
+                     "SELECT ?,?,id,?,created_at FROM task_comments WHERE id=?", (str(uuid.uuid4()), task_id, event, comment))
+    return comment

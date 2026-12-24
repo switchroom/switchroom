@@ -10,8 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_linear_delegation_entry_scenarios as entry_scenarios
-import test_linear_intake_scenarios as intake_scenarios
-from test_linear_intake_scenarios import CORE, ISSUE
+from test_linear_delegation_entry_scenarios import CORE, ISSUE
 from hermes_fleet_linear_plugin import diag, presence
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
 from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED
@@ -36,9 +35,9 @@ def signed_session(session_id, **fields):
 
 
 @unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
-class VisibleSession(intake_scenarios.IntakeScenarios):
+class VisibleSession(entry_scenarios.DelegationEntryScenarios):
     # The scenarios these fixtures come from run in their own modules.
-    for _name in [name for base in intake_scenarios.IntakeScenarios.__mro__ for name in vars(base) if name.startswith("test_")]:
+    for _name in [name for base in entry_scenarios.DelegationEntryScenarios.__mro__ for name in vars(base) if name.startswith("test_")]:
         locals()[_name] = None
 
     def threadless(self, session_id="session-1", **fields):
@@ -330,6 +329,52 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
         self.assertEqual(self.board.get(task_id).status, "triage")
         self.assertEqual(self.activities("session-1")[-1][1], NOTE_STOPPED)
 
+    async def test_a_stop_the_previous_version_left_only_in_the_store_still_holds(self):
+        await self.stop_left_in_the_store()
+
+    async def test_so_does_one_whose_first_try_failed(self):
+        await self.stop_left_in_the_store(retried=True)
+
+    async def stop_left_in_the_store(self, retried=False):
+        """Before 24 December a Stop on work in triage was acknowledged and recorded here, with nothing on the board."""
+        task_id = await self.started()
+        self.block(task_id, "Which colour?")
+        await self.ingest(self.prompt("session-1", "answer-1", "Blue"))
+        with self.board.conn() as conn:
+            kb.claim_task(conn, task_id, claimer="native-test-worker")
+        self.block(task_id, "Which font?")
+        time.sleep(1.1)  # as above
+        before = time.time()
+        event = self.prompt("session-1", "stop-1", "Stop", signal="stop")
+        if retried:
+            with patch.object(self.bridge, "handle_webhook", return_value=False), self.assertRaises(LinearError):
+                await self.ingest(event)
+        with patch.object(type(self.board), "comment", return_value=0):
+            self.assertTrue(self.bridge.handle_webhook(event))
+        saved = self.bridge.store.native_intent(f"stop:{ISSUE}:stop-1")
+        self.assertEqual((saved["state"], saved["payload"]["expected_event_id"] is None), ("applied", retried))
+        self.assertFalse([body for body in self.comments(task_id) if "stopped by" in body])
+        self.bridge = Bridge(Store(self.bridge.store.path), self.authority.api(scope=None), self.board, profile="default")
+        self.bridge.profile_home, self.bridge.native_ingress = self.home, None
+        await self.ingest(self.prompt("session-1", "answer-2", "Serif"))
+        self.assertEqual(self.board.get(task_id).status, "triage")
+        self.assertEqual(self.activities("session-1")[-1][1], NOTE_STOPPED)
+        # Delegating it before the Stop decides nothing; delegating it again after the Stop resumes it.
+        await self.ingest(self.delegation("session-2", at=before - 0.5))
+        self.assertEqual(self.board.get(task_id).status, "triage")
+        await self.ingest(self.delegation("session-3", at=time.time() + 2))
+        self.assertEqual((self.board.get(task_id).status, self.tasks()), ("ready", [task_id]))
+        # That Stop is spent: the next question is answered as usual, even if all of it fell in the Stop's second.
+        stopped = self.board.history(task_id, 0)[-1].id - 1
+        with self.board.conn() as conn:
+            kb.claim_task(conn, task_id, claimer="native-test-worker")
+        self.block(task_id, "Which size?")
+        with self.board.conn() as conn, kb.write_txn(conn):
+            conn.execute("UPDATE task_events SET created_at=? WHERE task_id=? AND id>?",
+                         (int(event["webhookTimestamp"] // 1000), task_id, stopped))
+        await self.ingest(self.prompt("session-3", "answer-3", "Large"))
+        self.assertEqual(self.board.get(task_id).status, "ready")
+
     async def test_a_technical_problem_that_repeats_still_goes_to_an_operator(self):
         task_id = await self.started()
         with self.board.conn() as conn:
@@ -458,27 +503,11 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
         from hermes_fleet_linear_plugin import register
         seen = []
         with patch.object(PluginContext, "register_hook", lambda self, name, call: seen.append(name)), \
-                patch("hermes_fleet_linear_plugin.native_input.register_platform"):
+                patch.object(PluginContext, "get_config", lambda self, key, default=None: True if key == "enabled" else default):
             register(PluginContext(PluginManifest(name="linear", source="user", kind="standalone"),
                                    PluginManager(scope_key=str(self.home))))
         self.assertIn("on_tool_start", VALID_HOOKS)
         self.assertEqual(seen.count("on_tool_start"), 1)
-
-
-@unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
-class VisibleSessionWithTheChatOn(entry_scenarios.DelegationEntryScenarios):
-    for _name in [name for name in vars(entry_scenarios.DelegationEntryScenarios) if name.startswith("test_")]:
-        locals()[_name] = None
-
-    async def test_the_conversation_path_posts_the_same_one_link(self):
-        event = self.session_event("session-1")
-        event["agentSession"] = {**signed_session("session-1"), **event["agentSession"]}
-        await self.ingest(event)
-        await self.ingest(event)
-        self.reconcile()
-        presence.deliver(self.bridge)
-        self.assertEqual([c["body"] for c in self.authority.comment_records.values() if "/agent-session/" in c["body"]],
-                         [presence.link_note(page("session-1"))])
 
 
 class Phrases(unittest.TestCase):

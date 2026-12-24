@@ -578,19 +578,6 @@ class LinearAPI:
         self._priority.level = level if previous is None else max(previous, level, key=PRIORITIES.index)
         try: yield
         finally: self._priority.level = previous
-    @contextmanager
-    def optional_work(self):
-        """Cap every request in disposable work, even inside essential authorization helpers."""
-        previous = getattr(self._priority, "optional_work", False)
-        self._priority.optional_work = True
-        try:
-            if self.clock() < self._pause_state():
-                raise RateLimited(self.paused_until)
-            self._admit("query OptionalWorkBudget")
-            yield
-        finally:
-            self._priority.optional_work = previous
-
     def budget_remaining(self) -> tuple[float, float]:
         """(lowest remaining fraction across Linear's hourly budgets, when that budget resets)."""
         now, fraction, reset = self.clock(), 1.0, 0.0
@@ -600,8 +587,7 @@ class LinearAPI:
                 fraction, reset = remaining / limit, until
         return fraction, reset
     def _admit(self, query: str) -> None:
-        level = ("optional" if getattr(self._priority, "optional_work", False)
-                 else getattr(self._priority, "level", None) or "normal")
+        level = getattr(self._priority, "level", None) or "normal"
         fraction, reset = self.budget_remaining()
         mutation = query.lstrip().startswith("mutation")
         if (level == "optional" and fraction < OPTIONAL_FLOOR) or (
@@ -935,9 +921,8 @@ class LinearAPI:
         _require_mutation_success(data, "issueUpdate")
         issue = data["issueUpdate"].get("issue")
         return issue if isinstance(issue, dict) else None
-    def replace_description(self, issue_id: str, expected: str, body: str, *, current: dict[str, Any] | None = None) -> None:
-        """``current`` is the caller's authoritative read of this issue, when it already made one."""
-        current = current if current is not None else self.issue(issue_id)
+    def replace_description(self, issue_id: str, expected: str, body: str) -> None:
+        current = self.issue(issue_id)
         if current.get("id") != issue_id:
             raise LinearError("Description target could not be verified", retryable=False)
         if markdown_matches(current.get("description"), body):
@@ -995,74 +980,6 @@ class LinearAPI:
         raise LinearError("Agent Session authorization requires a bound specialist client", retryable=False)
     def agent_activity(self, activity_id: str, session_id: str) -> dict[str, Any]:
         raise LinearError("Agent Activity authorization requires a bound specialist client", retryable=False)
-    def outbound_activity(self, activity_id: str, session_id: str, issue_id: str) -> dict[str, Any] | None:
-        """Read only an activity authored by this app, for uncertain conversation settlement."""
-        session = self.agent_session(session_id)
-        if session["issue"]["id"] != issue_id:
-            raise LinearError("Outbound activity session changed its issue", retryable=False)
-        query = ("query OutboundAgentActivity($id: String!) { agentActivity(id: $id) { id user { id } "
-                 "agentSession { id } content { __typename ... on AgentActivityResponseContent { body } "
-                 "... on AgentActivityThoughtContent { body } ... on AgentActivityElicitationContent { body } "
-                 "... on AgentActivityActionContent { action parameter result } "
-                 "... on AgentActivityErrorContent { body } } } }")
-        try:
-            with self.expected_missing():
-                data = self.graphql(query, {"id": activity_id})
-        except LinearError as exc:
-            errors = exc.errors
-            if (isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], dict)
-                    and errors[0].get("message") == "Entity not found: AgentActivity"
-                    and (errors[0].get("extensions") or {}).get("code") == "INPUT_ERROR"):
-                return None
-            raise
-        if "agentActivity" not in data:
-            raise LinearError("Outbound activity readback is incomplete")
-        activity = data["agentActivity"]
-        if activity is None:
-            return None
-        if (not isinstance(activity, dict) or activity.get("id") != activity_id or
-                (activity.get("user") or {}).get("id") != self.viewer_id() or
-                (activity.get("agentSession") or {}).get("id") != session_id):
-            raise LinearError("Outbound activity identity does not match this app and session", retryable=False)
-        content = activity.get("content") or {}
-        if content.get("__typename") == "AgentActivityActionContent":
-            if not all(isinstance(content.get(key), str) for key in ("action", "parameter")):
-                raise LinearError("Outbound action content could not be verified", retryable=False)
-            return {"type": "action", "action": content["action"], "parameter": content["parameter"],
-                    **({"result": content["result"]} if content.get("result") is not None else {})}
-        kind = {"AgentActivityResponseContent": "response", "AgentActivityThoughtContent": "thought",
-                "AgentActivityElicitationContent": "elicitation", "AgentActivityErrorContent": "error"}.get(content.get("__typename"))
-        if kind is None or not isinstance(content.get("body"), str):
-            raise LinearError("Outbound conversation content could not be verified", retryable=False)
-        return {"type": kind, "body": content["body"]}
-
-    def question_precedes_answer(self, question_id: str, answer_id: str, session_id: str, actor_id: str, *,
-                                 question_actor_id: str | None = None) -> bool:
-        """Compare the provider's immutable creation times for these exact two activities."""
-        from datetime import datetime
-        self.agent_session(session_id)
-        fields = "{ id createdAt user { id } agentSession { id } }"
-        data = self.graphql("query AgentAnswerChronology($question: String!, $answer: String!) { "
-            "question: agentActivity(id: $question) " + fields +
-            " answer: agentActivity(id: $answer) " + fields + " }",
-            {"question": question_id, "answer": answer_id})
-        stamps = []
-        for label, identity, actor in (("question", question_id, question_actor_id or self.viewer_id()),
-                                       ("answer", answer_id, actor_id)):
-            activity = data.get(label)
-            if (not isinstance(activity, dict) or activity.get("id") != identity or
-                    (activity.get("user") or {}).get("id") != actor or
-                    (activity.get("agentSession") or {}).get("id") != session_id):
-                raise LinearError("Linear question/answer chronology could not be verified")
-            try:
-                stamp = datetime.fromisoformat(activity["createdAt"].replace("Z", "+00:00"))
-                if stamp.tzinfo is None:
-                    raise ValueError("missing timezone")
-            except (KeyError, TypeError, AttributeError, ValueError):
-                raise LinearError("Linear question/answer creation time is unavailable") from None
-            stamps.append(stamp)
-        return stamps[0] < stamps[1]
-
     def create_comment(self, client_id: str, issue_id: str, body: str) -> bool:
         """Create the comment under ``client_id``, confirming its issue and body from the create's own response
         (HF-924: no readback request). True when the caller must read it back: a comment with this id already
@@ -1099,13 +1016,6 @@ class LinearAPI:
             if signal_metadata is not None:
                 fields["signalMetadata"] = signal_metadata
         self._create("agentActivityCreate", "AgentActivityCreateInput", fields)
-    def create_project_update(self, client_id: str, project_id: str, body: str, *,
-                              issue_ids: list[str] | None = None) -> None:
-        # Agent updates report finished issues without Linear's automatic project-progress diff,
-        # which reads as "Status: Backlog, 0% -> 100%" beside them. Health is left to Linear and the
-        # people who set it, so an agent update never overrides a human "at risk".
-        self._create("projectUpdateCreate", "ProjectUpdateCreateInput",
-                     {"id": client_id, "projectId": project_id, "body": body, "isDiffHidden": True})
     def create_issue(self, client_id: str, team_id: str, title: str, *, description: str | None = None,
                      project_id: str | None = None, parent_id: str | None = None,
                      label_ids: list[str] | None = None) -> dict[str, Any]:

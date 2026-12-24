@@ -49,11 +49,6 @@ class NativeRuntimeFixture(unittest.IsolatedAsyncioTestCase):
     """Driven by a seam's own ``asyncSetUp``; it defines no tests."""
 
     async def asyncSetUp(self):
-        # The real gateway.run was never loaded. The guarded input proof may have loaded its
-        # stand-in (scripts/run-linear-input-scenarios.py), which holds only stock constants.
-        loaded = sys.modules.get("gateway.run")
-        self.assertTrue(loaded is None or getattr(loaded, "__linear_seam_stand_in__", False),
-                        "the real gateway.run was imported")
         self.assertNotIn("run_agent", sys.modules)
         from gateway.config import GatewayConfig, Platform
         from gateway.run_busy import GatewayBusySessionMixin

@@ -63,7 +63,7 @@ class RetryQuotaScenarios(unittest.TestCase):
         fixture = events.EventDataScenarios()
         # A checkpoint writes an issue comment, so its capture first proves the task's scope with a Linear read
         # (an event that writes nothing, like this session-less link's heartbeat note, needs no read at all).
-        with fixture.event_case("checkpoint", {"body": "Current progress", "request_id": "quota-checkpoint"},
+        with fixture.event_case("checkpoint", {"body": "Current progress"},
                                 invalid=False) as case:
             self.mark_issue(case)
             original = case.reporter._native_effect_task
@@ -146,28 +146,6 @@ class RetryQuotaScenarios(unittest.TestCase):
                     intent = case.reporter.store.native_intent(f"stop:{native.ISSUE}:{request}")
                     self.assertNotIn(intent["state"], ("applied", "reconcile"))
                     self.assertEqual(case.database.read_bytes(), case.committed)
-
-    def test_final_project_mutation_guard_quota_is_not_a_scoped_deferral(self):
-        fixture = events.EventDataScenarios()
-        with fixture.event_case("heartbeat", {}, invalid=False) as case:
-            self.mark_issue(case)
-            case.reporter.project_update("quota-batch", "proj-1", "OPS-1", "Verified original outcome",
-                                         quiet=False, issue_id=native.ISSUE)
-            row = next(row for row in case.reporter.store.pending() if row["kind"] == "project_update")
-            before = row["payload"]
-            scope = case.reporter._require_outbox_native_scope
-            def guarded(*args, **kwargs):
-                case.remote.rate_limited_until = case.clock() + 60
-                return scope(*args, **kwargs)
-            with patch.object(case.reporter, "_require_outbox_native_scope", side_effect=guarded):
-                with self.assertRaises(RateLimited):
-                    case.reporter._mutate_outbox(row["id"], lambda: case.reporter.api.graphql(
-                        "mutation Create($input: ProjectUpdateCreateInput!) { projectUpdateCreate(input: $input) { success } }",
-                        {"input": {"id": row["id"], "projectId": "proj-1", "body": "Must not publish"}}))
-            self.assertEqual(case.remote.project_updates, [])
-            self.assertEqual(case.reporter.store.outbox_row(row["id"])["payload"], before)
-            self.assertEqual(case.database.read_bytes(), case.committed)
-
 
 if __name__ == "__main__":
     unittest.main()

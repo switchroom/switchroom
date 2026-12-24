@@ -9,12 +9,12 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from linear_fake_api import load_plugin, Clock, FakeLinear, SELF, OTHER
+from linear_fake_api import load_plugin, Clock, FakeLinear, SELF, OTHER, put_work
 load_plugin()
 from hermes_fleet_linear_plugin import chat
 from hermes_fleet_linear_plugin.transport import NativeContext
 from hermes_fleet_linear_plugin.api import LinearAPI, LinearError
-from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+from hermes_fleet_linear_plugin.bridge import Bridge
 from hermes_fleet_linear_plugin.store import Store
 
 BODY = '### Current status\n\n- Setup verified.\n\n### Remaining\n\n- [ ] Await replies.\n\n```sh\nprintf "a  b"\n```\n[Evidence](https://example.test/proof)'
@@ -79,7 +79,7 @@ class ContentActionTests(unittest.TestCase):
         self.remote.add_issue('issue-1', 'ABC-1', project=None)
         self.remote.set_delegate('issue-1', {'id': SELF})
         self.store = Store(self.path)
-        self.store.put('issue-1', 'chat', 'chat')
+        put_work(self.store, 'issue-1', 'chat', 'chat')
         self.api = LinearAPI(lambda: 'synthetic', endpoint=self.remote.url)
         self.bridge = Bridge(self.store, self.api, SimpleNamespace(), profile='alpha', clock=self.clock)
         self.bridge.profile_home = Path(tmp.name)
@@ -783,7 +783,7 @@ class ContentActionTests(unittest.TestCase):
         self.assertEqual(self.bridge.flush(), 0)
         self.remote.issues['issue-1']['description'] = 'Human edit'
         self.remote.set_delegate('issue-1', OTHER)
-        self.store.put('issue-1', 'chat', 'successor')
+        put_work(self.store, 'issue-1', 'chat', 'successor')
         self.clock.now += 3601
         # HF-917 P3: the retry settles the receipt as superseded by the person's edit (kept, not
         # erased or rewritten), and the issue is not frozen for an operator.

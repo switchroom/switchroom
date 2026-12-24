@@ -1,7 +1,6 @@
 """Durable delivery records do not become a second task ownership system."""
 import json
 import sqlite3
-from contextlib import closing
 import tempfile
 import threading
 import unittest
@@ -9,10 +8,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work
 
 load_plugin()
-from hermes_fleet_linear_plugin import diag
 from hermes_fleet_linear_plugin.store import Store
 
 
@@ -46,8 +44,20 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(step(161), "")
         self.assertTrue(step(220))
 
-    def test_opening_settles_a_retired_live_worker_step_unsent(self):
-        """An older build's delegated-worker step, or the repair one caused, is never sent, reread or waited for."""
+    def test_a_sent_project_update_does_not_reopen_finished_work(self):
+        self.bind()
+        with self.store._tx() as db:
+            db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES ('project', 'project_update', ?, 0, 'sent')",
+                       (json.dumps({"issue_id": "update:batch:project-1", "owner_issue_id": "issue-1", "task_id": "task-1"}),))
+            db.execute("UPDATE work SET closed_at=50 WHERE issue_id='issue-1'")
+            db.execute("DELETE FROM metadata WHERE key='hold-scanned-version'")
+        reopened = Store(self.path)
+        self.assertEqual(reopened.due(200), [])  # Runs the hold scan.
+        self.assertIsNone(reopened.outbox_row("project")["hold_reason"])
+        self.assertEqual(reopened.get("issue-1")["closed_at"], 50)
+
+    def test_opening_settles_what_nothing_sends_any_more(self):
+        """An older build's worker step, the repair one caused or its project update is never sent or waited for."""
         self.bind()
         content = {"type": "action", "action": "Working", "parameter": "in the terminal"}
         def insert(row_id, state="pending", hold=None, **fields):
@@ -61,52 +71,66 @@ class NativeStoreTests(unittest.TestCase):
         insert("timed-out", state="failed", worker_step={"run_id": 1}, write_started=True)
         insert("repair", worker_step_repair=True, lifecycle_repair_of="uncertain", write_started=False,
                content={"type": "elicitation", "body": "Choose a color."})
+        with self.store._tx() as db:
+            db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES ('project', 'project_update', ?, 0)",
+                       (json.dumps({"issue_id": "update:batch:project-1", "lines": {"OPS-1": "Done."}}),))
+            for name, state, started in (("plan", "pending", False), ("plan-started", "pending", True), ("plan-failed", "failed", True)):
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state, attempts) VALUES (?, 'comment', ?, 0, ?, 1)",
+                           (name, json.dumps({"issue_id": "issue-1", "task_id": "task-1", "write_started": started,
+                                              "native_plan_section": {"steps": []}, "body": "**Plan and progress**"}), state))
         insert("held", hold="Retained for explicit reconciliation", worker_step={"run_id": 1}, write_started=True)
         insert("shown", state="sent", worker_step={"run_id": 1}, applied=1)
         insert("note", write_started=False, native_progress=True)  # a worker's own heartbeat note
         before = {name: self.store.outbox_row(name) for name in ("held", "shown", "note")}
         reopened = Store(self.path)
-        for name in ("queued", "uncertain", "timed-out", "repair"):
+        for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed"):
             with self.subTest(row=name):
                 row = reopened.outbox_row(name)
                 self.assertEqual((row["state"], row["payload"]["applied"]), ("sent", 0))
-                self.assertEqual(row["payload"]["outcome_reason"], "retired_live_step")
+                self.assertEqual(row["payload"]["outcome_reason"], "retired")
         self.assertEqual({name: reopened.outbox_row(name) for name in before}, before)
         self.assertEqual([row["id"] for row in reopened.due(200)], ["note"])
         # Settled once: a second open changes nothing.
-        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")]
+        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")]
         again = Store(self.path)
-        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair")], settled)
+        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")], settled)
 
-    def test_project_merge_retains_original_activity_and_legacy_evidence_per_member(self):
-        self.bind("issue-1", "task-1")
-        self.bind("issue-2", "task-2")
-        first = {"issue_id": "update:batch:project", "session_id": "batch", "project_id": "project",
-            "resolve": "issue-1", "task_id": "task-1",
-            "lines": {"OPS-1": "Original outcome"}, "line_issues": {"OPS-1": "issue-1"},
-            "requester_sessions": {"issue-1": "session-1"},
-            "requester_activities": {"issue-1": "activity-original"}}
-        self.assertTrue(self.store.queue_project_update(first, due=0, quiet=False))
-        second = {**first, "lines": {"OPS-1": "Updated outcome", "OPS-2": "Independent outcome"},
-            "line_issues": {"OPS-1": "issue-1", "OPS-2": "issue-2"},
-            "requester_sessions": {"issue-1": "session-1", "issue-2": "session-2"},
-            "requester_activities": {"issue-1": "later-activity", "issue-2": "activity-2"}}
-        self.assertTrue(self.store.queue_project_update(second, due=0, quiet=False))
-        row = self.store.project_update("batch", "project")
-        self.assertEqual(row["payload"]["requester_activities"],
-            {"issue-1": "activity-original", "issue-2": "activity-2"})
-        self.assertTrue(self.store.split_project_update(row["id"], row["payload"], 0, {"OPS-1"}))
-        parts = [entry for entry in self.store.pending() if entry["kind"] == "project_update"]
-        self.assertEqual(len(parts), 2)
-        for part in parts:
-            self.assertEqual(part["payload"]["requester_activities"], row["payload"]["requester_activities"])
-        # A legacy member cannot gain a later Activity as replacement authority.
-        legacy = {**first, "session_id": "legacy-batch"}
-        legacy.pop("requester_activities")
-        self.assertTrue(self.store.queue_project_update(legacy, due=0, quiet=False))
-        self.assertTrue(self.store.queue_project_update({**second, "session_id": "legacy-batch"}, due=0, quiet=False))
-        payload = self.store.project_update("legacy-batch", "project")["payload"]
-        self.assertEqual(payload["requester_activities"], {"issue-2": "activity-2"})
+    def test_chat_replies_from_an_older_build_stay_history_and_unsent_ones_are_settled(self):
+        """The chat is gone. A reply it sent must not turn into a held delivery: that kept its session from ever
+        counting as answered. One it never sent (a question nobody waits on) is not sent now."""
+        self.bind()
+        def reply(row_id, state, kind="thought", **fields):
+            payload = {"id": row_id, "issue_id": "issue-1", "session_id": "session-1", "native_reply_version": 1,
+                       "content_action": True, "unlinked_content": True, "enqueued_at": 100,
+                       "requester_sessions": {"issue-1": "session-1"}, "content": {"type": kind, "body": "text"}, **fields}
+            with self.store._tx() as db:
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES (?,?,?,?,?)",
+                           (row_id, "activity", json.dumps(payload), 100, state))
+        reply("sent", "sent", write_started=True, applied=1)
+        reply("queued", "pending", "elicitation", write_started=False)
+        reply("gave-up", "failed", "response", write_started=True)
+        reply("answer", "sent", "response", write_started=True, applied=1, enqueued_at=101)
+        reopened = Store(self.path)
+        self.assertEqual(reopened.due(200), [])  # Runs the hold scan too.
+        rows = {name: reopened.outbox_row(name) for name in ("sent", "queued", "gave-up", "answer")}
+        self.assertEqual({row["state"] for row in rows.values()}, {"sent"})
+        self.assertEqual({name for name, row in rows.items() if row["hold_reason"]}, set())
+        self.assertEqual({name for name, row in rows.items() if row["payload"].get("applied") == 0}, {"queued", "gave-up"})
+        self.assertTrue(reopened.session_answered("issue-1", "session-1"))
+
+    def test_a_store_too_old_for_this_version_is_refused_with_one_clear_error(self):
+        for table, column in (("outbox", "hold_reason"), ("work", "closed_at")):
+            with self.subTest(column=column):
+                path = self.path.with_name(f"{column}.db")
+                Store(path)
+                with sqlite3.connect(path) as db:
+                    for kind, name in db.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'index') "
+                                                 "AND sql IS NOT NULL").fetchall():
+                        db.execute(f"DROP {kind} {name}")
+                    db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                db.close()
+                with self.assertRaisesRegex(RuntimeError, f"{table} has no {column}.*previous plugin version once"):
+                    Store(path)
 
     def test_concurrent_unbound_stops_preserve_maximum_source_and_its_actor(self):
         barrier = threading.Barrier(4)
@@ -149,7 +173,7 @@ class NativeStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.native_binding("issue-1", "beta", "default"))
         self.assertIsNone(self.store.native_binding("issue-1", "alpha", "other-board"))
         self.assertEqual(self.store.native_binding("issue-1")["task_id"], "task-1")
-        self.assertTrue(self.store.put("legacy", "chat", "old-conversation"))
+        put_work(self.store, "legacy", "chat", "old-conversation")
         before = self.store.get("legacy")
         self.assertFalse(self.bind("legacy"))
         self.assertEqual(self.store.get("legacy"), before)
@@ -184,8 +208,8 @@ class NativeStoreTests(unittest.TestCase):
         self.assertNotEqual(before, self.store.binding_revision("issue-1"))
 
     def test_explicit_replacement_archives_legacy_history_and_preserves_effect_guards(self):
-        self.assertTrue(self.store.put("issue-1", "kanban_chat", "old-session", task_id="old-task",
-                                       project_id="old-project", last_updated_at=70))
+        put_work(self.store, "issue-1", "kanban_chat", "old-session", task_id="old-task",
+                 project_id="old-project", last_updated_at=70)
         self.outbox("uncertain", "status", {"issue_id": "issue-1", "task_id": "old-task",
                                             "terminal": True, "write_started": True}, state="failed", attempts=3)
         self.outbox("independent", "comment", {"issue_id": "issue-1", "body": "New discussion",
@@ -209,8 +233,6 @@ class NativeStoreTests(unittest.TestCase):
         self.assertTrue(self.bind("other-issue", "other-task"))
         self.outbox("old-report", "comment", {"issue_id": "issue-1", "task_id": "old-task"}, attempts=2)
         self.outbox("old-sent", "status", {"issue_id": "issue-1", "task_id": "old-task"}, state="sent", attempts=1)
-        self.outbox("old-batch", "project_update", {"issue_id": "update:project-1", "task_id": "old-task",
-                                                    "line_issues": {"first": "issue-1", "second": "other-issue"}})
         self.outbox("dependent", "comment", {"issue_id": "other-issue", "task_id": "other-task",
                                                "requires_status_id": "old-sent"})
         self.outbox("independent", "comment", {"issue_id": "issue-1", "content_action": True,
@@ -221,7 +243,7 @@ class NativeStoreTests(unittest.TestCase):
         before = {row["id"]: row for row in self.rows("outbox")}
         self.assertTrue(self.replace())
         after = {row["id"]: row for row in self.rows("outbox")}
-        for row_id in ("old-report", "old-sent", "old-batch", "dependent"):
+        for row_id in ("old-report", "old-sent", "dependent"):
             self.assertTrue(after[row_id]["hold_reason"], row_id)
             self.assertEqual({k: v for k, v in after[row_id].items() if k != "hold_reason"},
                              {k: v for k, v in before[row_id].items() if k != "hold_reason"})
@@ -372,7 +394,7 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.pending()), 1)
 
     def test_unlinked_content_ignores_chat_claims_but_preserves_uncertain_effects(self):
-        self.store.put("legacy", "chat", "original-chat")
+        put_work(self.store, "legacy", "chat", "original-chat")
         before = self.store.get("legacy")
         row = self.store.enqueue("comment", {"issue_id": "legacy", "body": "Status question", "id": "new-comment",
                                              "content_action": True, "unlinked_content": True}, at=101)
@@ -385,51 +407,6 @@ class NativeStoreTests(unittest.TestCase):
         self.assertTrue(self.store.issue_reconciliation_blocked("unlinked"))
         self.assertEqual(self.store.enqueue("description", {"issue_id": "unlinked", "body": "Retry", "id": "edit-2",
                                                             "content_action": True}, at=102), "")
-
-    def test_a_retired_table_dropped_by_another_opener_first_is_not_an_error(self):
-        # Two processes open the same store after a deploy: the other one drops the empty table
-        # after this one saw it but before this one takes the write lock.
-        with sqlite3.connect(self.path) as db:
-            db.execute("CREATE TABLE retirement (task_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, snapshot TEXT NOT NULL)")
-
-        class Racing(sqlite3.Connection):
-            def execute(self, sql, *args):
-                if sql == "BEGIN IMMEDIATE":
-                    with closing(sqlite3.connect(Racing.path)) as other:
-                        other.execute("DROP TABLE IF EXISTS retirement")
-                        other.commit()
-                return super().execute(sql, *args)
-        Racing.path = self.path
-        with closing(sqlite3.connect(self.path, factory=Racing, isolation_level=None)) as db:
-            Store._drop_retired_tables(db)  # no "no such table"
-        with sqlite3.connect(self.path) as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='retirement'").fetchone())
-        Store(self.path)  # and a later open is clean
-
-    def test_opening_drops_empty_retired_tables_and_keeps_one_with_rows(self):
-        with sqlite3.connect(self.path) as db:
-            db.execute("CREATE TABLE retirement (task_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, snapshot TEXT NOT NULL)")
-            db.execute("CREATE TABLE chat_admissions (request_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL)")
-            db.execute("CREATE TABLE chat_stop (id TEXT PRIMARY KEY, issue_id TEXT NOT NULL)")
-            db.execute("INSERT INTO chat_stop VALUES ('stop-1','legacy')")
-        diag.reset()
-        with self.assertLogs(diag.LOGGER_NAME, "WARNING") as logs:
-            Store(self.path)
-        self.assertEqual([line for line in logs.output if "retired_table_kept" in line and "fields=chat_stop" in line],
-                         logs.output)
-        self.assertEqual(len(logs.output), 1)
-        with sqlite3.connect(self.path) as db:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertEqual(db.execute("SELECT * FROM chat_stop").fetchall(), [("stop-1", "legacy")])
-        self.assertIn("chat_stop", tables)
-        self.assertFalse({"retirement", "chat_admissions"} & tables)
-        self.assertIn("specialist_scope_fence", tables)  # a live safety fence, never retired
-        with sqlite3.connect(self.path) as db:
-            db.execute("DELETE FROM chat_stop")
-        Store(self.path)
-        with sqlite3.connect(self.path) as db:
-            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='chat_stop'").fetchone())
-        self.assertTrue(self.bind("legacy"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import Clock, FakeLinear, SELF, load_plugin
+from linear_fake_api import Clock, FakeLinear, SELF, load_plugin, put_work
 from test_linear_specialist_authorization import FakeKanban
 
 plugin = load_plugin()
@@ -276,7 +276,7 @@ class StatusProgressTests(unittest.TestCase):
         for state in ("unlinked", "retained", "blocked", "done"):
             with self.subTest(state=state):
                 if state == "retained":
-                    self.store.put("issue-1", "chat", "old")
+                    put_work(self.store, "issue-1", "chat", "old")
                 elif state in ("blocked", "done"):
                     self.kanban.tasks["task-1"] = SimpleNamespace(id="task-1", status=state, assignee="synthetic",
                         current_run_id=None, title="ABC-1: task", result="", completion_contract=None)

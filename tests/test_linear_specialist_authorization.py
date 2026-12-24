@@ -13,7 +13,6 @@ The separate native bridge scenarios exercise the actual upstream boundary.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 import tempfile
@@ -23,8 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import canonical_uuid4, load_plugin
-from linear_ingress_fixture import IngressStore, Route
+from linear_fake_api import canonical_uuid4, load_plugin, put_work
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin.api import LinearError  # noqa: E402
@@ -133,8 +131,7 @@ class Authority:
             data = {"issue": self.issues.get(variables["id"])}
         elif query.lstrip().startswith("mutation"):
             self.mutations.append(query)
-            field = next((name for name in ("issueUpdate", "commentCreate", "agentActivityCreate",
-                                            "projectUpdateCreate") if name in query), None)
+            field = next((name for name in ("issueUpdate", "commentCreate", "agentActivityCreate") if name in query), None)
             client_id = (variables.get("input") or {}).get("id")
             if field and field.endswith("Create") and not canonical_uuid4(client_id):
                 return 200, {}, json.dumps({"data": None, "errors": [{"message": "Argument Validation Error",
@@ -379,32 +376,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertIsNone(self.store.get(ISSUE))
         self.assertEqual(self.store.pending(), [])
 
-    def test_project_send_refuses_second_lookup_redirect(self):
-        self.seed_kanban_work()
-        other = "issue-other"
-        self.authority.issues[ISSUE] = issue_record(delegate={"id": VIEWER})
-        self.authority.issues[other] = issue_record(id=other, delegate={"id": VIEWER})
-        self.bridge.project_update(SESSION, PROJECT, "OPS-1", "result", issue_id=ISSUE, quiet=False)
-        before = self.store.pending()
-        original = self.api.issue
-        calls = 0
-        def redirected(ref):
-            nonlocal calls
-            if ref == ISSUE:
-                calls += 1
-                if calls == 2:
-                    return original(other)
-            return original(ref)
-        self.api.issue = redirected
-        self.assertEqual(self.bridge.flush(), 0)
-        self.assertEqual(calls, 2)
-        self.assertEqual(self.authority.mutations, [])
-        self.assertFalse(self.store.scope_fenced(ISSUE))
-        self.assertFalse(self.store.scope_fenced(other))
-        self.assertEqual([(r["id"], r["payload"], r["state"]) for r in self.store.pending()],
-                         [(r["id"], r["payload"], r["state"]) for r in before])
-
-
     def test_fenced_native_stop_preserves_binding_and_task(self):
         task_id = self.seed_kanban_work()
         before = self.store.get(ISSUE)
@@ -417,7 +388,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
 
 
     def test_legacy_chat_record_never_uses_a_plugin_stop_controller(self):
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         self.bridge.handle_webhook({**self.session_event("prompted"), "agentActivity": {
             "id": ACTIVITY, "user": {"id": USER}, "signal": "stop"}})
@@ -643,7 +614,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             lambda: self.api.update_issue(ISSUE, {"stateId": "state-progress"}),
             lambda: self.api.create_comment("comment-1", ISSUE, "body"),
             lambda: self.api.create_activity("activity-1", SESSION, {"type": "response", "body": "body"}, issue_id=ISSUE),
-            lambda: self.api.create_project_update("update-1", PROJECT, "body", issue_ids=[ISSUE]),
         )
         for resolved_id in (None, "", " ", "issue-foreign"):
             for index, operation in enumerate(operations):
@@ -940,12 +910,11 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
 
 
     def test_store_refuses_fenced_admissions_without_changing_prior_state(self):
-        self.store.put(ISSUE, "chat", "owner", project_id=PROJECT)
+        put_work(self.store, ISSUE, "chat", "owner", project_id=PROJECT)
         saved = self.store.get(ISSUE)
         pending_id = self.store.enqueue("comment", {"issue_id": ISSUE, "body": "saved"}, at=1)
         pending = self.store.outbox_row(pending_id)
         self.store.fence_scope(ISSUE, "permanent denial", at=2)
-        self.assertFalse(self.store.put(ISSUE, "kanban", SESSION, task_id="task", project_id=PROJECT))
         with self.assertRaises(ValueError):
             self.store.update(ISSUE, owner_ref="changed", last_event_id=9)
         self.assertFalse(self.store.enqueue("status", {"issue_id": ISSUE, "state": "done"}, at=3))
@@ -953,15 +922,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.get(ISSUE), saved)
         self.assertEqual(self.store.outbox_row(pending_id), pending)
         self.assertEqual(len(self.store.pending()), 1)
-
-    def test_batch_ack_refuses_all_rows_if_either_issue_is_fenced(self):
-        other = "issue-other"
-        self.store.fence_scope(other, "permanent denial", at=1)
-        self.assertFalse(self.store.enqueue_many([
-            ("activity", {"issue_id": ISSUE, "session_id": SESSION,
-                          "content": {"type": "thought", "body": "On it"}}),
-            ("status", {"issue_id": other, "state": "in_progress"})], at=2))
-        self.assertEqual(self.store.pending(), [])
 
     def test_native_create_intent_is_durable_before_request_leaves_plugin(self):
         create = self.kanban.create
@@ -1015,8 +975,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             ("status", lambda ident: self.bridge.status(ident, "in_progress"), "enqueue"),
             ("comment", lambda ident: self.bridge.comment(ident, "body"), "enqueue"),
             ("activity", lambda ident: self.bridge.activity(ident, SESSION, "response", "body"), "enqueue"),
-            ("project", lambda ident: self.bridge.project_update(SESSION, PROJECT, ident, "line", issue_id=ident),
-             "queue_project_update"),
         ):
             ident = f"issue-{name}"
             self.authority.issues[ident] = issue_record(id=ident)
@@ -1031,41 +989,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
                     self.assertEqual(self.store.pending(), [])
             finally:
                 setattr(self.store, method, original)
-
-    def test_project_update_merge_refuses_fence_on_either_issue(self):
-        second = "issue-second"
-        first = {"issue_id": "update:session:project", "session_id": SESSION, "project_id": PROJECT,
-                 "resolve": ISSUE, "lines": {"OPS-1": "first"}, "line_issues": {"OPS-1": ISSUE}, "task_id": "task-first"}
-        next_line = {**first, "resolve": second, "lines": {"OPS-2": "second"},
-                     "line_issues": {"OPS-2": second}}
-        for fenced in (ISSUE, second):
-            with self.subTest(fenced=fenced):
-                path = Path(self.tmp.name) / f"{fenced}.db"
-                store = Store(path)
-                store.bind_native(ISSUE, "task-first", "synthetic", "default", owner_ref=SESSION, at=0)
-                store.bind_native(second, "task-second", "synthetic", "default", owner_ref=SESSION, at=0)
-                self.assertTrue(store.queue_project_update(first, due=1, quiet=True))
-                before = store.project_update(SESSION, PROJECT)
-                store.fence_scope(fenced, "permanent denial", at=2)
-                self.assertFalse(store.queue_project_update(next_line, due=3, quiet=True))
-                self.assertEqual(store.project_update(SESSION, PROJECT), before)
-
-    def test_nonmergeable_fenced_aggregate_does_not_refuse_allowed_noop(self):
-        other = "issue-other"
-        task_id = self.seed_kanban_work()
-        self.seed_kanban_work(other)
-        payload = {"issue_id": "update:session:project", "session_id": SESSION,
-                   "project_id": PROJECT, "resolve": ISSUE, "lines": {"OPS-1": "prior"},
-                   "line_issues": {"OPS-1": ISSUE}, "task_id": task_id}
-        self.store.queue_project_update(payload, due=1, quiet=True)
-        row = self.store.project_update(SESSION, PROJECT)
-        self.store.mark_sent(row["id"], True)
-        before = self.store.project_update(SESSION, PROJECT)
-        self.store.fence_scope(ISSUE, "permanent denial", at=2)
-        next_line = {**payload, "resolve": other, "lines": {"OPS-2": "new"},
-                     "line_issues": {"OPS-2": other}}
-        self.assertTrue(self.store.queue_project_update(next_line, due=3, quiet=True))
-        self.assertEqual(self.store.project_update(SESSION, PROJECT), before)
 
     def test_failed_alert_does_not_repeat_after_fence(self):
         task_id = self.seed_kanban_work()
@@ -1143,37 +1066,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.authority.mutations, [])
         self.assertEqual(self.store.outbox_row(row_id)["state"], "pending")
 
-    def test_project_update_resource_rechecks_do_not_delay_fence(self):
-        other = "issue-second"
-        task_id = self.seed_kanban_work()
-        self.seed_kanban_work(other)
-        self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
-        self.authority.issues[other] = issue_record(id=other, identifier="OPS-2", delegate={"id": VIEWER})
-        payload = {"issue_id": "update:session:project", "session_id": SESSION,
-                   "project_id": PROJECT, "resolve": ISSUE,
-                   "lines": {"OPS-1": "first", "OPS-2": "second"},
-                   "line_issues": {"OPS-1": ISSUE, "OPS-2": other}, "task_id": task_id}
-        self.assertTrue(self.store.queue_project_update(payload, due=1, quiet=False))
-        row = self.store.project_update(SESSION, PROJECT)
-        original, completed_during_recheck = self.api._mutation_issue, []
-        worker = None
-        def recheck(ident):
-            nonlocal worker
-            if worker is None:
-                worker = threading.Thread(target=lambda: self.store.fence_scope(
-                    other, "permanent denial", at=2))
-                worker.start()
-                worker.join(0.1)
-                completed_during_recheck.append(not worker.is_alive())
-            return original(ident)
-        self.api._mutation_issue = recheck
-        self.bridge.flush()
-        worker.join(2)
-        self.assertEqual(completed_during_recheck, [True])
-        self.assertTrue(self.store.scope_fenced(other))
-        self.assertEqual(self.store.outbox_row(row["id"])["state"], "pending")
-        self.assertEqual(self.authority.mutations, [])
-
     def test_stop_refuses_task_block_when_fence_precedes_work_update(self):
         task_id = self.seed_kanban_work()
         row = self.store.get(ISSUE)
@@ -1189,7 +1081,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
 
     def test_recovery_preserves_legacy_records_without_prompt_injection(self):
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         self.store.fence_scope(ISSUE, "permanent denial", at=2)
         self.bridge.recover()
@@ -1199,28 +1091,9 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.kanban.creates, [])
 
 
-    def test_fenced_aggregate_blocks_terminal_merge_and_quiet_shift(self):
-        other = "issue-prior"
-        task_id = self.seed_kanban_work()
-        self.seed_kanban_work(other)
-        payload = {"issue_id": "update:session:project", "session_id": SESSION,
-                   "project_id": PROJECT, "resolve": other, "lines": {"OPS-2": "prior"},
-                   "line_issues": {"OPS-2": other}, "task_id": f"task-{other}"}
-        self.store.queue_project_update(payload, due=2, quiet=True)
-        before_work = self.store.get(ISSUE)
-        before_update = self.store.project_update(SESSION, PROJECT)
-        self.store.fence_scope(other, "permanent denial", at=3)
-        self.assertFalse(self.store.finish(ISSUE, [
-            ("status", {"issue_id": ISSUE, "state": "done", "task_id": task_id}),
-            ("project_update", {**payload, "resolve": ISSUE, "task_id": task_id, "lines": {"OPS-1": "done"},
-                                "line_issues": {"OPS-1": ISSUE}})], at=4))
-        self.store.delay_session_updates(SESSION, 50)
-        self.assertEqual(self.store.get(ISSUE), before_work)
-        self.assertEqual(self.store.project_update(SESSION, PROJECT), before_update)
-
     def test_fence_between_content_authorization_and_enqueue_preserves_history(self):
         from hermes_fleet_linear_plugin import chat
-        self.store.put(ISSUE, "chat", "legacy-owner")
+        put_work(self.store, ISSUE, "chat", "legacy-owner")
         before = self.store.get(ISSUE)
         enqueue = self.store.enqueue
         def fenced_enqueue(*args, **kwargs):
@@ -1252,7 +1125,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             with self.subTest(action=action):
                 issue_id = f"{ISSUE}-{action}"
                 self.authority.issues[issue_id] = issue_record(id=issue_id)
-                self.store.put(issue_id, "chat", "legacy-owner", project_id=PROJECT)
+                put_work(self.store, issue_id, "chat", "legacy-owner", project_id=PROJECT)
                 before = self.store.get(issue_id)
                 self.store.fence_scope(issue_id, "permanent denial", at=1.0)
                 pending = self.store.pending()
@@ -1316,7 +1189,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.pending(issue_id), pending)
 
     def test_terminal_capture_refuses_persisted_fence_atomically(self):
-        self.store.put(ISSUE, "chat", "owner", project_id=PROJECT)
+        put_work(self.store, ISSUE, "chat", "owner", project_id=PROJECT)
         before = self.store.get(ISSUE)
         self.store.fence_scope(ISSUE, "permanent denial", at=1.0)
         self.assertFalse(self.store.finish(ISSUE, [("status", {"issue_id": ISSUE, "state": "done"})], at=2.0))
@@ -1355,15 +1228,8 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         comment_id = self.store.enqueue("comment", {"issue_id": ISSUE, "body": "saved evidence", "task_id": task_id}, at=1)
         activity_id = self.store.enqueue("activity", {"issue_id": ISSUE, "session_id": SESSION, "task_id": task_id,
                                                        "content": {"type": "response", "body": "saved"}}, at=1)
-        project_id = self.store.enqueue("project_update", {"issue_id": "update:session:project",
-                                                            "resolve": ISSUE, "project_id": PROJECT, "task_id": task_id,
-                                                            "lines": {"OPS-1": "Done"},
-                                                            "line_issues": {"OPS-1": ISSUE}}, at=1)
-        frozen_payload = self.store.outbox_row(project_id)["payload"]
-        self.assertTrue(self.store.freeze_project_update(project_id, frozen_payload, self.bridge.clock(),
-                                                         "Agent update\n\n- OPS-1: Done", PROJECT))
         original = {row_id: self.store.outbox_row(row_id) for row_id in
-                    (status_id, comment_id, activity_id, project_id)}
+                    (status_id, comment_id, activity_id)}
         self.authority.issues[ISSUE] = issue_record(project={"id": "project-foreign"})
 
         self.bridge.tick()
@@ -1419,8 +1285,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             ("comment", lambda: self.api.create_comment("client-1", ISSUE, "body")),
             ("activity", lambda: self.api.create_activity("client-1", SESSION,
                                                            {"type": "response"}, issue_id=ISSUE)),
-            ("project update", lambda: self.api.create_project_update("client-1", PROJECT, "body",
-                                                                       issue_ids=[ISSUE])),
         ):
             self.authority.issues[ISSUE] = issue_record(project={"id": "project-foreign"})
             self.authority.sessions[SESSION] = {"id": SESSION, "issue": {"id": ISSUE}, "creator": {"id": USER}, "appUser": {"id": VIEWER}}
@@ -1531,7 +1395,6 @@ class SessionRequesterTests(unittest.TestCase):
         self.bridge.handle_webhook(self.session_event())
         self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
         row = self.store.get(ISSUE)
-        setattr(self.kanban, "comment_text", lambda task_id, author, length, event_at: "Checked the Sydney stock file" if length == 29 else "")
         with patch("hermes_fleet_linear_plugin.checkpoints.redact", side_effect=lambda text: text) as redacted:  # Core's own
             self.bridge._task_event(row, SimpleNamespace(id=9, kind="heartbeat", payload={"note": "Reading the stock report"}, created_at=9), "running", {})
         redacted.assert_called_once_with("Reading the stock report")
@@ -1540,10 +1403,9 @@ class SessionRequesterTests(unittest.TestCase):
             id=11, kind="commented", payload={"author": "worker", "len": 29}, created_at=11), "running", {})
         self.assertFalse(any(item["payload"]["content"].get("body") == "Checked the Sydney stock file"
                              for item in self.store.pending() if item["kind"] == "activity"))
+        self.kanban.checkpoint_text = lambda task_id, event_id: "Checked the Sydney stock file" if event_id == 12 else None
         self.bridge._task_event(self.store.get(ISSUE), SimpleNamespace(
-            id=12, kind="checkpoint", payload={"body": "Checked the Sydney stock file",
-                                                 "request_id": "stock-checkpoint-1"}, created_at=12),
-            "running", {})
+            id=12, kind="commented", payload={"author": "worker", "len": 29}, created_at=12), "running", {})
         actions = [item["payload"] for item in self.store.pending()
                    if item["kind"] == "activity" and item["payload"]["content"].get("type") == "action"]
         thoughts = [item["payload"]["content"].get("body") for item in self.store.pending()
@@ -1556,19 +1418,6 @@ class SessionRequesterTests(unittest.TestCase):
         self.assertNotIn("Checked the Sydney stock file", thoughts)
         self.assertEqual([item["payload"]["body"] for item in self.store.pending() if item["kind"] == "comment"
                           and item["payload"].get("native_history_event_id") == 12], ["Checked the Sydney stock file"])
-
-    def test_comment_resolver_uses_core_strip_contract_and_skips_bridge_authors(self):
-        from types import SimpleNamespace
-        from hermes_fleet_linear_plugin.bridge import resolve_comment_body
-        stored = SimpleNamespace(author="worker", body="hello", created_at=20)
-        earlier = SimpleNamespace(author="worker", body="ok", created_at=10)
-        same_len = SimpleNamespace(author="worker", body="abcdef", created_at=10)
-        self.assertEqual(resolve_comment_body([earlier, stored], "worker\n", len("hello\n"), event_at=20), "hello")
-        self.assertEqual(resolve_comment_body([same_len, stored], "worker", len("hello\n"), event_at=20), "hello")
-        self.assertEqual(resolve_comment_body([stored, SimpleNamespace(author="worker", body="hello", created_at=20)], "worker", len("hello"), event_at=20), "")
-        self.assertEqual(resolve_comment_body([stored], "linear", len("hello"), event_at=20), "")
-        marked = SimpleNamespace(author="linear:abc", body="Keep this instruction", created_at=20)
-        self.assertEqual(resolve_comment_body([marked], "linear:abc", len("Keep this instruction"), event_at=20), "")
 
     def test_foreign_requester_cannot_use_allowed_author_or_poison_issue(self):
         self.authority.issues[ISSUE] = issue_record(delegate={"id": VIEWER})
@@ -1683,7 +1532,7 @@ class SessionRequesterTests(unittest.TestCase):
         bridge = Bridge(Store(self.store.path), self.authority.api(scope={**SCOPE, "requester_basis": "agent_session"}),
                         self.kanban, profile="synthetic")
         self.assertGreater(bridge.flush(), 0)
-        self.assertEqual(len(self.authority.mutations), 4)
+        self.assertEqual(len(self.authority.mutations), 3)
         self.assertEqual(sum('commentCreate' in query for query in self.authority.mutations), 1)
         self.assertEqual(sum('agentActivityCreate' in query for query in self.authority.mutations), 1)
         comment = next(iter(self.authority.comment_records.values()))
@@ -1836,30 +1685,6 @@ class SessionRequesterTests(unittest.TestCase):
         self.assertEqual(self.authority.mutations, [])
         self.assertEqual(len(attempts), 1, 'must recheck actual target session after credential refresh')
 
-    def test_direct_project_target_retry(self):
-        self.api = self.authority.api(scope={'all_teams': True, 'all_projects': True, 'allowed_requester_ids': [USER], 'requester_basis': 'agent_session'})
-        self.bridge = Bridge(self.store, self.api, self.kanban, profile='synthetic')
-        self.bridge.handle_webhook(self.session_event())
-        self.authority.mutations.clear()
-        original = self.api.transport
-        attempts = []
-        def provider(): return 'synthetic'
-        provider.invalidate = lambda: None
-        self.api.token = provider
-        def transport(url, body, headers):
-            query = json.loads(body)['query']
-            if query.lstrip().startswith('mutation'):
-                attempts.append(query)
-                if len(attempts) == 1:
-                    self.authority.issues[ISSUE]['project'] = {'id': 'other-project'}
-                    return 401, {}, b'{}'
-            return original(url, body, headers)
-        self.api.transport = transport
-        with self.assertRaises(LinearError):
-            self.api.create_project_update('client', PROJECT, 'must not deliver', issue_ids=[ISSUE])
-        self.assertEqual(self.authority.mutations, [])
-        self.assertEqual(len(attempts), 1, 'must recheck membership of actual target project after credential refresh')
-
     def test_native_binding_cannot_be_replaced_during_terminal_credentials(self):
         self.bridge.handle_webhook(self.session_event())
         task = self.kanban.tasks["task-1"]
@@ -1877,22 +1702,6 @@ class SessionRequesterTests(unittest.TestCase):
         self.bridge.flush()
         self.assertEqual(changed, [False])
         self.assertEqual(self.store.get(ISSUE), before)
-
-
-    def test_coalesced_project_update_cannot_replace_original_requester_binding(self):
-        self.bridge.handle_webhook(self.session_event())
-        self.bridge.project_update("shared-batch", PROJECT, "OPS-1", "original line", quiet=False, issue_id=ISSUE)
-        with self.assertRaises(ValueError):
-            self.store.update(ISSUE, owner_ref="successor-session")
-        self.bridge.project_update("shared-batch", PROJECT, "OPS-RENAMED", "same worker line", quiet=False, issue_id=ISSUE)
-        batches = [r["payload"] for r in self.store.pending() if r["kind"] == "project_update"]
-        self.assertEqual(len(batches), 1)
-        self.assertEqual(batches[0]["requester_sessions"], {ISSUE: SESSION})
-        self.authority.sessions[SESSION]["creator"] = {"id": "foreign"}
-        self.authority.mutations.clear()
-        self.bridge.flush()
-        self.assertEqual(self.authority.mutations, [])
-
 
 
     def test_stopped_native_task_followup_never_resumes_or_creates_execution(self):
@@ -1947,112 +1756,6 @@ class SessionRequesterTests(unittest.TestCase):
                     self.assertEqual(len(attempts), int(boundary == "401"))
                     self.assertEqual(self.authority.mutations, [])
                     self.assertTrue(self.store.pending())
-
-    def test_filtered_terminal_project_batch_at_takeover_and_cancel_boundaries(self):
-        for boundary in ("before", "credentials", "401"):
-            for change in ("takeover", "cancel"):
-                with self.subTest(boundary=boundary, change=change):
-                    self.setUp()
-                    self.bridge.handle_webhook(self.session_event())
-                    self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
-                    self.bridge.flush()
-                    other, session = "issue-second", "session-second"
-                    self.authority.issues[other] = issue_record(id=other, identifier="OPS-2", delegate={"id": VIEWER})
-                    self.authority.sessions[session] = {"id": session, "issue": {"id": other},
-                                                       "creator": {"id": USER}, "appUser": {"id": VIEWER}}
-                    self.store.bind_native(other, "second-task", "synthetic", "default", owner_ref=session, project_id=PROJECT, at=0)
-                    self.kanban.tasks["second-task"] = SimpleNamespace(id="second-task", status="ready",
-                        completion_contract=None, result="", title="OPS-2: second", current_run_id=None, assignee="synthetic")
-                    task = self.kanban.tasks["task-1"]
-                    task.status = "done"
-                    self.kanban.evidence_text = lambda task: "https://example.test/findings"
-                    self.kanban.record_completion(task, 99)
-                    self.bridge._finished(self.store.get(ISSUE), event_id=99)
-                    self.bridge.project_update("task-1", PROJECT, "OPS-2", "Progress", quiet=False, issue_id=other)
-                    changed, accepted, attempts = [], [], []
-                    def revoke():
-                        changed.append(True)
-                        if change == "takeover": self.authority.issues[other]["delegate"] = {"id": "foreign-human"}
-                        else: self.authority.issues[other]["state"] = {"id": "canceled", "type": "canceled"}
-                    def provider():
-                        if boundary == "credentials" and getattr(self.api._graphql_permit, "target_project", None) and not changed:
-                            revoke()
-                        return "synthetic"
-                    provider.invalidate = lambda: None
-                    original = self.api.transport
-                    def transport(url, body, headers):
-                        request = json.loads(body)
-                        if "projectUpdateCreate" in request["query"]:
-                            attempts.append(request["variables"]["input"]["body"])
-                            if boundary == "401" and not changed:
-                                revoke()
-                                return 401, {}, b"{}"
-                            accepted.append(attempts[-1])
-                        return original(url, body, headers)
-                    self.api.token, self.api.transport = provider, transport
-                    if boundary == "before": revoke()
-                    self.bridge.flush()
-                    self.assertEqual(changed, [True])
-                    self.assertEqual(len(accepted), 1)
-                    self.assertIn("OPS-1", accepted[0])
-                    self.assertNotIn("OPS-2", accepted[0])
-                    self.assertEqual(len(attempts), 2 if boundary == "401" else 1)
-                    self.assertEqual(self.store.pending(), [])
-
-    def test_project_thaw_requires_explicit_unsent_or_definite_rejection(self):
-        self.bridge.handle_webhook(self.session_event())
-        task_id = self.store.get(ISSUE)["task_id"]
-        for marker, allowed in ((False, True), (True, False), (None, False)):
-            payload = {"issue_id": "update:synthetic", "session_id": "batch", "project_id": PROJECT,
-                       "resolve": ISSUE, "lines": {"OPS-1": "result"}, "line_issues": {"OPS-1": ISSUE}, "task_id": task_id,
-                       "frozen": True}
-            if marker is not None: payload["write_started"] = marker
-            row_id = self.store.enqueue("project_update", payload, at=0)
-            self.assertEqual(self.store.project_not_applied(row_id), allowed)
-            if allowed:
-                self.assertIs(self.store.outbox_row(row_id)["payload"]["frozen"], False)
-            else:
-                self.assertIs(self.store.outbox_row(row_id)["payload"]["frozen"], True)
-        self.assertTrue(self.store.project_not_applied(row_id, known_rejection=True))
-        self.assertIs(self.store.outbox_row(row_id)["payload"]["frozen"], True)
-
-    def test_definite_401_refreezes_unsent_body_and_does_not_clear_started_marker(self):
-        self.bridge.handle_webhook(self.session_event())
-        task_id = self.store.get(ISSUE)["task_id"]
-        unsent = {"issue_id": "update:synthetic", "session_id": "batch", "project_id": PROJECT,
-                  "resolve": ISSUE, "lines": {"OPS-1": "result"}, "line_issues": {"OPS-1": ISSUE}, "task_id": task_id,
-                  "frozen": True, "write_started": False, "send_body": "Agent update\n\n- OPS-1: result",
-                  "send_project_id": PROJECT}
-        row_id = self.store.enqueue("project_update", unsent, at=0)
-        self.assertTrue(self.store.project_not_applied(row_id, known_rejection=True))
-        kept = self.store.outbox_row(row_id)["payload"]
-        self.assertIs(kept["frozen"], True)
-        self.assertIs(kept["write_started"], False)
-        self.assertEqual(kept["send_body"], unsent["send_body"])
-        started = {**unsent, "write_started": True}
-        started_id = self.store.enqueue("project_update", started, at=0)
-        self.assertFalse(self.store.project_not_applied(started_id, known_rejection=True))
-        still = self.store.outbox_row(started_id)["payload"]
-        self.assertIs(still["write_started"], True)
-        self.assertIs(still["frozen"], True)
-        self.assertEqual(still["send_body"], started["send_body"])
-        unfrozen = {**started, "frozen": False}
-        open_id = self.store.enqueue("project_update", unfrozen, at=0)
-        stored = self.store.outbox_row(open_id)
-        self.assertIs(
-            self.store.freeze_project_update(open_id, stored["payload"], stored["next_at"], "new body", PROJECT),
-            False,
-        )
-        self.assertIs(self.store.outbox_row(open_id)["payload"]["write_started"], True)
-        self.assertNotIn("new body", json.dumps(self.store.outbox_row(open_id)["payload"]))
-        retried = {"issue_id": "update:synthetic", "session_id": "retry", "project_id": PROJECT,
-                   "resolve": ISSUE, "lines": {"OPS-1": "later"}, "line_issues": {"OPS-1": ISSUE}, "task_id": task_id}
-        retry_id = self.store.enqueue("project_update", retried, at=0)
-        self.store.retry(self.store.outbox_row(retry_id), 0)
-        due = self.store.outbox_row(retry_id)
-        self.assertGreater(due["attempts"], 0)
-        self.assertNotIn("write_started", due["payload"])
-        self.assertTrue(self.store.freeze_project_update(retry_id, due["payload"], due["next_at"], "Agent update", PROJECT))
 
     def test_unbound_issue_does_not_gain_authority_from_author(self):
         self.authority.issues[ISSUE] = issue_record()

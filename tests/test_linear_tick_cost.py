@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import api, ops, store as store_module, transport
@@ -584,7 +584,7 @@ class StatusTextTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.items = [
-            {"issue": "i-old", "ref": "r-old", "age_s": 3_000_000, "why": "Reconciled delivery history is retained",
+            {"issue": "i-old", "ref": "r-old", "age_s": 3_000_000, "why": "Kept as history; it will not be sent again",
              "action": ops.RETAINED, "act": False},
             {"issue": "i-act", "ref": "r-act", "age_s": 900_000, "why": "status write may or may not have reached Linear",
              "action": "Check the issue", "act": True},
@@ -715,7 +715,7 @@ class IdleTickTests(unittest.TestCase):
         from hermes_fleet_linear_plugin import bridge as bridge_module
         from hermes_fleet_linear_plugin.bridge import Bridge
         producer, store = IngressStore(self.inbox), Store(self.home / "state.db")
-        store.put("iss-1", "chat", "owner")
+        put_work(store, "iss-1", "chat", "owner")
         route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
         for tag, event in (("d1", {"type": "unused"}), ("d2", {"type": "Issue", "action": "update",
                            "data": {"id": "iss-1"}, "actor": {"id": "human"}}), ("d3", {"type": "unused"})):
@@ -776,9 +776,8 @@ class DeferredHistoryTests(unittest.TestCase):
     def test_a_deferred_history_note_waits_on_a_backoff_instead_of_every_tick(self):
         # HF-917 P3 (F08): an unattempted native history thought that a send guard defers is
         # neither retired nor re-read on every flush: it waits on the guard backoff like any row.
-        from contextlib import nullcontext
         from linear_fake_api import Clock
-        from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+        from hermes_fleet_linear_plugin.bridge import Bridge, SendDeferred
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         clock, store = Clock(), Store(Path(temp.name) / "state.db")
@@ -791,10 +790,9 @@ class DeferredHistoryTests(unittest.TestCase):
         sends = []
         def deferred(row):
             sends.append(row["id"])
-            raise ProjectUpdateDeferred
+            raise SendDeferred
         with patch.object(bridge, "_send", side_effect=deferred), \
-                patch.object(bridge, "_authorize_outbox_effect", return_value=True), \
-                patch.object(bridge, "_optional_action_budget", side_effect=lambda row: nullcontext(True)):
+                patch.object(bridge, "_authorize_outbox_effect", return_value=True):
             for _ in range(10):
                 clock.now += 2
                 bridge.flush()

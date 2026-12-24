@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from linear_fake_api import put_work
 import test_linear_native_bridge_scenarios as native
 
 
@@ -71,7 +72,7 @@ class ExistingWorkScenarios(unittest.TestCase):
         self.assertIsNone(self.store.native_binding(native.ISSUE))
 
     def test_conflicting_manual_replacement_preserves_previous_chat_binding(self):
-        self.store.put(native.ISSUE, "chat", "previous-conversation")
+        put_work(self.store, native.ISSUE, "chat", "previous-conversation")
         previous = self.store.get(native.ISSUE)
         revision = self.store.binding_revision(native.ISSUE)
         _, task_id = self.existing(body="Linear issue OTHER-2: https://linear.example/issue/OTHER-2")
@@ -131,7 +132,7 @@ class ExistingWorkScenarios(unittest.TestCase):
         self.assertEqual(self.fixture.comments(task_id)[-1].body, "Authorized instruction")
 
     def test_marker_free_manual_replacement_keeps_authorized_followup(self):
-        self.store.put(native.ISSUE, "chat", "previous-conversation")
+        put_work(self.store, native.ISSUE, "chat", "previous-conversation")
         _, task_id = self.existing(body="Native work with ordinary issue discussion")
         self.bridge.track(native.ISSUE, task_id, replace=True,
                           expected_revision=self.store.binding_revision(native.ISSUE),
@@ -536,7 +537,6 @@ connection.close()
         adapter.evidence_text(task)
         adapter.completion_summary(task)
         adapter.issue_comment(task)
-        adapter.comment_text(task_id, "operator", 1, 0)
         adapter.find_comment(task_id, "unrelated", "marker")
         adapter.find_created(f"chat-work:{native.ISSUE}")
         self.assertEqual(self.archive_bytes(database.parent), before)
@@ -623,7 +623,6 @@ connection.close()
         database = Path(native.kb.kanban_db_path(board="default"))
         cases = [("task_runs", "started_at", float("inf"), lambda: adapter.evidence_text(task)),
                  ("task_runs", "ended_at", float("-inf"), lambda: adapter.completion_summary(task)),
-                 ("task_comments", "created_at", float("inf"), lambda: adapter.comment_text(task_id, "operator", 14, 0)),
                  ("task_events", "created_at", float("inf"), lambda: adapter.history(task_id, 0)),
                  ("task_events", "run_id", float("inf"), lambda: adapter.history(task_id, 0)),
                  ("task_events", "run_id", "not-an-integer", lambda: adapter.history(task_id, 0))]

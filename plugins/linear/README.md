@@ -226,8 +226,8 @@ manages this distinction without asking the user to maintain task IDs or activat
 A Linear delegation, automatic (creator-null) or made by a person, creates a fully populated
 outcome task, ready, under the same one-owner rule, and no model turn runs beside it; with no
 prompt comment the issue title and description are the request. A person's prompt or @mention
-on that live work is a note on its task; about unbound or finished work it opens a
-conversation (see Native Agent Session conversations below).
+on that live work is a note on its task; about unbound or finished work it gets a short fixed
+answer (see Agent Sessions below).
 Tracking an unfinished native task on an undelegated issue queues the current app as
 Linear delegate through the existing guarded outbox. The next reporting pass projects
 the native active state. A different current delegate or newer issue edit holds routing
@@ -270,10 +270,8 @@ is queued once per board, task, checkpoint and chat in a small chat outbox in th
 attempt is recorded before the send, so a send a restart cut short goes out again (at least once),
 on the reporting outbox's retry schedule (1 minute doubling to 1 hour, given up 24 hours after
 it was queued), and a chat's later line waits for its earlier one. A line usually arrives within one
-idle tick (15 s). Desktop sessions get no checkpoint lines. An older Core's own `checkpoint` event
-(`kanban_comment` with `human_checkpoint`) is still read for Linear below, and never sent to a chat
-from here: that Core sends it itself. A failed or given-up send logs `checkpoint.send` with
-`retry` or `gave_up`.
+idle tick (15 s). Desktop sessions get no checkpoint lines. A failed or given-up send logs
+`checkpoint.send` with `retry` or `gave_up`.
 
 An explicit native human
 checkpoint with a stable request ID is always projected to a regular top-level issue comment,
@@ -281,19 +279,6 @@ preserving its authored Markdown, including when an Agent Session is running. Wo
 what changed, what is next and any blocker or decision needed, using the same request ID and
 body on retry. Workers are told to send a checkpoint only for a milestone a person would act
 on, in a few plain sentences with no logs or commands. They are not periodic heartbeat messages.
-
-**Living plan (legacy).** Workers are no longer told to keep a plan section; the bridge still honours one
-sent the old way. The issue description can end with an agent-owned section headed
-`## Plan and progress (agent)`: a one-line status and a checklist from the acceptance criteria.
-The worker sends the whole section as an ordinary native comment from its own profile (not a
-human checkpoint, so chat subscribers are not pinged) whose first line is that heading. The
-bridge replaces only that trailing section, using the exact current description as the guard,
-and only while the section is still exactly what the bridge last wrote there (or what the same
-outbox row may have written before a lost response). Text above it is never rewritten, and the
-edit is silent. When a person edits or removes the section, adds text below it, or the guarded
-replacement is refused, the bridge stops editing it for that issue and posts each changed update
-as a regular comment instead. A comment from anyone other than the task's own profile is never
-treated as a plan update.
 
 **The session on the issue.** Linear opens no comment thread for the session of a delegated issue
 ("Null for sessions without a comment thread" in its API), so nothing on the issue leads there. When a
@@ -332,8 +317,7 @@ one step per 30 seconds, one per 5 minutes after the first ten, and the same ste
 minutes. Steps are optional work: they never hold up a question, a status or the closing comment. One refused
 while a status write is unsettled, or not yet sent when the work stops or finishes, is dropped. The
 keepalive ("Still on this; nothing is needed from you") covers a session that has shown nothing for most of Linear's stale window. Workers are not
-asked for a note per sub-step, and
-resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
+asked for a note per sub-step (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
 another comment or activity. A checkpoint captured before
 a session opens keeps its original issue-comment identity when the session adopts the work;
@@ -431,9 +415,7 @@ or selecting the latest run. An unreadable earlier attempt cannot win ordering a
 publish stale evidence; unused earlier summaries and metadata remain native history.
 
 Invalid events are retained
-for inspection, without being consumed or repaired. Original held project lines can report separately as their scope
-becomes valid; later same-session updates do not republish completed lines.
-Uncertain started project requests retain their frozen content and identity.
+for inspection, without being consumed or repaired.
 Archived tasks and board archives in this native home are inspected as retained history.
 An archived board is never reopened or linked for execution; a completed outcome stays
 history until a deliberate new increment. Intact unrelated archives do not block new work.
@@ -517,11 +499,8 @@ The service polls the existing ingress, persisted native events and Linear outbo
 plugin-owned reporting thread. It runs only in the gateway process, the one holding Core's
 gateway runtime lock (a starting `hermes gateway run` waits for that claim). The inherited
 `_HERMES_GATEWAY` marker starts nothing: a `hermes` command run from a gateway shell, CLI chat,
-`hermes serve` and Desktop/API discovery register the client without starting it. With
-`platforms.linear` on, the Linear adapter's connect and disconnect start and stop the service,
-so Agent Session deliveries always have the adapter they route to; a plugin reload keeps the
-connected adapter with its service, and a new plugin build takes effect at the next gateway
-restart. Without the platform, official `on_unload` stops the loop. The private socket admits one reporting host. Registered
+`hermes serve` and Desktop/API discovery register the client without starting it. Official
+`on_unload` stops the loop. The private socket admits one reporting host. Registered
 native lifecycle hooks only wake the service; callbacks perform no remote I/O or database
 mutation. The persisted event cursor and queued effects provide restart catch-up. There is
 no chat-stop loop, process controller or restart prose injection.
@@ -643,7 +622,7 @@ review with this profile as reviewer. Up to 20 parks per task, of any kind and i
 resumed on timeout, resume this way; a window is never shorter than 10 minutes.
 
 Only a Stop, an answer or follow-up this plugin delivered, a new park or block, an unblock or a
-release supersedes a wait. The worker's own notes and plan updates, other comments, links, edits,
+release supersedes a wait. The worker's own notes, other comments, links, edits,
 attachments, reassignment and the parking run winding down do not (they used to wedge parks for
 hours). A resume that raced such an event, or failed, is tried again at the next recheck; the
 event-guarded unblock never applies twice and the verdict is written once per park.
@@ -654,13 +633,10 @@ for its next run (no In Review, Todo, In Progress flip per wait); an Agent
 Session that owns reporting gets one plain step when the wait starts and when it ends. Only a real
 human question (`kanban_block` with `needs_input`) reads "Waiting on you".
 
-Older workers parked with `kanban_block` `kind: dependency`, which core re-kinds to `needs_input`
-(`requested_kind: dependency`) when no native parent is open. Those legacy parks are read and
-resumed the same way until none remain. Where Core has the `kanban_wait_claim` hook (HF-850) the
-plugin still claims such a CI, delivery-gate or issue wait on this profile's own task, so Core
-records it as a board hold (`source: external_wait`) with no ping and no loop count. A dependency
-block naming nothing checkable, the 21st park on a task and every wait under
-`specialist_scope` are not claimed and alert as before.
+A worker may park with `kanban_block` `kind: dependency` instead, which core re-kinds to `needs_input`
+(`requested_kind: dependency`) when no native parent is open. Such a park is read and resumed the same
+way. One naming nothing checkable and the 21st park on a task ask a person instead. Under
+`specialist_scope`, CI and delivery waits still resume by themselves; a wait on other issues asks a person.
 
 The bridge's own new card for an issue is created ready with no assignee and assigned to this
 profile once it is bound (HF-889): nothing dispatches an unassigned card and core records no
@@ -738,7 +714,7 @@ For example, a refused status write says `reason=updated_after_source` or `reaso
 The same code is also kept on the outbox row as `outcome_reason` or `failure_reason`, so it
 outlives log rotation.
 
-Volume: at idle the plugin writes nothing; `service.start` records the tick and recheck intervals and, with native input on, whether the Linear adapter is connected (`adapter=present|absent`).
+Volume: at idle the plugin writes nothing; `service.start` records the tick and recheck intervals.
 A WARNING repeats at most once per 15 minutes per issue and reason, and the next one
 carries `suppressed=N`. A refusal that is re-evaluated repeats at most once per hour. Each
 `linear` tool call logs one `tool.result` line whose `reason` is the reply's code
@@ -793,14 +769,11 @@ hermes linear status          # items needing an operator, then in-flight ones, 
 hermes linear status --all    # also every retained record that needs no action
 hermes linear status --json   # every item, with `act` marking the operator ones; exits 1 when any is set
 hermes linear resolve <row> applied|not_applied --evidence "verified remote outcome"
-hermes linear replay <delivery>
-hermes linear dismiss <delivery> --evidence "Linear already shows its answer"
 ```
 
-Resolution records inspected evidence; it does not mutate Linear. `dismiss` is for a parked
-delivery whose replay would only repeat an answer Linear already shows, such as a refusal: it
-records the evidence, keeps the inbox row unchanged, retires that delivery's unsent operator
-notice, and later blocks `replay` of it. A refusal to start is a final answer, so its delivery
+Resolution records inspected evidence; it does not mutate Linear. A parked
+delivery is listed with its attempts and stays as it is: once the cause
+is fixed, a person delegates the issue (or sends the message) again. A refusal to start is a final answer, so its delivery
 is consumed and a retried delivery never posts the same refusal twice. Do not infer cancellation or
 successful completion from a workflow label, an old comment or a lost response.
 
@@ -812,10 +785,10 @@ the exact official snapshot above.
 These are source/backend tests. Desktop, Telegram and Slack client round-trips and deployed
 fleet behavior require separate live acceptance; source tests do not claim that evidence.
 
-### Agent Sessions without a conversation
+### Agent Sessions
 
-With the `linear` gateway platform off, the bridge handles every request itself (`intake.py`), with fixed
-replies and no model turn. The reporting service then starts with the plugin instead of with the adapter.
+The bridge handles every verified Agent Session request itself (`intake.py`), with fixed replies and no
+model turn. One piece of work never gets a second executor (HF-917).
 
 - A delegation is acknowledged at once and starts, links, adopts or resumes the issue's one task. A start that
   cannot be decided yet says so once, is retried, and is set aside for an operator after about ten minutes.
@@ -828,24 +801,7 @@ replies and no model turn. The reporting service then starts with the plugin ins
   of the mention; after a person closed and reopened the issue that is a fresh task.
 - A request is consumed only once it is decided; while Linear or the board cannot be read it stays in the inbox.
 
-### Native Agent Session conversations
-
-The optional `linear` gateway platform sends verified Agent Session assignments and
-prompts through ordinary native authorization. It uses the existing profile inbox and
-scoped outbox. One piece of work never gets a second executor or a second model session
-(HF-917): a delegation and a person's message on live work are handled by the bridge
-alone, deterministically, and only a message about unbound or finished work reaches a
-model turn. Each input is handled in this order:
-
-1. A Stop: Core's own `/stop` for the chat, then the bridge's Stop of the linked task.
-2. The answer to a pending clarify or approval in that session.
-3. A person's delegation, or a person's prompt or @mention on an issue whose bound task is
-   unfinished (any status but Done or Archived): handled by the bridge with no model turn.
-4. Everything else (no task bound, or the work finished): an ordinary conversation turn
-   through native admission, model tools and replies; a status request creates no task.
-
-Before any of this, the bridge checks who sent the input (`senders.py`), whether or not the platform is
-enabled. The list is `platforms.linear.allowed_users` in `/etc/hermes/config.yaml`, Hermes' managed config, if it is pinned there (exactly that key and file; a folder named by `HERMES_MANAGED_DIR` does not pin the list), else `LINEAR_ALLOWED_USERS`, else the agent's own `platforms.linear.allowed_users`; `*` means anyone in the
+Before any of this, the bridge checks who sent the input (`senders.py`). The list is `platforms.linear.allowed_users` in `/etc/hermes/config.yaml`, Hermes' managed config, if it is pinned there (exactly that key and file; a folder named by `HERMES_MANAGED_DIR` does not pin the list), else `LINEAR_ALLOWED_USERS`, else the agent's own `platforms.linear.allowed_users`; `*` means anyone in the
 workspace, no list means nobody, and `specialist_scope.allowed_requester_ids` narrows it further. A
 delegation, message or Stop from anyone else has no effect and is consumed once, logged by type only
 (`session.admit refused sender_not_allowed`): its words reach no model turn, session, memory, task, other
@@ -856,7 +812,7 @@ could also use Linear: add their Linear user ids to the list. A list that cannot
 who opened the session, and a delegation whose first activity has another author is refused. The app's own
 delegation has no creator and names this app (`identity.viewer_id`) as recipient and author; it is accepted
 when its issue's work is tracked here, and otherwise refused after ten minutes unless the list is `*`. A
-session with no creator and any other author, or none, is always refused. Core's own allowlist still applies to conversation turns.
+session with no creator and any other author, or none, is always refused.
 
 The optional `refusal_message` setting (Markdown, at most 2,000 characters) is posted back to a refused
 person as that session's reply: the same fixed text, once per Agent Session, with no model run, task or
@@ -881,20 +837,19 @@ webhook never posts it twice. Then:
   different definition of done, an unclear earlier creation): the session gets that one plain
   answer and the delivery stays pending like an undecided start (below), so an operator's
   fix within the window still starts the work; after that it is parked without a second
-  notice.
+  notice, and the work needs a new delegation.
 - Stopped work delegated again by a person: the Stop is lifted and the same task continues
   (`session.resume applied redelegated`), guarded on the task's newest event. Delegating again
   is the way to resume Stopped work from Linear; only a delegation made after the Stop counts.
-- Already finished: a new delegation of an issue whose work is done reaches a conversation
-  turn with that history, so the agent explains the result or takes a separately requested
-  increment; nothing restarts on its own. Work that ended because the issue was closed in
-  Linear is not finished work: after a reopen, a new delegation starts one fresh task.
+- Already finished: a new delegation of an issue whose work is done gets one answer that points at the
+  result; nothing restarts on its own. Work that ended because the issue was closed in Linear is not
+  finished work: after a reopen, a new delegation starts one fresh task.
 - Not decided yet (`admission_held`: the board was locked for a moment, the work changed
   between two reads, or the bind was refused; `admission_failed`: an error): one plain wait
   notice is posted (once per session) and the delivery stays pending, so the inbox retries
   the same start. A retry never creates a second task. An undecided start that is still held
   ten minutes and at least five tries after it arrived is parked (`ingress.parked failed
-  admission_held`) and the session is told once; `hermes linear replay <delivery>` retries it.
+  admission_held`) and the session is told once; delegating the issue again tries again.
 
 A person's prompt or @mention on live work becomes one native comment on the bound task,
 in any unfinished status and with no event-ordering refusal; the worker reads it. The session
@@ -909,123 +864,23 @@ elsewhere gets one answer and nothing is saved; an error a retry cannot fix is a
 and consumed instead of retried for a day. An @mention is a session whose comment a person
 wrote (the webhook's `comment.userId`); Linear opens every delegated session on its own
 authorless thread-root comment ("This thread is for an agent session with ..."), which is
-never read as a request. A worker never asks questions in a Linear conversation: it blocks,
+never read as a request. A worker never asks its question in Linear directly: it blocks,
 and the session shows the question.
-
-A conversation turn (step 4) is unchanged: the agent reads the comment text of an @mention
-as a mention to answer rather than a work request, and each turn carries the current
-linked native task and its status (or that none is linked).
 
 An Issue webhook that shows this app as the new delegate of an unlinked issue logs
 `delegated_awaiting_session`. If no Agent Session webhook follows, Linear never delivered
 the session (Linear then shows the agent as failed to start).
 
-Enable it through native platform configuration and the real permitted Linear user
-IDs, with an explicit per-profile toolset:
+Settings: `platforms.linear.allowed_users` with the real Linear user IDs. No gateway platform runs for Linear,
+so `platforms.linear.enabled` is not needed and Linear work never opens a chat with the agent.
 
-```yaml
-platforms:
-  linear:
-    enabled: true
-    allowed_users: ["<authorized-linear-user-id>"]
-platform_toolsets:
-  linear: [linear, kanban]
-```
+Delegated issues do not report the tool running in their Kanban worker: the plugin makes no `session.info`
+request. A live worker step, chat reply, project update or plan that an older build left queued is settled
+unsent when the store opens.
 
-This route uses only upstream Hermes ingress: each provider input is committed as its
-own admission through Core's producer ingress (`admit_producer`, the relay/webhook path),
-and its receipt anchors the input before the provider inbox is acknowledged. It sets no
-durable-input opt-in and uses no committed-input hook. Capability checks leave it unavailable on a Core without the
-shared runtime; ordinary plugin reads
-and native reporting remain separate. No injection flag, shared credentials or
-trusted-inbound authorization bypass is used. Creator-null automatic assignments
-retain their native dispatcher provenance; the recipient app is never invented as
-a human sender. Their coordination task carries an unknown requester and uses the
-existing native assignment, contract and permission guards. A later authenticated
-Activity may authorize its own conversation without changing the original creator.
-Specialist reporting and queued content retain that exact Session/Activity pair;
-each effect verifies the current provider actor, app, issue and organization again.
-
-Provider retries preserve original actor, Activity, Agent Session, text and source
-time. Inbox acknowledgment follows the committed admission. A redelivery of an input
-Core already committed resolves to that row, and Activities are never merged. A
-follow-up sent while a turn runs follows Core's `busy_input_mode` for producer input
-(queued as its own turn, or steered into / interrupting the running turn). Input Core
-takes without a row is acknowledged once and recorded, so a repeated webhook for that
-Activity never reaches Core again.
-A provider Stop from a sender on the platform allowlist is Core's own `/stop` for the
-chat, handed over once per Stop Activity (a late redelivery cannot stop newer work),
-then the bridge's Stop of the linked task; the bridge posts the Stop notice, so Core's
-`/stop` reply is not repeated. Neither proves physical cleanup. Replies
-remain queued until the existing scoped sender confirms publication. Linear completes an
-Agent Session on a `response`, so while tracked native work this same session started is
-unfinished, a reply goes out as a `thought` with the same text and the work's own closeout
-completes the session; otherwise it stays a `response`. Either way it keeps reply delivery
-(retries and failure reporting), not a thought's single try. Prior uncertain
-effects stay held while unrelated authorized discussion continues.
-
-A send in the middle of a turn has no `reply_to`; it goes to the session's latest
-admitted provider input, and is refused when the adapter has none or that input has
-already had its `response`. Replayed older receipts preserve the current input and its
-original final-response boundary, including after adapter replacement. If another input
-is already queued, finishing the earlier turn keeps the session working; its completion
-closes only that earlier turn's progress. Interim notes (`_interim_send`) post as a single-try
-`thought`. A clarify posts an `elicitation` (Linear's `select` signal with the choices
-when it has one pick; typed and numbered when it has several), and so does an approval
-prompt, with the outbox's reply delivery; either leaves the session waiting for input.
-Each native option identifies its exact displayed Core request, so selecting an older
-card cannot answer a newer question or approve another command. When just one distinct
-question is pending, Core's clarify text rules and approve/deny words (or `/approve`,
-`/deny`) also work; ambiguous unqualified text never chooses between requests. Approval
-answers post a confirmation `thought`, and any remaining question is restored with its
-original choices. An answer is taken only from a sender the gateway allowlist authorizes; any
-other reply is an ordinary message. Redelivery of an input Core already admitted cannot
-answer a later question. A consumed answer cannot resolve another prompt, including
-after adapter replacement; failed confirmation publication does not restore consent.
-Delivered questions retain their exact pending Core prompt identity across adapter replacement.
-A closed turn or a different, undelivered prompt cannot borrow that question's answer routing.
-
-The typing hook publishes a known Core tool verb without its arguments as an ephemeral `action`, at most
-once per minute when it changes, or once every ten minutes while unchanged within the same
-turn. A new admitted turn can publish the same phrase after the one-minute session cap;
-the previous turn's keepalive delay does not hide its status. A phrase stays
-with its producing session and turn; callbacks without a verified source use a generic
-working message. Unknown tool labels also use that generic message. Every request needed
-to queue, authorize, send and read back a step yields at the optional API budget reserve,
-including a queued step whose budget fell before delivery. This also
-keeps an ordinary chat turn active without creating native work. Publishing runs in the
-background through the same authorized outbox; a slow API call cannot hold the typing
-hook. Queued steps expire after a minute and yield to newer admitted input, messages
-and questions. The input boundary survives restart and older input redelivery; an old
-step cannot reopen a session after its final reply. An accepted in-flight step also
-reconciles the current question, unfinished work or completion after transport. Any repair
-caused by a step keeps its optional budget cap on later retries. Answering a prompt or settling an
-approval or clarification by timeout or withdrawal resumes Core's typing refresh only once the chat has
-no other pending clarification or approval. Expired clarifications retain a durable retirement
-repair that verifies their owning turn before restoring working or completed state. Streaming and
-tool-progress flags are unchanged; no editable-message or streaming capability is advertised.
-
-The plugin reads no execution state from the native runtime for status: it makes no
-`session.info` request and needs no field beyond the stock reply. The keepalive and a
-foreground turn's steps share a one-minute session cap in the durable outbox; a worker's
-steps have their own (see Steps). A live worker step that an older build
-left queued is settled unsent when the store opens.
-
-Creator-null assignment acknowledgment requires a verified durable admission or
-known original supersession from the existing native dispatcher. Held scope and
-uncertain creation remain pending; retry never repeats an unknown create.
-Stop acknowledgment also requires a verified task-control outcome, a durable unbound
-Stop, or positive supersession evidence. Held or unknown controls retain the provider
-delivery and original task/board/event/run coordinates; retries can recognize their
-native receipt but cannot acquire a new task generation. A retained authorization
-fence still holds task and content effects. Independently authorized status reads
-and conversation replies remain available, with fresh source authorization on each
-reply attempt; they do not clear the fence or replay its effects.
-
-Source and component checks do not establish deployment or client acceptance. The
-JTBD outcome cases still require actual Linear, Desktop, Slack and Telegram evidence.
-The guarded finite-model task test does not establish a gateway-spawned actorless
-worker or live client acceptance; that case remains a release acceptance check.
+A Stop is acknowledged once its outcome is verified, it is durably recorded for work not started yet, or a
+later decision by a person replaced it. An unknown outcome keeps the delivery and its original
+task/board/event/run, so a retry recognizes its own native receipt and never stops a newer task.
 
 ## Native work reference
 
@@ -1109,14 +964,6 @@ The client keeps one pause and budget file per profile, `<state_database>.rate-l
   or `TypeError`: a store guard or a bug) parks the delivery after three tries
   (`ingress.parked failed non_retryable`); anything else (Linear, the native receiver) keeps
   retrying for a day before it parks. When a parked delivery was a person's message or delegation, a
-  comment tells them and asks for an operator, but only while Linear still names them as its sender and
+  comment tells them to delegate, send or press Stop again, and to get an operator if that fails too, but only while Linear still names them as its sender and
   they are still allowed (checked again as it is sent). Any other parked delivery is only logged and
   listed by `hermes linear status`.
-
-
-Delegated workers with a verified native human conversation can invoke `clarify` directly.
-The actual worker request is rendered through the conversation's existing bound question flow;
-a reply resolves only that native request and generation. The initial task stays parked until
-its provider input has a committed native receipt, so a fast dispatcher cannot claim it before
-the question consumer exists. Stop and withdrawn receiver authorization still fence answers.
-Creatorless work retains finite card behavior. Approvals retain their finite policy throughout.

@@ -52,12 +52,10 @@ CREATE TABLE IF NOT EXISTS issue_notices (
   body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
   queued_at REAL NOT NULL);
 """
-# Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
-RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
 # The legacy hold scan is a pure function of outbox rows, work identity and native bindings.
 # SQLite triggers count every change to those inputs, in every writing process, so the scan
 # reruns only after one. Bump HOLD_RULES_VERSION whenever the hold rules change.
-HOLD_RULES_VERSION = 1
+HOLD_RULES_VERSION = 3
 HOLD_INPUTS, HOLD_SCANNED = "hold-inputs-version", "hold-scanned-version"
 # Send bookkeeping and outcomes that the hold rules never read (they read a row's request fields,
 # targets, task and dependencies); a change only to these keys is not an input.
@@ -125,21 +123,14 @@ OUTBOX_INDEXES = """
 CREATE INDEX IF NOT EXISTS outbox_payload_issue ON outbox(json_extract(payload, '$.issue_id'));
 CREATE INDEX IF NOT EXISTS outbox_payload_task ON outbox(json_extract(payload, '$.task_id'));
 """
-# Final replies keep normal delivery even when projected as thoughts. Unattempted one-try
-# notes can retire, but an attempted native message retains readback and lifecycle repair.
-ADVISORY = ("(kind = 'activity' AND ((json_extract(payload, '$.content.type') IN ('thought', 'action') AND "
-            "json_extract(payload, '$.native_reply_version') IS NULL) OR "
-            "(COALESCE(json_extract(payload, '$.one_try'), 0) = 1 AND NOT "
-            "(COALESCE(json_extract(payload, '$.native_reply_version'), 0)=1 AND "
-            "COALESCE(json_extract(payload, '$.write_started'), 1)!=0))))")
+# Thoughts, actions and one-try notes: disposable, and never in the way of an issue write.
+ADVISORY = ("(kind = 'activity' AND (json_extract(payload, '$.content.type') IN ('thought', 'action') OR "
+            "COALESCE(json_extract(payload, '$.one_try'), 0) = 1))")
 def advisory(row: dict[str, Any]) -> bool:
-    """Disposable notices get one try; an uncertain native conversation effect must be settled."""
+    """Disposable notices get one try."""
     payload = row["payload"]
-    return row["kind"] == "activity" and (((payload.get("content") or {}).get("type") in ("thought", "action")
-                                           and payload.get("native_reply_version") is None)
-                                          or (payload.get("one_try") is True and not (
-                                              payload.get("native_reply_version") == 1 and
-                                              payload.get("write_started") is not False)))
+    return row["kind"] == "activity" and ((payload.get("content") or {}).get("type") in ("thought", "action")
+                                          or payload.get("one_try") is True)
 
 
 class _StoreConnection(sqlite3.Connection):
@@ -175,10 +166,12 @@ class Store:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
-            outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
-            if "hold_reason" not in outbox_columns:
-                db.execute("ALTER TABLE outbox ADD COLUMN hold_reason TEXT")
             db.commit()
+            for table, needed in (("outbox", {"hold_reason"}), ("work", {"linear_session_id", "last_event_id", "closed_at"})):
+                missing = needed - {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if missing:
+                    raise RuntimeError(f"The Linear store {self.path} is too old for this plugin ({table} has no {', '.join(sorted(missing))}). "
+                                       "Nothing was sent. Start the previous plugin version once, then this one.")
             db.executescript(HOLD_TRIGGERS)
             self._current_trigger(db, "hold_inputs_outbox_update", HOLD_OUTBOX_UPDATE)
             db.executescript(QUIET_TRIGGERS)
@@ -188,34 +181,28 @@ class Store:
                 db.executescript(OUTBOX_INDEXES)
             except sqlite3.Error:
                 pass  # Lookups stay correct, only slower, if a retained payload cannot be indexed.
-            columns = {row[1] for row in db.execute("PRAGMA table_info(work)")}
-            if "linear_session_id" not in columns:
-                db.execute("ALTER TABLE work ADD COLUMN linear_session_id TEXT")
-            if "last_event_id" not in columns:
-                db.execute("ALTER TABLE work ADD COLUMN last_event_id INTEGER NOT NULL DEFAULT 0")
-            if "closed_at" not in columns:  # existing bindings start open; the first pump closes the finished ones
-                db.execute("ALTER TABLE work ADD COLUMN closed_at REAL")
-            db.commit()
             db.executescript(REOPEN_TRIGGERS)
             db.commit()
-            self._drop_retired_tables(db)
-            self._retire_worker_steps(db)
+            self._retire_unsent(db)
     @staticmethod
-    def _retire_worker_steps(db: sqlite3.Connection) -> None:
-        """Settle, unsent, a delegated worker's live step (or the repair one caused) that an older build left queued.
+    def _retire_unsent(db: sqlite3.Connection) -> None:
+        """Settle, unsent, what an older build left queued for a sender that is gone: a delegated worker's live
+        step (or the repair one caused), a chat reply, a Linear project update and a plan written into the issue.
 
-        That step is retired and nothing sends, rereads or waits for these rows any more. A store with none
-        is only read. A held row is left for its operator; a failure here never blocks the store opening."""
-        left = ("kind='activity' AND state IN ('pending','failed') AND hold_reason IS NULL "
-                "AND json_type(payload,'$.applied') IS NULL AND (json_type(payload,'$.worker_step')='object' "
-                "OR json_extract(payload,'$.worker_step_repair')=1)")
+        Nothing sends, rereads or waits for these rows any more. A store with none is only read. A held row
+        is left for its operator; a failure here is logged and never blocks the store opening."""
+        left = ("state IN ('pending','failed') AND hold_reason IS NULL AND json_type(payload,'$.applied') IS NULL "
+                "AND (kind='project_update' OR kind='comment' AND json_type(payload,'$.native_plan_section') IS NOT NULL "
+                "OR kind='activity' AND (json_type(payload,'$.worker_step')='object' "
+                "OR json_extract(payload,'$.worker_step_repair')=1 OR json_extract(payload,'$.native_reply_version')=1))")
         try:
             if db.execute("SELECT 1 FROM outbox WHERE " + left + " LIMIT 1").fetchone():
                 db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
-                           "'$.outcome_reason','retired_live_step') WHERE " + left)
+                           "'$.outcome_reason','retired') WHERE " + left)
                 db.commit()
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             db.rollback()
+            diag.warn("service.start", "failed", "retired_unsettled", exc=type(exc).__name__)
     @staticmethod
     def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
         """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
@@ -233,28 +220,6 @@ class Store:
         except BaseException:
             db.execute("ROLLBACK")
             raise
-    @staticmethod
-    def _drop_retired_tables(db: sqlite3.Connection) -> None:
-        """Drop each retired table that exists and is empty; tables with rows are kept and named on each open."""
-        kept = []
-        for table in RETIRED_TABLES:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                continue
-            db.execute("BEGIN IMMEDIATE")  # existence, emptiness and the drop commit together
-            try:
-                # Another process opening the same store may have dropped it before this lock.
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                    pass
-                elif db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
-                    kept.append(table)
-                else:
-                    db.execute(f"DROP TABLE {table}")
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-        if kept:
-            diag.warn("service.start", "held", "retired_table_kept", fields=",".join(kept))
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         active = getattr(self._local, "db", None)
@@ -313,74 +278,14 @@ class Store:
                 pass
     @staticmethod
     def unlinked_content(kind: str, payload: dict[str, Any]) -> bool:
-        """An ordinary content request carries no retained execution identity."""
-        content_kind = kind in ("comment", "description") or Store.conversation_reply(kind, payload)
+        """An ordinary content request carries no retained execution identity. Nor did a chat reply from an older
+        build: those stay valid history, or their session could never count as answered."""
+        content_kind = kind in ("comment", "description") or (
+            kind == "activity" and payload.get("native_reply_version") == 1)
         return (content_kind and payload.get("content_action") is True
                 and payload.get("unlinked_content") is True and not any(payload.get(key) for key in (
                     "work_owner", "session_key", "admission_id", "claim", "release", "task_id",
                     "stop_intent_id", "requires_status_id", "terminal")))
-    @staticmethod
-    def conversation_reply(kind: str, payload: dict[str, Any]) -> bool:
-        content = payload.get("content") or {}
-        return (kind == "activity" and type(payload.get("native_reply_version")) is int
-                and payload["native_reply_version"] == 1 and isinstance(content, dict)
-                and payload.get("content_action") is True and payload.get("unlinked_content") is True
-                and not any(payload.get(key) for key in ("work_owner", "session_key", "admission_id", "claim",
-                    "release", "task_id", "stop_intent_id", "requires_status_id", "terminal"))
-                and isinstance(payload.get("issue_id"), str) and bool(payload["issue_id"])
-                and isinstance(payload.get("session_id"), str) and bool(payload["session_id"])
-                and payload.get("requester_sessions") == {payload.get("issue_id"): payload["session_id"]}
-                and ((content.get("type") in ("response", "error", "thought", "elicitation")
-                      and isinstance(content.get("body"), str))
-                     or (content.get("type") == "action" and payload.get("ephemeral") is True
-                         and isinstance(content.get("action"), str) and isinstance(content.get("parameter"), str))))
-
-    def normalize_conversation_reply(self, row_id: str) -> dict | None:
-        """Recover old reply coordinates without changing its identity, content or attempt history."""
-        with self._tx() as db:
-            row = self.outbox_row(row_id)
-            if not row or row["state"] != "pending" or not self.conversation_reply(row["kind"], row["payload"]):
-                return row
-            payload = row["payload"]
-            # Before interim replies existed, queue_reply emitted only finals, including
-            # a thought when native work remained live. Recognize that exact old shape
-            # before grafting coordinates; a modern/ambiguous thought remains readback-only.
-            legacy_final_thought = (payload["content"]["type"] == "thought" and not any(
-                key in payload for key in ("source_activity", "turn_activity", "source_cursor", "turn_final",
-                    "write_started", "native_prompt", "one_try", "signal", "signal_metadata", "lifecycle_repair_of")))
-            source = payload.get("source_activity")
-            if source is None:
-                activities = payload.get("requester_activities")
-                if activities is not None:
-                    if not isinstance(activities, dict) or set(activities) != {payload["issue_id"]}:
-                        raise ValueError("legacy reply requester activity is ambiguous")
-                    source = activities[payload["issue_id"]]
-                else:
-                    source = payload["session_id"]  # The original created-session requester scope.
-            if not isinstance(source, str) or not source or source != source.strip():
-                raise ValueError("legacy reply source is unavailable")
-            updated = {"source_activity": source, "turn_activity": payload.get("turn_activity", source),
-                       "source_cursor": payload.get("source_cursor", 0)}
-            if not payload.get("lifecycle_repair_of") and (
-                    payload["content"]["type"] in ("response", "error") or legacy_final_thought):
-                updated["turn_final"] = True  # Recover the old producer's final intent, never a UI repair.
-            if any(payload.get(key) != value for key, value in updated.items()):
-                payload = {**payload, **updated}
-                db.execute("UPDATE outbox SET payload=? WHERE id=?", (json.dumps(payload), row_id))
-                row["payload"] = payload
-            return row
-
-    def conversation_cursor(self, issue_id: str, session_id: str) -> int:
-        """Outbox boundary when a new verified provider input is admitted."""
-        with self._tx() as db:
-            return db.execute(
-                "SELECT COALESCE(MAX(rowid), 0) FROM outbox WHERE kind='activity' "
-                "AND json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.session_id')=?",
-                (issue_id, session_id)).fetchone()[0]
-    @staticmethod
-    def _conversation_input_key(issue_id: str, session_id: str) -> str:
-        return "native-reply-anchor:" + json.dumps([issue_id, session_id], separators=(",", ":"))
-
     ISSUE_PROJECT = "issue-project:"  # team id or key, casefolded -> the project this app last filed into
 
     def issue_project(self, team: str) -> str | None:
@@ -396,169 +301,6 @@ class Store:
                 db.execute("INSERT INTO metadata(key,value) VALUES (?,?) "
                            "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (self.ISSUE_PROJECT + team, project_id))
 
-    def conversation_input(self, issue_id: str, session_id: str) -> dict | None:
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?",
-                (self._conversation_input_key(issue_id, session_id),)).fetchone()
-            return json.loads(row[0]) if row else None
-
-    def remember_conversation_input(self, issue_id: str, session_id: str, activity_id: str,
-                                    admission_id: str, sequence: int, terminal: bool,
-                                    session_keys: list[str] | None = None) -> dict | None:
-        """Project Core's newest receipt as the reply anchor, never webhook arrival order.
-
-        This is one delivery projection per conversation, not an input receipt ledger.
-        Reconciliation keeps the original outbox cursor and cannot reopen a finished input.
-        """
-        if not isinstance(admission_id, str) or not admission_id or type(sequence) is not int or sequence < 1:
-            raise ValueError("Native reply anchor requires a committed input receipt")
-        with self._tx() as db:
-            saved = self.conversation_input(issue_id, session_id)
-            if saved and sequence == saved["sequence"] and admission_id != saved["admission_id"]:
-                raise ValueError("Native reply anchor has a conflicting input receipt")
-            if terminal or saved and sequence <= saved["sequence"]:
-                return saved
-            anchor = {"activity_id": activity_id, "admission_id": admission_id, "sequence": sequence,
-                      "cursor": self.conversation_cursor(issue_id, session_id),
-                      "session_keys": list(session_keys or [])}
-            db.execute("INSERT INTO metadata(key,value) VALUES (?,?) "
-                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (self._conversation_input_key(issue_id, session_id), json.dumps(anchor)))
-            return anchor
-
-    def conversation_step_superseded(self, row_id: str) -> bool:
-        """A delayed ephemeral line must not replace newer input, messages or questions."""
-        with self._tx() as db:
-            row = db.execute("SELECT payload FROM outbox WHERE id=?", (row_id,)).fetchone()
-            if row is None:
-                return True
-            payload = json.loads(row["payload"])
-            current = self.conversation_input(payload["issue_id"], payload["session_id"])
-            if current is None or current["activity_id"] != payload.get("source_activity"):
-                return True
-            return db.execute(
-                "SELECT 1 FROM outbox old JOIN outbox newer ON newer.rowid > old.rowid "
-                "WHERE old.id=? AND newer.kind='activity' AND newer.state != 'failed' "
-                "AND COALESCE(json_extract(newer.payload, '$.applied'), 1) != 0 "
-                "AND json_extract(newer.payload, '$.issue_id')=json_extract(old.payload, '$.issue_id') "
-                "AND json_extract(newer.payload, '$.session_id')=json_extract(old.payload, '$.session_id') LIMIT 1",
-                (row_id,)).fetchone() is not None
-
-    def conversation_finished(self, issue_id: str, session_id: str, source_activity: str,
-                              source_cursor: int = 0) -> bool:
-        """A reply closes its owning input; unscoped native completion fences the session.
-
-        A queued input may have been admitted before its predecessor's final reply. That
-        predecessor must not close the queued input, even if its outbox row is newer.
-        """
-        with self._tx() as db:
-            return db.execute(
-                "SELECT 1 FROM outbox WHERE kind='activity' AND state != 'failed' "
-                "AND json_type(payload, '$.lifecycle_repair_of') IS NULL "
-                "AND (COALESCE(json_extract(payload, '$.applied'), 1) != 0 OR json_extract(payload, '$.turn_final')=1) "
-                "AND json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.session_id')=? "
-                "AND (json_extract(payload, '$.turn_final')=1 OR "
-                "json_extract(payload, '$.content.type') IN ('response', 'error')) "
-                "AND ((json_extract(payload, '$.native_reply_version')=1 AND "
-                "COALESCE(json_extract(payload, '$.turn_activity'),json_extract(payload, '$.source_activity'))=?) "
-                "OR (json_extract(payload, '$.native_reply_version') IS NULL AND rowid>?)) LIMIT 1",
-                (issue_id, session_id, source_activity, source_cursor)).fetchone() is not None
-
-    def newer_conversation_input_open(self, issue_id: str, session_id: str, source_activity: str) -> bool:
-        anchor = self.conversation_input(issue_id, session_id)
-        return bool(anchor and anchor["activity_id"] != source_activity and not self.conversation_finished(
-            issue_id, session_id, anchor["activity_id"], anchor["cursor"]))
-
-    def conversation_final_projection(self, payload: dict, *, native_work_live: bool,
-                                      core_latest_activity: str | None = None) -> str | None:
-        """Project completion at publication; None means a later completion superseded it."""
-        issue, session = payload["issue_id"], payload["session_id"]
-        source = payload.get("turn_activity", payload["source_activity"])
-        with self._tx() as db:
-            # Native work's unscoped Done remains a session fence, independent of chat receipts.
-            done = db.execute("SELECT 1 FROM outbox WHERE kind='activity' AND state!='failed' "
-                "AND COALESCE(json_extract(payload,'$.applied'),1)!=0 "
-                "AND json_extract(payload,'$.issue_id')=? AND json_extract(payload,'$.session_id')=? "
-                "AND json_extract(payload,'$.native_reply_version') IS NULL "
-                "AND json_extract(payload,'$.content.type') IN ('response','error') AND rowid>? LIMIT 1",
-                (issue, session, payload.get("source_cursor", 0))).fetchone()
-            if done:
-                return None
-            if core_latest_activity is not None:
-                if core_latest_activity != source and not native_work_live:
-                    return None  # Core already settled a newer input, even if its ACK callback is late.
-                return "thought" if native_work_live else "response"
-            anchor = self.conversation_input(issue, session)
-            if anchor and anchor["activity_id"] != source:
-                if self.conversation_finished(issue, session, anchor["activity_id"], anchor["cursor"]):
-                    return "thought" if native_work_live else None
-                return "thought"
-            return "thought" if native_work_live else "response"
-
-    def reproject_conversation_final(self, row_id: str, expected: dict, content: dict) -> bool:
-        """CAS only an unattempted body; another sender's frozen request cannot be rewritten."""
-        with self._tx() as db:
-            row = self.outbox_row(row_id)
-            if (not row or row["state"] != "pending" or row["payload"].get("write_started") is not False
-                    or row["payload"].get("content") != expected):
-                return False
-            db.execute("UPDATE outbox SET payload=json_set(payload,'$.content',json(?)) WHERE id=?",
-                       (json.dumps(content), row_id))
-            return True
-
-    def conversation_not_attempted(self, row_id: str, attempt_id: str) -> None:
-        """Only a pre-transport guard or definitive rejection may clear a fresh attempt."""
-        with self._tx() as db:
-            db.execute("UPDATE outbox SET payload=json_set(payload,'$.write_started',json('false')) "
-                       "WHERE id=? AND state='pending' AND json_extract(payload,'$.native_reply_version')=1 "
-                       "AND json_extract(payload,'$.conversation_attempt_id')=?", (row_id, attempt_id))
-
-    def record_question_answer(self, question_id: str, activity_id: str, actor_id: str) -> None:
-        """Keep the successful human decision on its existing displayed question receipt."""
-        with self._tx() as db:
-            row = self.outbox_row(question_id)
-            payload = (row or {}).get("payload", {})
-            prompt = payload.get("native_prompt") or {}
-            fields = ("kind", "session_key", "request_id", "clarify_id", "question", "choices", "multi_select")
-            identity = tuple(prompt.get(key) for key in fields)
-            rows = db.execute("SELECT id,payload FROM outbox WHERE kind='activity' "
-                "AND json_extract(payload,'$.issue_id')=? AND json_extract(payload,'$.session_id')=? "
-                "AND json_type(payload,'$.native_prompt')='object' AND json_type(payload,'$.answered_by') IS NULL",
-                (payload.get("issue_id"), payload.get("session_id"))).fetchall()
-            for candidate in rows:
-                other = json.loads(candidate["payload"])["native_prompt"]
-                if tuple(other.get(key) for key in fields) == identity:
-                    db.execute("UPDATE outbox SET payload=json_set(payload,'$.answered_by',?,'$.answer_actor',?) WHERE id=?",
-                               (activity_id, actor_id, candidate["id"]))
-
-    def conversation_questions(self, issue_id: str, session_id: str) -> list[dict]:
-        """Published or delivery-uncertain questions retain their exact Core prompt identity."""
-        with self._tx() as db:
-            rows = db.execute("SELECT payload FROM outbox WHERE kind='activity' "
-                "AND json_extract(payload,'$.native_reply_version')=1 "
-                "AND json_extract(payload,'$.content.type')='elicitation' "
-                "AND json_extract(payload,'$.issue_id')=? AND json_extract(payload,'$.session_id')=? "
-                "AND COALESCE(json_extract(payload,'$.applied'),1)!=0 "
-                "AND json_type(payload,'$.native_prompt')='object' "
-                "AND (state='sent' OR json_extract(payload,'$.write_started')=1 "
-                "OR (attempts>0 AND json_type(payload,'$.write_started') IS NULL)) ORDER BY rowid",
-                (issue_id, session_id))
-            return [json.loads(row[0]) for row in rows]
-
-    def conversation_question_candidates(self, issue_id: str, session_id: str) -> list[dict]:
-        """Possible current presentations; the caller must verify the exact live Core request."""
-        with self._tx() as db:
-            rows = db.execute("SELECT payload FROM outbox WHERE kind='activity' AND hold_reason IS NULL "
-                "AND json_extract(payload,'$.native_reply_version')=1 "
-                "AND json_extract(payload,'$.content.type')='elicitation' "
-                "AND json_extract(payload,'$.issue_id')=? AND json_extract(payload,'$.session_id')=? "
-                "AND COALESCE(json_extract(payload,'$.applied'),1)!=0 "
-                "AND json_type(payload,'$.native_prompt')='object' AND json_type(payload,'$.answered_by') IS NULL "
-                "AND (state IN ('pending','sent') OR json_extract(payload,'$.write_started')=1 "
-                "OR (attempts>0 AND json_type(payload,'$.write_started') IS NULL)) ORDER BY rowid DESC",
-                (issue_id, session_id))
-            return [json.loads(row[0]) for row in rows]
-
     @staticmethod
     def reporting_notice(kind: str, payload: dict[str, Any]) -> bool:
         return (kind == "activity" and payload.get("reporting_notice_version") == 1
@@ -567,16 +309,14 @@ class Store:
                 and not any(payload.get(key) for key in (
                     "work_owner", "session_key", "admission_id", "claim", "release", "stop_intent_id", "task_id", "terminal")))
     @classmethod
-    def independent_comment(cls, kind: str, payload: dict[str, Any]) -> bool:
-        # Adding a new authorized comment does not resolve or repeat an earlier mutation.
-        return kind == "comment" and cls.unlinked_content(kind, payload)
-    @classmethod
     def independent_message(cls, kind: str, payload: dict[str, Any]) -> bool:
-        return (kind == "comment" or cls.conversation_reply(kind, payload)) and cls.unlinked_content(kind, payload)
+        return kind == "comment" and cls.unlinked_content(kind, payload)
     @classmethod
     def _delivery_hold_reason(cls, db: sqlite3.Connection, kind: str, payload: dict[str, Any]) -> str | None:
         if cls.unlinked_content(kind, payload):
             return None
+        if kind == "project_update":
+            return None  # Retired, and never sent. A new hold on a sent one would reopen its finished work.
         if any(payload.get(key) for key in ("work_owner", "session_key", "admission_id", "claim", "release", "stop_intent_id")):
             return "Retained execution-derived delivery requires explicit reconciliation; automatic replay is disabled"
         if cls.reporting_notice(kind, payload):
@@ -595,7 +335,7 @@ class Store:
                     or not saved.get("profile") or not saved.get("board")):
                 return "Native reporting binding does not match the retained delivery; reconcile before migration"
             matched_task = matched_task or payload["task_id"] == work["task_id"]
-            if kind != "project_update" and payload["task_id"] != work["task_id"]:
+            if payload["task_id"] != work["task_id"]:
                 return "Native reporting binding does not match the retained delivery; reconcile before migration"
         return None if matched_task else "Native report has no matching task binding; reconcile before migration"
     @staticmethod
@@ -632,7 +372,7 @@ class Store:
             changed = False
             for row in db.execute("SELECT id,payload FROM outbox WHERE state IN ('pending','failed','sent') AND hold_reason IS NULL").fetchall():
                 payload = json.loads(row["payload"])
-                dependencies = {payload.get("requires_status_id"), *(payload.get("terminal_lines") or {}).values()} - {None, ""}
+                dependencies = {payload.get("requires_status_id")} - {None, ""}
                 if any(db.execute("SELECT 1 FROM outbox WHERE id=? AND hold_reason IS NOT NULL", (key,)).fetchone() for key in dependencies):
                     db.execute("UPDATE outbox SET hold_reason=? WHERE id=?",
                                ("Reporting depends on a retained delivery requiring explicit reconciliation", row["id"]))
@@ -672,12 +412,7 @@ class Store:
         """Falsy when the issue is free; otherwise the held writes, so a refusal can name them."""
         with self._tx() as db:
             return self._unresolved_terminal(db, issue_id, except_id=except_id)
-    @contextmanager
-    def guard_issue_work(self, issue_id: str) -> Iterator[bool]:
-        with self._tx() as db:
-            yield self._effect_admitted(db, issue_id)
     def admit_mutation(self, row_id: str, *, terminal: bool = False,
-                       expected_content: dict | None = None, conversation_attempt_id: str | None = None,
                        require_unattempted: bool = False, mutation_attempt_id: str | None = None) -> bool:
         """Persist a remote-send marker without using a Linear record as execution authority."""
         if getattr(self._local, "db", None) is not None:
@@ -695,8 +430,6 @@ class Store:
             if (self.after_native_session_history(row['kind'], payload) and
                     self.unsettled_native_session_history(payload['issue_id'], payload['session_id'])):
                 return False  # A later question/final must not be reopened by retained session history.
-            if expected_content is not None and payload.get("content") != expected_content:
-                return False
             if require_unattempted and payload.get("write_started") is not False:
                 return False  # Another sender started after this caller read the fresh row.
             if (payload.get("native_history") is True or payload.get("native_progress") is True) and payload.get("requires_status_id"):
@@ -704,7 +437,7 @@ class Store:
                 if not self.history_status_settled(dependency):
                     return False
             targets = self._targets(payload)
-            if not self.conversation_reply(row["kind"], payload) and not self._admitted(db, *targets):
+            if not self._admitted(db, *targets):
                 return False
             # A normal authorized issue edit/comment is independent of retained chat ownership.
             # An uncertain prior remote mutation still requires external reconciliation.
@@ -719,14 +452,10 @@ class Store:
             native_progress = (row["kind"] in ("comment", "activity") and
                                (payload.get("native_progress") is True or payload.get("native_history") is True)
                                and payload.get("task_id"))
-            if terminal or payload.get("terminal") and row["kind"] in ("comment", "activity") or native_progress or self.conversation_reply(row["kind"], payload) or row["kind"] in ("status", "description", "delegate", "project_update"):
+            if terminal or payload.get("terminal") and row["kind"] in ("comment", "activity") or native_progress or row["kind"] in ("status", "description", "delegate"):
                 # Every sender replaces this token, including callers that only use
                 # the legacy admission API. An older guard cannot clear its marker.
                 attempt_id = mutation_attempt_id or uuid.uuid4().hex
-                if self.conversation_reply(row["kind"], payload) and conversation_attempt_id:
-                    return bool(db.execute("UPDATE outbox SET payload=json_set(payload,'$.write_started',json('true'), "
-                        "'$.mutation_attempt_id',?,'$.conversation_attempt_id',?) WHERE id=?",
-                        (attempt_id, conversation_attempt_id, row_id)).rowcount)
                 return bool(db.execute("UPDATE outbox SET payload=json_set(payload,'$.write_started',json('true'), "
                     "'$.mutation_attempt_id',?) WHERE id=?", (attempt_id, row_id)).rowcount)
             return True
@@ -773,56 +502,19 @@ class Store:
             if payload.get("reconciliation") or not self.uncertain(row, payload) and not row["hold_reason"]: return False
             payload["reconciliation"] = {"outcome": outcome, "evidence": evidence.strip(), "at": at}
             payload["reconcile_required"], payload["reported"] = True, 1  # the operator acted; no alert
-            if payload.get("release"):
-                payload["applied"] = int(outcome == "applied")
-                # External release verification is not proof that retained execution ended.
-                # Keep its checkpoints, Stop and ownership/effect history unchanged.
-            state = "sent" if (payload.get("release") and payload.get("applied") or
-                               row["kind"] == "delegate" and outcome == "applied") else "failed"
+            state = "sent" if row["kind"] == "delegate" and outcome == "applied" else "failed"
             db.execute("UPDATE outbox SET payload=?, state=? WHERE id=?", (json.dumps(payload), state, row_id))
-            return True
-    DISMISSED = "dismissed-delivery:"
-    def dismiss_parked(self, marker: str, *, evidence: str, at: float) -> bool:
-        """Record an operator's dismissal of one parked inbox delivery and retire its unsent notice.
-
-        Nothing is deleted or replayed: the inbox row stays as it is, and the notice keeps its body
-        with the recorded evidence. A notice whose send already started is left for resolution."""
-        if not marker or not evidence.strip():
-            raise ValueError("dismissal requires the parked delivery and the evidence checked")
-        record = {"outcome": "dismissed", "evidence": evidence.strip(), "at": at}
-        with self._tx() as db:
-            if db.execute("SELECT 1 FROM metadata WHERE key=?", (self.DISMISSED + marker,)).fetchone():
-                return False
-            db.execute("INSERT INTO metadata (key, value) VALUES (?, ?)", (self.DISMISSED + marker, json.dumps(record)))
-            for row in db.execute("SELECT id, payload FROM outbox WHERE state != 'sent' AND "
-                                  "json_extract(payload, '$.parked_delivery') = ?", (marker,)).fetchall():
-                payload = json.loads(row["payload"])
-                if payload.get("reconciliation") or payload.get("write_started"):
-                    continue
-                payload.update(reconciliation=record, reconcile_required=True, reported=1)
-                db.execute("UPDATE outbox SET payload=?, state='failed' WHERE id=?", (json.dumps(payload), row["id"]))
             return True
     @staticmethod
     def _targets(payload: dict[str, Any]) -> set[str]:
-        return {ident for ident in (payload.get("owner_issue_id"), payload.get("resolve"),
-                                    *(payload.get("line_issues") or {}).values(),
-                                    payload.get("issue_id") if not str(payload.get("issue_id", "")).startswith("update:")
-                                    else None) if ident}
+        return {ident for ident in (payload.get("owner_issue_id"), payload.get("issue_id")) if ident}
     def _row_admitted(self, db: sqlite3.Connection, row_id: str, state: str | None = None) -> bool:
         self._hold_legacy_outbox(db)
         row = db.execute("SELECT kind, state, payload, hold_reason FROM outbox WHERE id=?", (row_id,)).fetchone()
         if not row or row["hold_reason"] is not None or state is not None and row["state"] != state:
             return False
         payload = json.loads(row["payload"])
-        return self.conversation_reply(row["kind"], payload) or self._admitted(db, *self._targets(payload))
-    @contextmanager
-    def guard_outbox(self, row_id: str, state: str = "pending") -> Iterator[bool]:
-        with self._tx() as db:
-            yield self._row_admitted(db, row_id, state)
-    @contextmanager
-    def guard_issue(self, issue_id: str) -> Iterator[bool]:
-        with self._tx() as db:
-            yield self._admitted(db, issue_id)
+        return self._admitted(db, *self._targets(payload))
     def activation_cutoff_ms(self, configured: int | None = None) -> int | None:
         """Persist the first fresh-work cutoff; never replace existing or differently-cut state."""
         with self._tx() as db:
@@ -934,7 +626,7 @@ class Store:
             changed = False
             for row in db.execute("SELECT id,payload FROM outbox WHERE hold_reason IS NULL").fetchall():
                 payload = json.loads(row["payload"])
-                dependencies = {payload.get("requires_status_id"), *(payload.get("terminal_lines") or {}).values()} - {None, ""}
+                dependencies = {payload.get("requires_status_id")} - {None, ""}
                 if dependencies & superseded:
                     db.execute("UPDATE outbox SET hold_reason=? WHERE id=?",
                                ("Reporting depends on a superseded delivery; retained history must not be replayed", row["id"]))
@@ -1098,30 +790,20 @@ class Store:
                     return False
             db.execute("UPDATE work SET last_event_id=MAX(last_event_id,?) WHERE issue_id=?", (event_id, issue_id))
             return True
-    PLAN_KEYS = frozenset({"written", "written_event", "pending", "pending_row", "backoff", "last_comment", "comment_row"})
-    def plan_state(self, issue_id: str) -> dict[str, Any]:
-        """What this bridge last wrote in the issue's agent plan section, and whether it backed off."""
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"plan-section:{issue_id}",)).fetchone()
-        return json.loads(row[0]) if row else {}
-    def plan_record(self, issue_id: str, **updates: Any) -> dict[str, Any]:
-        """Merge plan-section bookkeeping; a backed-off section stays backed off."""
-        if not issue_id or not updates or set(updates) - self.PLAN_KEYS:
-            raise ValueError("plan section record needs an issue and known fields")
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"plan-section:{issue_id}",)).fetchone()
-            state = json.loads(row[0]) if row else {}
-            state.update({key: value for key, value in updates.items() if value is not None})
-            for key in [key for key, value in updates.items() if value is None]:
-                state.pop(key, None)
-            state["backoff"] = bool(state.get("backoff")) or bool(updates.get("backoff"))
-            db.execute("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (f"plan-section:{issue_id}", json.dumps(state)))
-            return state
     def native_intent(self, key: str) -> dict[str, Any] | None:
         with self._tx() as db:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-intent:{key}",)).fetchone()
         return json.loads(row[0]) if row else None
+    def applied_stop(self, issue_id: str, task_id: str, event_id: int, since: float) -> float | None:
+        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``event_id``.
+
+        A Stop whose first try failed early names no event; it counts when it was pressed at or after ``since``."""
+        with self._tx() as db:
+            return db.execute("SELECT MAX(json_extract(value,'$.payload.stamp'))/1000.0 FROM metadata WHERE key GLOB ? "
+                              "AND json_extract(value,'$.state')='applied' AND json_extract(value,'$.payload.task_id')=? "
+                              "AND CASE WHEN json_extract(value,'$.payload.expected_event_id') IS NULL "
+                              "THEN json_extract(value,'$.payload.stamp')/1000.0>=? ELSE json_extract(value,'$.payload.expected_event_id')>=? END",
+                              (f"native-intent:stop:{issue_id}:*", task_id, since, event_id)).fetchone()[0]
     def record_unbound_stop(self, issue_id: str, source_ms: float, *, session_id: str,
                             activity_id: str, actor: str) -> dict[str, Any]:
         """Keep the newest authenticated Stop even across independent service instances."""
@@ -1288,15 +970,6 @@ class Store:
                 if latest is None:
                     latest = payload
             return bool(latest and (latest.get("content") or {}).get("type") == "response")
-    def put(self, issue_id: str, origin: str, owner_ref: str, *, task_id: str | None = None,
-            project_id: str | None = None, last_updated_at: float = 0.0) -> bool:
-        """Import a retained record without adopting/replacing existing work; grants no execution."""
-        with self._tx() as db:
-            if not self._effect_admitted(db, issue_id):
-                return False
-            return bool(db.execute(
-                "INSERT OR IGNORE INTO work (issue_id,origin,owner_ref,task_id,project_id,last_updated_at) "
-                "VALUES (?,?,?,?,?,?)", (issue_id,origin,owner_ref,task_id,project_id,last_updated_at)).rowcount)
     def update(self, issue_id: str, **fields: Any) -> bool:
         allowed = {"project_id", "last_updated_at", "linear_session_id", "last_event_id"}
         if not fields or not set(fields) <= allowed:
@@ -1352,15 +1025,6 @@ class Store:
                 return False
             if not db.execute("SELECT 1 FROM work WHERE issue_id = ?", (issue_id,)).fetchone(): return False
             if any(not self._admitted(db, *self._targets(payload)) for _, payload in writes): return False
-            for kind, payload in writes:
-                if kind == "project_update":
-                    prior = db.execute("SELECT payload, state FROM outbox WHERE kind='project_update' AND hold_reason IS NULL AND "
-                                       "json_extract(payload, '$.session_id')=? AND "
-                                       "json_extract(payload, '$.project_id') IS ? ORDER BY "
-                                       "CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, rowid DESC LIMIT 1",
-                                       (payload["session_id"], payload["project_id"])).fetchone()
-                    if prior and prior["state"] in ("pending", "failed") and not json.loads(prior["payload"]).get("frozen") \
-                            and not self._admitted(db, *self._targets(json.loads(prior["payload"]))): return False
             status_id = status_id or str(uuid.uuid4())
             for kind, payload in writes:
                 payload = dict(payload)
@@ -1375,35 +1039,9 @@ class Store:
                     status = next((value for key, value in writes if key == "status"), {})
                     if reuse_comment(self, db, row_id, payload, status=status, status_id=status_id, at=at):
                         continue
-                if kind == "project_update":
-                    # Project batches have their own queue: an older coalesced batch
-                    # may depend on a newer status without blocking that status.
-                    payload["issue_id"] = f"update:{payload['session_id']}:{payload['project_id'] or issue_id}"
-                    payload["terminal_lines"] = {ident: status_id for ident in payload["lines"]}
-                    existing = db.execute("SELECT * FROM outbox WHERE kind = 'project_update' AND hold_reason IS NULL AND "
-                                          "json_extract(payload, '$.session_id') = ? AND "
-                                          "json_extract(payload, '$.project_id') IS ? "
-                                          "ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, "
-                                          "rowid DESC LIMIT 1",
-                                          (payload["session_id"], payload["project_id"])).fetchone()
-                    if existing and self._requester_conflict(json.loads(existing["payload"]), payload):
-                        existing = None
-                    if existing:
-                        prior = json.loads(existing["payload"])
-                        if existing["state"] in ("pending", "failed") and not prior.get("frozen"):
-                            prior["lines"].update(payload["lines"])
-                            for key in ("line_issues", "terminal_lines"):
-                                prior.setdefault(key, {}).update(payload.get(key, {}))
-                            self._merge_requesters(prior, payload)
-                            prior.update({key: value for key, value in payload.items()
-                                          if key not in ("lines", "line_issues", "terminal_lines", "requester_sessions", "requester_activities")})
-                            prior["enqueued_at"] = at
-                            db.execute("UPDATE outbox SET payload = ?, next_at = MAX(next_at, ?) WHERE id = ?",
-                                       (json.dumps(prior), at + float(payload.get("quiet", 0)), existing["id"]))
-                        continue
                 body = json.dumps({**payload, "enqueued_at": payload.get("enqueued_at", at)})
                 db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, ?)",
-                           (row_id, kind, body, at + float(payload.get("quiet", 0))))
+                           (row_id, kind, body, at))
             self._sequence_native_history(db, issue_id)
             return True
     def capture_event(self, issue_id: str, event_id: int, writes: list[tuple[str, dict[str, Any]]],
@@ -1588,41 +1226,6 @@ class Store:
         with self._tx() as db:
             db.execute("UPDATE outbox SET attempts=MAX(attempts, 1), "
                        "payload=json_set(payload, '$.reconcile_required', 1) WHERE id=?", (row_id,))
-    def first_value(self, key: str, value: str) -> str:
-        """Keep the first value recorded for ``key`` and return it; later calls cannot change it."""
-        with self._tx() as db:
-            db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES (?,?)", (key, value))
-            return db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0]
-    @staticmethod
-    def _prompt_answer_key(issue_id: str, session_id: str, activity_id: str) -> str:
-        return "native-prompt-answer:" + json.dumps([issue_id, session_id, activity_id], separators=(",", ":"))
-
-    def prompt_disposition(self, issue_id: str, session_id: str, activity_id: str) -> str | None:
-        """Transport routing intent only; Core still owns admission and its receipt."""
-        with self._tx() as db:
-            row = db.execute("SELECT value FROM metadata WHERE key=?",
-                (self._prompt_answer_key(issue_id, session_id, activity_id),)).fetchone()
-            return row[0] if row else None
-
-    def remember_ordinary_prompt(self, issue_id: str, session_id: str, activity_id: str) -> bool:
-        """Commit ordinary routing before handoff, atomically against answer consumption."""
-        return self.first_value(self._prompt_answer_key(issue_id, session_id, activity_id), "ordinary") == "ordinary"
-
-    def prompt_answer_reserved(self, issue_id: str, session_id: str, activity_id: str) -> bool:
-        return self.prompt_disposition(issue_id, session_id, activity_id) not in (None, "ordinary")
-
-    def reserve_prompt_answer(self, issue_id: str, session_id: str, activity_id: str) -> str | None:
-        """Commit consumption before core effects; only one adapter may use this activity."""
-        token = uuid.uuid4().hex
-        saved = self.first_value(self._prompt_answer_key(issue_id, session_id, activity_id), token)
-        return token if saved == token else None
-
-    def release_prompt_answer(self, issue_id: str, session_id: str, activity_id: str, token: str) -> None:
-        """An unconsumed answer becomes ordinary input, without a replayable routing gap."""
-        with self._tx() as db:
-            db.execute("UPDATE metadata SET value='ordinary' WHERE key=? AND value=?",
-                (self._prompt_answer_key(issue_id, session_id, activity_id), token))
-
     # -- outbox -----------------------------------------------------------
     def enqueue(self, kind: str, payload: dict[str, Any], *, at: float | None = None) -> str:
         row_id = str(payload.get("id") or uuid.uuid4())
@@ -1648,7 +1251,7 @@ class Store:
                     return ""
             targets = self._targets(payload)
             if payload.get("content_action"):
-                if (not self.conversation_reply(kind, payload) and not self._admitted(db, *targets)) or (not self.independent_message(kind, payload) and
+                if not self._admitted(db, *targets) or (not self.independent_message(kind, payload) and
                         any(self._unresolved_terminal(db, target) for target in targets)): return ""
             elif self.reporting_notice(kind, payload):
                 if not self._admitted(db, *targets): return ""
@@ -1656,13 +1259,6 @@ class Store:
             body = json.dumps({**payload, "enqueued_at": payload.get("enqueued_at", now)})
             db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, ?)", (row_id, kind, body, now))
         return row_id
-    def enqueue_many(self, writes: list[tuple[str, dict[str, Any]]], *, at: float) -> bool:
-        with self._tx() as db:
-            if any(not self._effect_admitted(db, *self._targets(payload)) for _, payload in writes): return False
-            for kind, payload in writes:
-                db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, ?)",
-                           (str(uuid.uuid4()), kind, json.dumps({**payload, "enqueued_at": at}), at))
-            return True
     def enqueue_once(self, kind: str, payload: dict[str, Any], marker: str, *, at: float) -> str:
         """Capture an ingress failure alert once across retries and process restarts."""
         with self._tx() as db:
@@ -1681,31 +1277,21 @@ class Store:
         def eligible(alias: str) -> str:
             dependency = f"json_extract({alias}.payload, '$.requires_status_id')"
             return (f"({alias}.hold_reason IS NULL AND NOT EXISTS (SELECT 1 FROM outbox h WHERE h.id={dependency} "
-                    "AND json_extract(h.payload, '$.reconcile_required')=1 AND "
-                    f"({alias}.kind != 'project_update' OR json_extract({alias}.payload, '$.issue_id')="
-                    "json_extract(h.payload, '$.issue_id'))) AND "
-                    f"({alias}.kind = 'project_update' OR COALESCE({dependency}, '') = '' OR "
+                    "AND json_extract(h.payload, '$.reconcile_required')=1) AND "
+                    f"(COALESCE({dependency}, '') = '' OR "
                     f"EXISTS (SELECT 1 FROM outbox s WHERE s.id = {dependency} "
                     "AND (s.state = 'sent' OR (s.state = 'failed' AND (s.attempts = 0 OR EXISTS ("
                     "SELECT 1 FROM outbox l WHERE l.kind = 'status' AND l.state = 'sent' AND l.rowid > s.rowid "
                     "AND json_extract(l.payload, '$.issue_id') = json_extract(s.payload, '$.issue_id'))))))))")
         with self._tx() as db:
             self._hold_legacy_outbox(db)
-            # Older versions retired one-try native messages even after an uncertain send.
-            # Recover only that undecided state for readback; explicit refusals remain failed.
-            db.execute("UPDATE outbox SET state='pending' WHERE state='failed' AND kind='activity' "
-                "AND hold_reason IS NULL AND json_extract(payload,'$.native_reply_version')=1 "
-                "AND json_extract(payload,'$.one_try')=1 "
-                "AND json_extract(payload,'$.write_started')=1 "
-                "AND json_type(payload,'$.failure_kind') IS NULL AND json_type(payload,'$.applied') IS NULL")
             rows = db.execute(
                 "SELECT o.* FROM outbox o WHERE o.state = 'pending' AND " + eligible("o") +
-                " AND (" + ADVISORY + " OR (o.kind='activity' AND (json_extract(o.payload, '$.native_reply_version')=1 "
-                "OR json_extract(o.payload,'$.native_outcome_pointer')=1)) OR o.rowid = ("  # thoughts never wait for, or hold, issue writes
+                " AND (" + ADVISORY + " OR (o.kind='activity' AND "
+                "json_extract(o.payload,'$.native_outcome_pointer')=1) OR o.rowid = ("  # thoughts never wait for, or hold, issue writes
                 " SELECT MIN(p.rowid) FROM outbox p WHERE p.state = 'pending' AND " + eligible("p") +
                 " AND NOT " + ADVISORY + " "
                 "AND COALESCE(json_extract(p.payload,'$.native_outcome_pointer'),0)!=1 "
-                "AND NOT (p.kind='activity' AND COALESCE(json_extract(p.payload,'$.native_reply_version'),0)=1) "
                 "AND json_extract(p.payload, '$.issue_id') IS json_extract(o.payload, '$.issue_id')"
                 ")) AND o.next_at <= ? ORDER BY COALESCE(json_extract(o.payload, '$.initial_ack'), 0) DESC, o.rowid", (now,)).fetchall()
         return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
@@ -1774,9 +1360,7 @@ class Store:
     def after_native_session_history(cls, kind: str, payload: dict) -> bool:
         """Only visible decision/closing replies depend on this session's retained history."""
         return (kind == 'activity' and bool(payload.get('session_id')) and
-                (payload.get('native_outcome_pointer') is True or
-                 cls.conversation_reply(kind, payload) and
-                 (payload.get('turn_final') is True or payload['content']['type'] == 'elicitation')))
+                payload.get('native_outcome_pointer') is True)
 
     def unsettled_native_session_history(self, issue_id: str, session_id: str) -> bool:
         """Retained notes order this session's lifecycle, never its ordinary issue comments.
@@ -1817,18 +1401,6 @@ class Store:
             db.execute("UPDATE outbox SET state = 'sent', payload = json_set(payload, '$.applied', ?) WHERE id = ?",
                        (int(applied), row_id))
             return True
-    def retire_unattempted_action(self, row_id: str, content: dict) -> bool:
-        """Drop a disposable status only while its exact content is proven unattempted."""
-        with self._tx() as db:
-            row = db.execute("SELECT * FROM outbox WHERE id=?", (row_id,)).fetchone()
-            if not row or row["state"] != "pending" or row["hold_reason"] is not None:
-                return False
-            payload = json.loads(row["payload"])
-            if (not self.conversation_reply(row["kind"], payload) or
-                    payload.get("write_started") is not False or payload.get("ephemeral") is not True or
-                    payload.get("content") != content or content.get("type") != "action"):
-                return False
-            return self.mark_sent(row_id, False)
     def note_reason(self, row_id: str, key: str, reason: str | None) -> None:
         """Keep a decision's closed reason code on the row, so it outlives log rotation."""
         if reason and key in ("outcome_reason", "failure_reason"):
@@ -1853,14 +1425,6 @@ class Store:
             return bool(db.execute(self._DELEGATE_PENDING, (issue_id,)).fetchone() or db.execute(
                 "SELECT 1 FROM outbox WHERE kind='delegate' AND json_extract(payload, '$.issue_id')=? "
                 "AND json_extract(payload, '$.expected_binding_revision')=? LIMIT 1", (issue_id, revision)).fetchone())
-    def drop_unsent_delegate(self, issue_id: str, task_id: str, *, at: float) -> int:
-        """Refuse this task's queued delegate writes that never started; recovery treats them as decided."""
-        with self._tx() as db:
-            return db.execute("UPDATE outbox SET state='failed', payload=json_set(payload, "
-                              "'$.failure_kind', 'rejected', '$.last_error', 'Admission was superseded before the delegate was sent', "
-                              "'$.admission_superseded', json('true'), '$.reported', 1) WHERE kind='delegate' AND state='pending' "
-                              "AND json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.task_id')=? "
-                              "AND json_type(payload, '$.write_started')='false'", (issue_id, task_id)).rowcount
     _DELEGATE_WRITTEN = ("SELECT 1 FROM outbox WHERE kind='delegate' AND json_extract(payload, '$.issue_id')=? "
                          "AND json_extract(payload, '$.expected_binding_revision')=? AND NOT (state='failed' "
                          "AND json_type(payload, '$.write_started')='false' AND json_type(payload, '$.delegate_receipt') IS NULL "
@@ -1940,10 +1504,6 @@ class Store:
         if not row or not row["intent"]: return None
         return {"id": row["id"], "state": row["intent"], "refused": self._refused_in_progress(row),
                 "recovered": row["claim_event"] is not None}
-    def verified_release(self, row_id: str) -> bool:
-        row = self.outbox_row(row_id)
-        return bool(row and not row.get("hold_reason") and row["state"] == "sent" and row["kind"] == "status"
-                    and row["payload"].get("release") and row["payload"].get("applied"))
     @staticmethod
     def history_status_settled(row: dict | None) -> bool:
         if not row or row["kind"] != "status" or row.get("hold_reason"):
@@ -1961,12 +1521,6 @@ class Store:
             row = db.execute("SELECT state, kind, json_extract(payload, '$.applied') FROM outbox WHERE hold_reason IS NULL AND id = ?",
                              (row_id,)).fetchone()
         return bool(row and row["state"] == "sent" and row["kind"] == "status" and row[2] == 1)
-    def terminal_text(self, status_id: str) -> str:
-        with self._tx() as db:
-            rows = db.execute("SELECT COALESCE(json_extract(payload, '$.body'), "
-                              "json_extract(payload, '$.content.body'), '') FROM outbox WHERE "
-                              "json_extract(payload, '$.requires_status_id')=?", (status_id,)).fetchall()
-        return " ".join(row[0] for row in rows)
     def drop(self, row_id: str) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return
@@ -2139,10 +1693,6 @@ class Store:
                 db.execute("UPDATE chat_outbox SET state='sent', last_error=NULL WHERE id=? AND state='pending'", (row_id,))
             else:
                 db.execute("UPDATE chat_outbox SET last_error=? WHERE id=?", (error[:300], row_id))
-    def chat_line(self, row_id: str) -> dict[str, Any] | None:
-        with self._tx() as db:
-            row = db.execute("SELECT * FROM chat_outbox WHERE id=?", (row_id,)).fetchone()
-        return dict(row) if row else None
     def revive_failed(self, now: float) -> int:
         """After any successful write, give timed-out rows one more try (same client id). A status
         write superseded by a later one for the same issue stays failed, so it cannot land stale.
@@ -2167,204 +1717,10 @@ class Store:
                                "WHERE id=?", (now, now, row["id"]))
                     revived += 1
             return revived
-    @staticmethod
-    def _latest_project_update(db: sqlite3.Connection, session_id: str, project_id: str | None):
-        return db.execute("SELECT * FROM outbox WHERE kind = 'project_update' AND hold_reason IS NULL AND "
-                          "json_extract(payload, '$.session_id') = ? AND json_extract(payload, '$.project_id') IS ? "
-                          "ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, "
-                          "rowid DESC LIMIT 1", (session_id, project_id)).fetchone()
-    def project_update(self, session_id: str, project_id: str) -> dict[str, Any] | None:
-        with self._tx() as db:
-            row = self._latest_project_update(db, session_id, project_id)
-        return {**dict(row), "payload": json.loads(row["payload"])} if row else None
     def outbox_row(self, row_id: str) -> dict[str, Any] | None:
         with self._tx() as db:
             row = db.execute("SELECT * FROM outbox WHERE id = ?", (row_id,)).fetchone()
         return {**dict(row), "payload": json.loads(row["payload"])} if row else None
-    @staticmethod
-    def _merge_requesters(prior, payload):
-        # An existing member retains its original evidence coordinates, including
-        # legacy creator-based evidence. A later Activity cannot thaw its request.
-        if not payload.get("requester_sessions"):
-            return
-        sessions = prior.setdefault("requester_sessions", {})
-        for issue, session in payload.get("requester_sessions", {}).items():
-            if issue not in sessions:
-                sessions[issue] = session
-                activity = (payload.get("requester_activities") or {}).get(issue)
-                if activity:
-                    prior.setdefault("requester_activities", {})[issue] = activity
-    @staticmethod
-    def _requester_conflict(prior, payload):
-        old, new = prior.get("requester_sessions") or {}, payload.get("requester_sessions") or {}
-        return bool(old) != bool(new) or any(key in old and old[key] != value for key, value in new.items())
-    def queue_project_update(self, payload: dict[str, Any], *, due: float, quiet: bool) -> bool:
-        """Merge a session's update atomically with terminal capture in finish()."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            if not self._effect_admitted(db, *self._targets(payload)): return False
-            row = self._latest_project_update(db, payload["session_id"], payload["project_id"])
-            if row and self._requester_conflict(json.loads(row["payload"]), payload): row = None
-            if row:
-                prior = json.loads(row["payload"])
-                if (row["state"] not in ("pending", "failed") or prior.get("frozen") or
-                        prior.get("write_started") is True or
-                        ("write_started" not in prior and prior.get("send_body"))):
-                    return True
-                if prior.get("followup") and not set(payload["lines"]) <= set(prior["lines"]):
-                    # A split remainder contains only its original unpublished
-                    # members. Later same-session updates cannot reintroduce a
-                    # published line or expand the once-per-project/session batch.
-                    return True
-                if not self._admitted(db, *self._targets(prior)): return False
-                prior["lines"].update(payload["lines"])
-                prior.setdefault("line_issues", {}).update(payload.get("line_issues", {}))
-                self._merge_requesters(prior, payload)
-                if payload.get("terminal"):
-                    prior["terminal"] = True
-                    prior["owner_issue_id"] = payload.get("owner_issue_id")
-                    prior["requires_status_id"] = payload.get("requires_status_id")
-                    prior.setdefault("terminal_lines", {}).update(payload.get("terminal_lines", {}))
-                else:
-                    terminal_lines = prior.setdefault("terminal_lines", {})
-                    for ident in payload["lines"]:
-                        terminal_lines.pop(ident, None)
-                    if terminal_lines:
-                        ident, status_id = next(reversed(terminal_lines.items()))
-                        prior["terminal"] = True
-                        prior["owner_issue_id"] = prior["line_issues"].get(ident, "")
-                        prior["requires_status_id"] = status_id
-                    else:
-                        prior["terminal"] = False
-                        prior["owner_issue_id"] = ""
-                        prior["requires_status_id"] = ""
-                prior["resolve"] = payload.get("resolve") or prior.get("resolve")
-                next_at = max(due, float(row["next_at"])) if quiet else due
-                db.execute("UPDATE outbox SET payload = ?, next_at = ? WHERE id = ?",
-                           (json.dumps(prior), next_at, row["id"]))
-            else:
-                db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, 'project_update', ?, ?)",
-                           (str(uuid.uuid4()), json.dumps({**payload, "enqueued_at": due}), due))
-            return True
-    def project_not_applied(self, row_id: str, *, known_rejection: bool = False, started_before=None,
-                            attempt_id: str | None = None) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload FROM outbox WHERE id=? AND kind='project_update' AND state='pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row:
-                return False
-            payload = json.loads(row["payload"])
-            if attempt_id is not None and payload.get("mutation_attempt_id") != attempt_id:
-                return False
-            if known_rejection:
-                prior = payload.get("write_started") if started_before is None else started_before
-                legacy_create = prior is None and payload.get("send_body") is not None
-                # Already started, or a prepared legacy create: do not thaw and do not retry.
-                # A missing marker with no send body has not started, even if attempts > 0.
-                if prior is True or legacy_create:
-                    return False
-                if payload.get("send_body") is None:
-                    return True
-                payload["frozen"] = True
-                payload["write_started"] = False
-                db.execute("UPDATE outbox SET payload=? WHERE id=?", (json.dumps(payload), row_id))
-                return True
-            if payload.get("write_started") is not False:
-                return False
-            db.execute("UPDATE outbox SET payload=json_set(payload, '$.frozen', json('false'), '$.write_started', json('false')) WHERE id=?", (row_id,))
-            return True
-    def freeze_project_update(self, row_id: str, expected: dict[str, Any], now: float,
-                              body: str, project_id: str | None) -> bool | None:
-        """Freeze the preflighted body only if it is still unchanged and due."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT * FROM outbox WHERE id = ? AND kind = 'project_update' AND state = 'pending' AND hold_reason IS NULL",
-                             (row_id,)).fetchone()
-            if not row:
-                return False
-            if row["next_at"] > now:
-                return False
-            payload = json.loads(row["payload"])
-            if payload != expected:
-                return None
-            if not self._admitted(db, *self._targets(payload)): return False
-            if not payload.get("frozen"):
-                # write_started true, or a prepared body with no marker, must not be
-                # reprojected. Attempts alone are pre-send retries and may still freeze.
-                if payload.get("write_started") is True or (
-                        "write_started" not in payload and payload.get("send_body")):
-                    return False
-                payload["frozen"] = True
-                payload["write_started"] = False
-                payload["send_body"] = body
-                payload["send_project_id"] = project_id
-                db.execute("UPDATE outbox SET payload = ? WHERE id = ?", (json.dumps(payload), row_id))
-        return True
-    def split_project_update(self, row_id: str, expected: dict[str, Any], now: float,
-                             waiting: set[str]) -> bool | None:
-        """Keep status-blocked lines pending while the eligible lines use this client id."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload, next_at FROM outbox WHERE id=? AND kind='project_update' "
-                             "AND state='pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row or row["next_at"] > now:
-                return False
-            if json.loads(row["payload"]) != expected:
-                return None
-            if not self._admitted(db, *self._targets(expected)): return False
-            # The exact unstarted row may partition again as original held
-            # members regain scope. Sent siblings do not own this request ID.
-            if expected.get("write_started") is True or expected.get("frozen") or (
-                    "write_started" not in expected and expected.get("send_body")):
-                return False
-            if not waiting or waiting == set(expected["lines"]):
-                return False
-            ready, deferred = dict(expected), dict(expected)
-            deferred["followup"] = True
-            for part, idents in ((ready, set(expected["lines"]) - waiting), (deferred, waiting)):
-                part["lines"] = {ident: expected["lines"][ident] for ident in idents}
-                part["line_issues"] = {ident: value for ident, value in expected.get("line_issues", {}).items()
-                                       if ident in idents}
-                part["terminal_lines"] = {ident: value for ident, value in expected.get("terminal_lines", {}).items()
-                                          if ident in idents}
-                part["resolve"] = next(iter(part["line_issues"].values()), expected.get("resolve"))
-                part["terminal"] = bool(part["terminal_lines"])
-                ident = next(iter(part["terminal_lines"]), None)
-                part["owner_issue_id"] = part["line_issues"].get(ident, "") if ident else ""
-                part["requires_status_id"] = part["terminal_lines"].get(ident, "") if ident else ""
-                if part.get("task_id"):
-                    # Each split keeps a native reporting anchor belonging to
-                    # its own lines, never the removed sibling's task identity.
-                    work = db.execute("SELECT task_id FROM work WHERE issue_id=? AND origin='native'",
-                                      (part["resolve"],)).fetchone()
-                    if work:
-                        part["task_id"] = work["task_id"]
-            db.execute("UPDATE outbox SET payload=? WHERE id=?", (json.dumps(ready), row_id))
-            db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, 'project_update', ?, ?)",
-                       (str(uuid.uuid4()), json.dumps(deferred), row["next_at"]))
-        return True
-    def drop_unpublished_update(self, row_id: str, expected: dict[str, Any], now: float) -> bool | None:
-        """Forget an empty batch only if no valid line merged during preflight."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            row = db.execute("SELECT payload, next_at FROM outbox WHERE id = ? AND kind = 'project_update' "
-                             "AND state = 'pending' AND hold_reason IS NULL", (row_id,)).fetchone()
-            if not row or row["next_at"] > now:
-                return False
-            if json.loads(row["payload"]) != expected:
-                return None
-            if not self._admitted(db, *self._targets(expected)): return False
-            db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
-        return True
-    def pending_claim(self, issue_id: str) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            return bool(db.execute(
-                "SELECT 1 FROM outbox c WHERE c.hold_reason IS NULL AND c.kind = 'status' AND "
-                "json_extract(c.payload, '$.issue_id') = ? AND json_extract(c.payload, '$.claim') = 1 AND "
-                "(c.state = 'pending' OR (c.state = 'failed' AND c.attempts > 0 AND NOT EXISTS ("
-                "SELECT 1 FROM outbox l WHERE l.kind = 'status' AND l.rowid > c.rowid AND "
-                "json_extract(l.payload, '$.issue_id') = ?))) LIMIT 1", (issue_id, issue_id)).fetchone())
     def progress_reported(self, issue_id: str, task_id: str, action: str) -> bool:
         """A native progress milestone for this binding is queued, published, or may have landed.
 
@@ -2383,19 +1739,6 @@ class Store:
                 "(json_extract(payload, '$.content.action') = ? OR "
                 "substr(json_extract(payload, '$.body'), 1, length(?) + 1) = ? || ':') LIMIT 1",
                 (issue_id, task_id, action, action, action)).fetchone())
-    def has_start_ack(self, issue_id: str, task_id: str) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            return bool(db.execute("SELECT 1 FROM outbox WHERE hold_reason IS NULL AND kind='status' AND "
-                                   "json_extract(payload, '$.issue_id')=? AND "
-                                   "json_extract(payload, '$.task_id')=? AND "
-                                   "json_extract(payload, '$.claim')=1 LIMIT 1", (issue_id, task_id)).fetchone())
-    def status_pending(self, row_id: str) -> bool:
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            return bool(db.execute("SELECT 1 FROM outbox WHERE hold_reason IS NULL AND id = ? AND kind = 'status' AND "
-                                   "(state = 'pending' OR (state = 'failed' AND attempts > 0))",
-                                   (row_id,)).fetchone())
     def report(self, row_id: str) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return
@@ -2403,20 +1746,5 @@ class Store:
     def rewrite(self, row_id: str, payload: dict[str, Any], next_at: float) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return
-            row = db.execute("SELECT kind FROM outbox WHERE id=?", (row_id,)).fetchone()
-            if not self.conversation_reply(row["kind"], payload) and not self._admitted(db, *self._targets(payload)): return
+            if not self._admitted(db, *self._targets(payload)): return
             db.execute("UPDATE outbox SET payload = ?, next_at = ? WHERE id = ?", (json.dumps(payload), next_at, row_id))
-    def delay_session_updates(self, session_id: str, next_at: float, *, turn_id: str = "") -> None:
-        """Quiet period: each identified turn retains its first captured deadline across replay."""
-        with self._tx() as db:
-            self._hold_legacy_outbox(db)
-            rows = db.execute("SELECT id, payload FROM outbox WHERE kind='project_update' AND state='pending' AND hold_reason IS NULL AND "
-                              "COALESCE(json_extract(payload, '$.frozen'), 0)=0 AND "
-                              "json_extract(payload, '$.session_id')=?", (session_id,)).fetchall()
-            if turn_id and rows:
-                key = json.dumps(["turn_end", session_id, turn_id])
-                db.execute("INSERT OR IGNORE INTO metadata(key,value) VALUES (?,?)", (key, str(next_at)))
-                next_at = float(db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0])
-            for row in rows:
-                if self._admitted(db, *self._targets(json.loads(row["payload"]))):
-                    db.execute("UPDATE outbox SET next_at=MAX(next_at, ?) WHERE id=?", (next_at, row["id"]))

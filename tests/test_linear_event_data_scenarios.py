@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_linear_isolation_scenarios as isolation
+from linear_fake_api import add_checkpoint
 import test_linear_native_bridge_scenarios as native
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
 
@@ -33,7 +34,10 @@ class EventDataScenarios(unittest.TestCase):
             clock.now += 1
             with board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
                 native.kb.complete_task(conn, other, result="Verified independent native outcome")
-                if comment:
+                if kind == "checkpoint":
+                    add_checkpoint(native.kb, conn, task_id, "worker", payload["body"])
+                    event_id = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
+                elif comment:
                     native.kb.add_comment(conn, task_id, "operator", COMMENT)
                     event_id = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
                     if payload is not GENERATED:

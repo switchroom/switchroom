@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work
 load_plugin()
 from hermes_fleet_linear_plugin.bridge import Kanban
 from hermes_fleet_linear_plugin import bridge as bridge_module
@@ -205,7 +205,7 @@ class DurableCloseoutTests(unittest.TestCase):
             path = Path(directory) / 'state.db'
             store = Store(path)
             old = store.enqueue('comment', {'issue_id': ISSUE, 'body': 'Old retirement', 'takeover': True}, at=1)
-            store.put(ISSUE, 'kanban', SESSION, task_id='new-task')
+            put_work(store, ISSUE, 'kanban', SESSION, task_id='new-task')
             bridge = Bridge(store, api, FakeKanban(), profile='synthetic', clock=lambda: 10)
             self.assertEqual(bridge.flush(), 0)
             saved = Store(path).outbox_row(old)
@@ -541,10 +541,9 @@ class DurableCloseoutTests(unittest.TestCase):
                 kanban.record_completion(task, 1)
                 with patch.object(bridge_module, 'pr_state', return_value=None):
                     bridge._finished(store.get(ISSUE), event_id=1)
-                pending = store.pending()  # Project batches use their own queue; inspect all captured components.
+                pending = store.pending()
                 status = next(row['payload']['state'] for row in pending if row['kind'] == 'status')
                 self.assertEqual(status, 'done' if done else 'blocked')
-                self.assertEqual(any(row['kind'] == 'project_update' for row in pending), done)
                 response = next(row for row in pending if row['kind'] == 'activity')
                 comments = [row for row in pending if row['kind'] == 'comment'
                             and row['payload'].get('native_outcome_comment')]
@@ -595,7 +594,7 @@ class DurableCloseoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             authority = Authority()
             store, kanban = Store(Path(directory) / 'state.db'), FakeKanban()
-            store.put(ISSUE, 'chat', 'stopped-legacy-owner')
+            put_work(store, ISSUE, 'chat', 'stopped-legacy-owner')
             before_work = store.get(ISSUE)
             old = store.enqueue('activity', {'issue_id': ISSUE, 'session_id': SESSION,
                 'session_key': 'stopped-legacy-owner', 'one_try': True,

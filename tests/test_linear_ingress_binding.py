@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from contextlib import closing
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, put_work
 from linear_ingress_fixture import IngressStore, Route
 
 load_plugin()
@@ -44,14 +44,12 @@ class IngressBindingTests(unittest.TestCase):
         bridge.drain_ingress(self.inbox)
         self.assertEqual(self.statuses(), {"target": "imported", "local-name": "pending", "foreign": "pending"})
         self.assertEqual(bridge.profile, "default")
-        self.assertTrue(bridge.chat_profile_matches("default"))
-        self.assertFalse(bridge.chat_profile_matches("worker-a"))
         self.assertFalse(self.store.active())
         self.assertFalse(self.store.pending())
 
     def test_target_stop_uses_same_binding_and_precedes_bounded_normal_work(self):
         from unittest.mock import patch
-        self.store.put("i", "chat", "owner")
+        put_work(self.store, "i", "chat", "owner")
         self.enqueue("worker-a", "a-work", {"type": "unused", "tag": "work"})
         stop = {"agentActivity": {"signal": "stop", "createdAt": "2026-10-06T00:00:00Z"},
                 "agentSession": {"issue": {"id": "i"}}, "tag": "target-stop"}
@@ -139,7 +137,7 @@ class IngressBindingTests(unittest.TestCase):
 
     def test_failing_stop_retries_sooner_than_ordinary_work(self):
         from unittest.mock import patch
-        self.store.put("i", "chat", "owner")
+        put_work(self.store, "i", "chat", "owner")
         stop = {"agentActivity": {"signal": "stop"}, "agentSession": {"issue": {"id": "i"}}}
         self.enqueue("default", "stop", stop)
         self.enqueue("default", "work", {"type": "unused"})
@@ -160,7 +158,7 @@ class IngressBindingTests(unittest.TestCase):
 
     def test_reopened_consumer_keeps_owner_and_does_not_repeat_imports(self):
         from unittest.mock import patch
-        self.store.put("i", "chat", "owner", last_updated_at=1000)
+        put_work(self.store, "i", "chat", "owner", last_updated_at=1000)
         before = self.store.get("i")
         self.enqueue("worker-a", "target")
         self.bridge({"ingress_profile": "worker-a"}).drain_ingress(self.inbox)

@@ -371,8 +371,8 @@ class ActiveRecoveryScenarios(unittest.TestCase):
         self.later()
         f.remote.touch("issue-1")
         current = f.bridge.may_write
-        f.bridge.may_write = lambda issue, claim, queued_at=0.0, seen=None, source_ms=None, history_fence=False: \
-            current(issue, claim, queued_at, seen, source_ms, False)  # the older updatedAt-only fence
+        f.bridge.may_write = lambda issue, queued_at=0.0, seen=None, source_ms=None, history_fence=False: \
+            current(issue, queued_at, seen, source_ms, False)  # the older updatedAt-only fence
         self.ticks(1)
         self.assertEqual(f.remote.state("issue-1"), "Todo")
         self.assertTrue(f.bridge.store.latest_status("issue-1")["refused"])

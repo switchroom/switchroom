@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import tempfile
 import time
 import unittest
@@ -85,14 +84,12 @@ class LinearOutboxOrderTests(unittest.TestCase):
         attempted = self.store.outbox_row(self.status["id"])
         self.store.retry(attempted, 100)
         self.assertTrue(self.store.issue_reconciliation_blocked("issue-1"))
-        self.assertFalse(self.store.put("issue-1", "chat", "fresh"))
         self.assertEqual(self.store.enqueue("status", {"issue_id": "issue-1", "task_id": "native-1", "state": "in_progress"}, at=101), "")
         with self.assertRaises(ValueError):
             self.store.reconcile_terminal(self.status["id"], outcome="applied", evidence="", at=102)
         self.assertTrue(self.store.reconcile_terminal(
             self.status["id"], outcome="not_applied", evidence="https://docs.example/verified", at=102))
         self.assertFalse(self.store.issue_reconciliation_blocked("issue-1"))
-        self.assertFalse(self.store.put("issue-1", "chat", "fresh"))
         self.assertIsNotNone(self.store.native_binding("issue-1"))
         receipt = self.store.outbox_row(self.status["id"])
         self.assertEqual(receipt["state"], "failed")
@@ -141,7 +138,7 @@ class LinearPluginUnitTests(unittest.TestCase):
 
     def test_production_file_inventory(self) -> None:
         self.assertEqual(sorted(p.name for p in PLUGIN.iterdir() if p.is_file()),
-                         ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "checkpoints.py", "diag.py", "intake.py", "native_input.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
+                         ["README.md", "__init__.py", "acceptance.py", "api.py", "bridge.py", "chat.py", "checkpoints.py", "diag.py", "intake.py", "native_store.py", "oauth.py", "ops.py", "origin.py", "outcome.py", "plugin.yaml",
                           "presence.py", "senders.py", "store.py", "transport.py", "waits.py", "work.py"])
 
     def test_public_plugins_read_no_fork_only_session_fields(self) -> None:
@@ -204,7 +201,6 @@ class LinearPluginUnitTests(unittest.TestCase):
             ("issueUpdate", lambda api: api.update_issue("issue-1", {"stateId": "done"})),
             ("commentCreate", lambda api: api.create_comment("client-1", "issue-1", "body")),
             ("agentActivityCreate", lambda api: api.create_activity("client-1", "session-1", {"type": "response"})),
-            ("projectUpdateCreate", lambda api: api.create_project_update("client-1", "project-1", "body")),
         )
         malformed = (False, None, 1, "true", {}, "missing")
         for mutation, invoke in mutations:
@@ -227,7 +223,6 @@ class LinearPluginUnitTests(unittest.TestCase):
             ("issueUpdate", lambda api: api.update_issue("issue-1", {"stateId": "done"})),
             ("commentCreate", lambda api: api.create_comment("client-1", "issue-1", "body")),
             ("agentActivityCreate", lambda api: api.create_activity("client-1", "session-1", {"type": "response"})),
-            ("projectUpdateCreate", lambda api: api.create_project_update("client-1", "project-1", "body")),
         )
         for mutation, invoke in mutations:
             with self.subTest(mutation=mutation):
@@ -317,28 +312,6 @@ class LinearPluginUnitTests(unittest.TestCase):
             self.assertTrue(store.finish("i", [("status", {"issue_id": "i", "task_id": "native-i", "state": "done"})], at=1000))
             self.assertIsNotNone(store.native_binding("i"))
             self.assertEqual(len(store.pending()), 1)
-
-    def test_existing_work_table_adds_reporting_columns_only(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "state.db"
-            with sqlite3.connect(path) as db:
-                db.execute("CREATE TABLE work (issue_id TEXT PRIMARY KEY, origin TEXT NOT NULL, "
-                           "owner_ref TEXT NOT NULL, task_id TEXT, project_id TEXT, "
-                           "last_updated_at REAL NOT NULL DEFAULT 0)")
-                db.execute("INSERT INTO work VALUES ('i', 'chat', 'chat-key', NULL, NULL, 0)")
-            store = Store(path)
-            self.assertEqual(set(store.get("i")) - {"issue_id", "origin", "owner_ref", "task_id", "project_id",
-                                                    "last_updated_at"}, {"linear_session_id", "last_event_id", "closed_at"})
-            store.update("i", linear_session_id="session-1")
-            for retired in ("panel_note", "stop_requested_at"):
-                with self.assertRaises(ValueError):
-                    store.update("i", **{retired: "x"})
-            self.assertEqual(Store(path).get("i")["linear_session_id"], "session-1")
-
-
-
-
-
 
 class FakeConnect:
     """A 1Password Connect item: whole-field PATCH semantics, as the live service needs."""

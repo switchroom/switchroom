@@ -8,7 +8,6 @@ completed the Agent Session while that session's tracked work was still running.
 from __future__ import annotations
 
 import json
-import time
 import unittest
 from unittest.mock import patch
 
@@ -82,7 +81,7 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
         task_id = self.session_task()
         with self.board.conn() as conn:
             self.fixture.checkpoint(conn, task_id, "worker", "Reproduced the slug hold on the bound task.")
-        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
+        checkpoint = max(self.board.checkpoint_events(task_id))
         self.rename()
         with patch.object(bridge_module, "task_issue_scope", exact_url_scope):
             for _ in range(2):
@@ -122,7 +121,7 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
             self.assertTrue(native.kb.edit_task(conn, task_id,
                 body="Linear issue OPS-2: https://linear.example/ws/issue/OPS-2/a-11-synthetic-issue"))
             self.fixture.checkpoint(conn, task_id, "worker", "Progress on the other issue.")
-        checkpoint = next(event.id for event in self.board.history(task_id, 0) if event.kind == "checkpoint")
+        checkpoint = max(self.board.checkpoint_events(task_id))
         self.rename()
         before = self.store.pending()
         self.bridge.pump_kanban()
@@ -130,60 +129,6 @@ class SlugScopeAndSessionReplyScenarios(unittest.TestCase):
         self.assertLess(self.store.get(native.ISSUE)["last_event_id"], checkpoint)
         self.assertEqual(self.store.pending(), before)
         self.assertNotIn("Progress on the other issue.", self.outbox_bodies())
-
-    def reply(self, text):
-        from hermes_fleet_linear_plugin.native_input import queue_reply
-        row_id = queue_reply(self.bridge, native.ISSUE, native.SESSION, native.ACTIVITY, text)
-        self.bridge.flush(only_id=row_id)
-        return self.store.outbox_row(row_id)
-
-    def test_reply_while_bound_session_work_runs_is_a_thought(self):
-        self.session_task()
-        row = self.reply("I started the investigation and will post checkpoints here.")
-        self.assertEqual(row["state"], "sent")
-        self.assertEqual(row["payload"]["content"],
-                         {"type": "thought", "body": "I started the investigation and will post checkpoints here."})
-        self.assertIn(row["payload"]["content"], self.activities)
-        self.assertNotIn({"type": "response", "body": row["payload"]["content"]["body"]}, self.activities)
-
-    def test_reply_without_bound_work_stays_a_response(self):
-        row = self.reply("Nothing is tracked here; this answers the question.")
-        self.assertEqual(row["state"], "sent")
-        self.assertEqual(row["payload"]["content"]["type"], "response")
-        self.assertIn(row["payload"]["content"], self.activities)
-
-    def test_reply_for_another_session_or_settled_finished_work_stays_a_response(self):
-        task_id = self.session_task()
-        from hermes_fleet_linear_plugin.native_input import _session_work_live
-        self.assertFalse(_session_work_live(self.bridge, native.ISSUE, "another-session"))
-        with self.board.conn() as conn:
-            run = native.kb.get_task(conn, task_id).current_run_id
-            self.assertTrue(native.kb.complete_task(conn, task_id, summary="Investigation and local checks finished.",
-                                                   result="Local verification succeeded.", expected_run_id=run))
-        self.assertEqual(self.board.get(task_id).status, "done")
-        self.assertTrue(_session_work_live(self.bridge, native.ISSUE, native.SESSION))
-        self.bridge.pump_kanban()
-        for _ in range(3):
-            self.bridge.flush()
-        status = self.store.latest_status(native.ISSUE)
-        self.assertTrue(self.store.terminal_status_applied(status["id"]))
-        self.assertFalse(_session_work_live(self.bridge, native.ISSUE, native.SESSION))
-        visible = len(self.activities)
-        row = self.reply("The work already finished; here is the answer.")
-        self.assertEqual(row["payload"]["content"]["type"], "response")
-        self.assertFalse(row["payload"]["applied"], "Native closeout already supplied the final response")
-        self.assertEqual(len(self.activities), visible)
-
-    def test_failed_thought_reply_retries_like_a_reply_not_a_one_try_thought(self):
-        from hermes_fleet_linear_plugin.store import advisory
-        self.session_task()
-        from hermes_fleet_linear_plugin.native_input import queue_reply
-        row_id = queue_reply(self.bridge, native.ISSUE, native.SESSION, native.ACTIVITY, "Retried reply text.")
-        row = self.store.outbox_row(row_id)
-        self.assertEqual(row["payload"]["content"]["type"], "thought")
-        self.assertFalse(advisory(row))
-        self.assertTrue(self.store.conversation_reply(row["kind"], row["payload"]))
-
 
 if __name__ == "__main__":
     unittest.main()

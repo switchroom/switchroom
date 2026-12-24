@@ -59,13 +59,12 @@ OUTCOMES = frozenset({
 REASONS = frozenset({
     "-",
     # status refusal (_send / may_write)
-    "release_superseded", "obsolete_progress", "superseded_owner", "superseded_terminal",
+    "obsolete_progress", "superseded_terminal",
     "prereq_status_unapplied", "takeover_or_canceled", "content_owner_changed", "delegate_not_ours",
-    "claim_retained", "issue_closed", "updated_after_source", "human_routing_change", "admission_retained",
-    "unlinked_content_required", "not_applied",
+    "issue_closed", "updated_after_source", "human_routing_change",
+    "unlinked_content_required", "not_applied", "retired", "retired_unsettled",
     # status skip
     "same_state", "human_started_state", "app_not_last_mover", "no_state_mapping",
-    "plan_section_human_edit", "plan_section_guard",
     # delegate recovery / delegate write
     "session_owned", "agent_session_scope", "binding_mismatch", "already_decided", "not_running",
     "human_delegate", "human_edit", "moot_before_write", "binding_recovery", "already_delegate",
@@ -76,7 +75,7 @@ REASONS = frozenset({
     "requester_session_missing", "advisory_dropped", "exception",
     # webhook
     "activation_cutoff", "superseded", "scope_fenced", "scope_refused", "unbound_issue",
-    "not_session_event", "stamp_missing", "invalid_payload", "native_routed", "bound_issue_recheck",
+    "not_session_event", "stamp_missing", "invalid_payload", "bound_issue_recheck",
     "delivery_failed", "no_issue_destination", "own_echo", "recheck_coalesced",
     # session / claim / handoff
     "existing_binding", "reconciliation_required", "assignment_echo", "native_changed",
@@ -84,11 +83,11 @@ REASONS = frozenset({
     "closed_or_elsewhere",
     # chat entrust / record_done
     "record_done_parked", "delegated_elsewhere", "contract_mismatch",
-    # a new Agent Session's deterministic start (native_input._start; older builds: the delegation turn)
-    "delegation_started", "delegation_linked", "admission_declined", "admission_held", "admission_failed",
-    "mention_conversation", "delegated_awaiting_session", "session_turn", "same_session",
+    # a new Agent Session's deterministic start (intake._start)
+    "admission_held", "admission_failed",
+    "delegated_awaiting_session", "same_session",
     "session_adopted", "owner_session_live",
-    "finished_work_conversation", "sender_not_allowed", "board_unavailable", "bind_refused", "step_unwritten",
+    "sender_not_allowed", "board_unavailable", "bind_refused", "step_unwritten",
     "session_address_missing", "session_address_rejected",
     "stopped_before_start",
     # a note on live work, a re-delegated Stop, one waker per task (HF-917)
@@ -101,7 +100,6 @@ REASONS = frozenset({
     # service / api / config
     "shutdown", "crash", "identity_unavailable", "socket_owned", "tick_exception", "duplicate_create",
     "readback_differs", "id_reused", "hourly_cap", "internal_wording", "budget_deferred",
-    "retired_table_kept",  # store open: a retired legacy table still has rows, so it was not dropped
     # tool replies (chat.py codes)
     "request_refused", "service_unavailable", "context_unavailable", "unsupported_action",
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
@@ -132,8 +130,6 @@ FIELDS: dict[str, re.Pattern | None] = {  # None means integer
     "kind": re.compile(r"[a-z]{1,24}(?:_[a-z]{1,24}){0,3}|[A-Z][A-Za-z]{1,30}\.[a-z]{1,24}"),
     "state": re.compile(r"[a-z]{1,12}(?:_[a-z]{1,12}){0,2}"),
     "code": re.compile(r"[A-Z0-9_]{1,80}"), "exc": re.compile(r"[A-Z][A-Za-z0-9]{0,63}"),
-    # Whether the Linear platform adapter the reporting service routes Agent Sessions to is connected.
-    "adapter": re.compile(r"present|absent"),
 "suppressed": None, "next_s": None, "tick_s": None,
     "recheck_s": None, "waited_s": None,
     # Comma-separated field names (create readback differences), never field values.
@@ -429,11 +425,9 @@ _IGNORED = frozenset({"scope_fenced", "unbound_issue", "not_session_event", "own
 _REFUSED = frozenset({"stamp_missing", "scope_refused", "invalid_payload"})
 
 
-def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[str], Any] | None = None,
-            reason: str | None = None) -> Any:
+def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[str], Any] | None = None) -> Any:
     """Log one consumed delivery. Per line only for session events and bound issues; the rest is counted."""
-    taken_outcome, taken = take()
-    reason = reason or taken
+    taken_outcome, reason = take()
     event = event if isinstance(event, dict) else {}
     kind = f"{event.get('type')}.{event.get('action')}" if event.get("type") else None
     session = event.get("agentSession") if isinstance(event.get("agentSession"), dict) else {}
@@ -448,8 +442,6 @@ def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[s
         outcome = "ignored"
     elif reason in _REFUSED:
         outcome = "refused"
-    elif reason == "native_routed":
-        outcome = "routed"
     else:
         outcome = taken_outcome or ("refused" if result is False else "routed")
     if outcome in ("ignored", "stale"):

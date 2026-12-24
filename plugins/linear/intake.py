@@ -1,4 +1,4 @@
-"""Requests from Linear with no conversation: what the bridge does itself when the Linear platform is off.
+"""Requests from Linear: what the bridge does with each one.
 
 A delegation starts, links or resumes the issue's one task; a message on live work becomes a note its worker
 reads (and answers a waiting question); a Stop stops it. The person hears back in their Agent Session within
@@ -18,9 +18,8 @@ from .api import LinearError, RateLimited
 INTAKE_RETRY_S = 600.0
 INTAKE_TRIES = 5
 EARLY_S = 60.0
-START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. An operator "
-                "needs to check the agent's Linear inbox and retry it.")
-READING = "Got it. Reading your comment now; the reply will appear here."
+START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. Delegate "
+                "the issue again to try once more.")
 STARTING = "Got it. Checking the issue and any existing work now; updates will appear here."
 WAITING = "This work couldn't start yet. The agent retries on its own and updates appear here; nothing is running yet."
 WAITING_RATE = ("Linear is limiting requests right now, so this work hasn't started yet. The agent "

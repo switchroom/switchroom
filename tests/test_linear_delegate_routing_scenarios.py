@@ -10,7 +10,6 @@ import os
 import time
 import unittest
 import uuid
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_linear_native_frontdoor_scenarios as frontdoor
@@ -387,9 +386,6 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def scoped_queue(self):
-        from gateway.config import Platform
-        from gateway.run import GatewayRunner
-        from gateway.session import SessionContext, SessionSource
         from hermes_fleet_linear_plugin import BoundLinearAPI
         self.link()
         session, activity = "source-session", "source-activity"
@@ -402,17 +398,10 @@ class DelegateRoutingScenarios(unittest.TestCase):
             specialist_scope={"allowed_team_ids": ["team-1"],
                 "allowed_project_ids": ["proj-1"], "allowed_requester_ids": ["human-1"],
                 "requester_basis": "agent_session"})
-        # The real messaging producer binds the source coordinates. The
-        # authoritative Activity supplies its actor; the session creator stays null.
-        runner = object.__new__(GatewayRunner)
-        runner.config = SimpleNamespace(multiplex_profiles=False)
-        runner.adapters = {}
-        runner._configured_runtime_profile_name = "default"
-        source = SessionSource(platform=Platform("linear"), chat_id="issue-1", user_id="human-1",
-                               scope_id="org-1", thread_id=session, message_id=activity, profile="default")
-        context = SessionContext(source=source, connected_platforms=[], home_channels={},
-            session_key="linear:issue-1:source-session", session_id="native-turn")
-        runner._set_session_env(context)
+        # The work's own record names its requester; the authoritative Activity supplies the actor, since
+        # the session creator stays null.
+        self.bridge.api.requester_session_for_issue = lambda issue_id: session
+        self.bridge.api.requester_activity_for_issue = lambda issue_id: activity
         request = self.request()
         before = self.snapshot()
         queued = self.call(request)
@@ -420,13 +409,9 @@ class DelegateRoutingScenarios(unittest.TestCase):
         row = self.bridge.store.outbox_row(request["id"])
         self.assertEqual(row["payload"]["requester_sessions"], {"issue-1": session})
         self.assertEqual(row["payload"]["requester_activities"], {"issue-1": activity})
-        captured = self.fixture.seen[-1]
-        self.assertEqual((captured.platform, captured.user_id, captured.thread_id, captured.message_id),
-                         ("linear", "human-1", session, activity))
-        self.fixture.bind_api()
         return request, before, session, activity
 
-    def test_native_linear_activity_requester_survives_restart_and_deferred_delivery(self):
+    def test_requester_survives_restart_and_deferred_delivery(self):
         from hermes_fleet_linear_plugin.store import Store
         request, before, session, activity = self.scoped_queue()
         self.bridge.store = Store(self.bridge.store.path)
@@ -438,7 +423,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertIn("query AgentActivityAuthorization", self.remote.requests)
         self.assertEqual(self.snapshot(), before)
 
-    def test_native_linear_activity_requester_change_refuses_deferred_delivery_after_restart(self):
+    def test_requester_change_refuses_deferred_delivery_after_restart(self):
         from hermes_fleet_linear_plugin.store import Store
         request, before, session, activity = self.scoped_queue()
         self.bridge.store = Store(self.bridge.store.path)
@@ -453,7 +438,6 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_current_app_and_authoritative_requester_remain_required_after_delegate(self):
-        from hermes_fleet_linear_plugin.native_input import project_input
         from hermes_fleet_linear_plugin.api import LinearError
         self.link()
         self.deliver(self.request())
@@ -465,16 +449,17 @@ class DelegateRoutingScenarios(unittest.TestCase):
         event = self.remote.session_event("prompted", "issue-1", session,
             activity_id=activity, body="Continue the remaining work.")
         before = self.snapshot()
-        projected = project_input(self.bridge, event)
-        self.assertEqual((projected.actor_id, projected.session_id, projected.issue_id),
-                         ("human-1", session, "issue-1"))
+        def vouch():
+            return self.bridge._specialist_session_event(event, "issue-1", session)
+        issue, prompt = vouch()
+        self.assertEqual((issue["id"], prompt["id"]), ("issue-1", activity))
         self.assertEqual(self.snapshot(), before)
         # The old app cannot consume B's authoritative session, even with its
         # own credential/identity binding. No bot is substituted as a human.
         self.remote.app_id = OTHER["id"]
         self.bridge.api.identity = {"viewer_id": OTHER["id"], "organization_id": "org-1"}
         with self.assertRaisesRegex(LinearError, "another app"):
-            project_input(self.bridge, event)
+            vouch()
         refused = self.call({"action": "followup", "issue": "ABC-1", "id": str(uuid.uuid4()),
                              "body": "A stale owner must not steer B's work."})
         self.assertFalse(refused["ok"], refused)
@@ -485,7 +470,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.bridge.api.identity = {"viewer_id": SELF, "organization_id": "org-1"}
         self.remote.activity_records[activity]["user"] = {"id": "outside-requester"}
         with self.assertRaisesRegex(LinearError, "outside specialist scope"):
-            project_input(self.bridge, event)
+            vouch()
         self.assertEqual(self.snapshot(), before)
 
 

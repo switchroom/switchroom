@@ -14,7 +14,6 @@ from linear_fake_api import load_plugin
 
 load_plugin()
 from hermes_fleet_linear_plugin import chat  # noqa: E402
-from hermes_fleet_linear_plugin.bridge import PLAN_HEADING, plan_comment, plan_section, plan_split  # noqa: E402
 
 ISSUE_URL = "https://linear.app/example/issue/HF-744/linear-plugin-cpu-fix"
 PROJECT_URL = "https://linear.app/example/project/hermes-durable-work-0a1b2c3d"
@@ -61,22 +60,14 @@ class MarkdownLinkTests(unittest.TestCase):
             self.assertNotIn(retired, description)
 
 
-class PlanSectionTests(unittest.TestCase):
-    def test_plan_section_shape(self):
-        section = f"{PLAN_HEADING}\nStatus: waiting on review\n\n- [x] Plan\n- [ ] Merge"
-        self.assertEqual(plan_section("  " + section.replace("\n", "\r\n") + "\n\n"), section)
-        for body in ("## Plan and progress\nStatus: x", f"{PLAN_HEADING}\n", f"Intro\n{section}",
-                     f"{section}\n\n{PLAN_HEADING}\n- [ ] again", "x" * 9000, None):
-            self.assertEqual(plan_section(body), "", body)
-        self.assertEqual(plan_comment(section), "**Plan and progress**\n\nStatus: waiting on review\n\n- [x] Plan\n- [ ] Merge")
-
-    def test_linear_stored_section_still_reads_as_ours(self):
-        # Shape Linear stored for a live plan section (2026-11-19): blank lines after the heading
+class StoredMarkdownTests(unittest.TestCase):
+    def test_linears_own_rewrite_still_reads_as_ours(self):
+        # Shape Linear stored for a live description (2026-11-19): blank lines after the heading
         # and before the list, [X] for a ticked item and <url> link destinations.
         from hermes_fleet_linear_plugin.api import markdown_matches
-        sent = (f"{PLAN_HEADING}\nStatus: live; waiting on review.\n- [x] Merged in [repo#1](https://github.example/pr/1)\n"
+        sent = ("## Status\nStatus: live; waiting on review.\n- [x] Merged in [repo#1](https://github.example/pr/1)\n"
                 "- [ ] Live check")
-        stored = (f"{PLAN_HEADING}\n\nStatus: live; waiting on review.\n\n- [X] Merged in [repo#1](<https://github.example/pr/1>)\n"
+        stored = ("## Status\n\nStatus: live; waiting on review.\n\n- [X] Merged in [repo#1](<https://github.example/pr/1>)\n"
                   "- [ ] Live check")
         self.assertTrue(markdown_matches(stored, sent))
         self.assertTrue(markdown_matches(sent, sent.replace("review.\n-", "review.\n\n-")))
@@ -87,15 +78,6 @@ class PlanSectionTests(unittest.TestCase):
         for expected in ("- a\n\n- b", "- a\n  more\n\n- b", "```\ncode\n```\n\n- b", "> quote\n\n- b",
                          "Text\n\n2. second", "Text\n\nMore text", "| a |\n\n- b"):
             self.assertFalse(markdown_matches(expected.replace("\n\n", "\n"), expected), expected)
-
-    def test_split_finds_the_last_heading_outside_code(self):
-        human = f"Outcome\n\n```\n{PLAN_HEADING}\n```\n"
-        section = f"{PLAN_HEADING}\nStatus: x\n- [ ] a"
-        self.assertEqual(plan_split(human), (human, None))
-        self.assertEqual(plan_split(human + "\n" + section), (human + "\n", section))
-        self.assertEqual(plan_split(section), ("", section))
-        self.assertEqual(plan_split(None), ("", None))
-
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
 
