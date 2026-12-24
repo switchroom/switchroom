@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 581" width="400" height="581" role="img" aria-label="Today: one task starts from an assignment, but the correction, the handover and the finished draft all come back to the principal to check." font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" fill="none">
+<defs><marker id="flowtodaysvg-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#52525b"/></marker></defs>
+<rect x="0.5" y="0.5" width="399" height="580" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
+<rect x="20" y="18" width="248" height="22" rx="11" fill="#f4f4f5"/><text x="32" y="33" font-size="12" font-weight="600" fill="#18181b">Today · leaving a draft with an agent</text>
+<rect x="20" y="54" width="360" height="78" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+<text x="34" y="75" font-size="13" font-weight="600" fill="#18181b">You assign the launch note and leave</text>
+<text x="34" y="91" font-size="11.5" fill="#52525b">One task starts. You don't activate it.</text>
+<rect x="34" y="101" width="180" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="114" font-size="10.5" font-weight="600" fill="#52525b">Checked in code, 24 Dec 2026</text>
+<path d="M200 136 L200 154" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowtodaysvg-ah)"/>
+<text x="210" y="149" font-size="11" fill="#52525b">then, from another chat</text>
+<rect x="20" y="164" width="360" height="93" rx="8" fill="#fff5f5" stroke="#52525b" stroke-dasharray="5 4"/>
+<text x="34" y="185" font-size="13" font-weight="600" fill="#9b2c2c">You say &quot;Use Friday instead of Thursday&quot;</text>
+<text x="34" y="201" font-size="11.5" fill="#9b2c2c">No run through a real chat app shows the worker acting on</text>
+<text x="34" y="216" font-size="11.5" fill="#9b2c2c">it.</text>
+<rect x="34" y="226" width="94" height="18" rx="9" fill="#ffffff" stroke="#52525b" stroke-dasharray="3 3"/><text x="43" y="239" font-size="10.5" font-weight="600" fill="#52525b">Not proven yet</text>
+<path d="M200 261 L200 279" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowtodaysvg-ah)"/>
+<text x="210" y="274" font-size="11" fill="#52525b">then</text>
+<rect x="20" y="289" width="360" height="78" rx="8" fill="#fff5f5" stroke="#feb2b2"/>
+<text x="34" y="310" font-size="13" font-weight="600" fill="#9b2c2c">You ask another specialist to take over</text>
+<text x="34" y="326" font-size="11.5" fill="#9b2c2c">It refuses. Pausing the first one is your job.</text>
+<rect x="34" y="336" width="180" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="349" font-size="10.5" font-weight="600" fill="#52525b">Checked in code, 24 Dec 2026</text>
+<path d="M200 371 L200 389" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowtodaysvg-ah)"/>
+<text x="210" y="384" font-size="11" fill="#52525b">later</text>
+<rect x="20" y="399" width="360" height="93" rx="8" fill="#fff5f5" stroke="#feb2b2"/>
+<text x="34" y="420" font-size="13" font-weight="600" fill="#9b2c2c">The issue says Done</text>
+<text x="34" y="436" font-size="11.5" fill="#9b2c2c">The closing note is the worker's own. The draft isn't read</text>
+<text x="34" y="451" font-size="11.5" fill="#9b2c2c">back.</text>
+<rect x="34" y="461" width="180" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="474" font-size="10.5" font-weight="600" fill="#52525b">Checked in code, 24 Dec 2026</text>
+<path d="M200 496 L200 514" stroke="#52525b" stroke-width="1.5" marker-end="url(#flowtodaysvg-ah)"/>
+<text x="210" y="509" font-size="11" fill="#52525b">so</text>
+<rect x="20" y="524" width="360" height="39" rx="8" fill="#fff5f5" stroke="#feb2b2"/>
+<text x="34" y="545" font-size="13" font-weight="600" fill="#9b2c2c">You open the draft yourself to find out</text>
+</svg>

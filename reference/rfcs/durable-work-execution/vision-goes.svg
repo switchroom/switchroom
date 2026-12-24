@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 403" width="400" height="403" role="img" aria-label="The product vision on the same three moments. Nothing here has a date, a size or an RFC." font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" fill="none">
+<defs><marker id="visiongoessvg-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#52525b"/></marker></defs>
+<rect x="0.5" y="0.5" width="399" height="402" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
+<rect x="20" y="18" width="262" height="22" rx="11" fill="#f4f4f5"/><text x="32" y="33" font-size="12" font-weight="600" fill="#18181b">The vision, on the same three moments</text>
+<text x="20" y="66" font-size="11.5" font-weight="700" fill="#52525b">1 · Leave it</text>
+<rect x="20" y="76" width="360" height="93" rx="8" fill="#fafafa" stroke="#e4e4e7"/>
+<text x="34" y="97" font-size="13" font-weight="600" fill="#52525b">Trusted unsupervised turns, scored</text>
+<text x="34" y="113" font-size="11.5" fill="#52525b">The share of turns you didn't sit through that needed no</text>
+<text x="34" y="128" font-size="11.5" fill="#52525b">rescue.</text>
+<rect x="34" y="138" width="146" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="151" font-size="10.5" font-weight="600" fill="#52525b">No date, size or RFC yet</text>
+<text x="20" y="189" font-size="11.5" font-weight="700" fill="#52525b">2 · Change it, hand it over or stop it</text>
+<rect x="20" y="199" width="360" height="78" rx="8" fill="#fafafa" stroke="#e4e4e7"/>
+<text x="34" y="220" font-size="13" font-weight="600" fill="#52525b">Several specialists under one gateway</text>
+<text x="34" y="236" font-size="11.5" fill="#52525b">A later option in the decision record.</text>
+<rect x="34" y="246" width="146" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="259" font-size="10.5" font-weight="600" fill="#52525b">No date, size or RFC yet</text>
+<text x="20" y="297" font-size="11.5" font-weight="700" fill="#52525b">3 · Come back</text>
+<rect x="20" y="307" width="360" height="78" rx="8" fill="#fafafa" stroke="#e4e4e7"/>
+<text x="34" y="328" font-size="13" font-weight="600" fill="#52525b">Every active issue readable on its own</text>
+<text x="34" y="344" font-size="11.5" fill="#52525b">Owner, latest checkpoint and next action, across projects.</text>
+<rect x="34" y="354" width="146" height="18" rx="9" fill="#ffffff" stroke="#e4e4e7"/><text x="43" y="367" font-size="10.5" font-weight="600" fill="#52525b">No date, size or RFC yet</text>
+</svg>
