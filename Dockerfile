@@ -238,8 +238,8 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # layers above stay in the BuildKit/registry cache. Layer order: base OS (Agent parent) -> pinned
 # desktop/browser runtimes -> Honcho -> pinned CLIs -> provenance stamp (HF-851). Main promotes
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
-ARG CLAUDE_CODE_VERSION=2.1.354
-ARG CLAUDE_AGENT_ACP_VERSION=0.119.0
+ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_AGENT_ACP_VERSION=0.119.2
 ARG CODEX_VERSION=0.180.0
 ARG GROK_VERSION=1.0.116
 # Grok 1.0.116+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
@@ -263,6 +263,14 @@ RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no
     && test -x /usr/local/bin/grok \
     && test -x /usr/local/bin/opencode
 ENV CLAUDE_CODE_EXECUTABLE=/opt/coding-clis/node_modules/.bin/claude
+# Codex must not let a model approve its own request to leave the workspace-write sandbox (its default
+# since 0.180.0). The check asks the bundled binary, so a later release that changes this fails the bake.
+# COPY gives a directory it creates the file's mode, and one without x locks out the agents' user: Codex
+# then refuses to load any config. So the directory comes first, and the check runs as that user.
+RUN install -d -m 0755 /etc/codex
+COPY --chmod=0444 docker/codex/config.toml /etc/codex/config.toml
+COPY --chmod=0755 scripts/verify-codex-approvals.py /opt/hermes-fleet/bin/verify-codex-approvals.py
+RUN runuser -u hermes -- python3 /opt/hermes-fleet/bin/verify-codex-approvals.py
 COPY --chmod=0755 scripts/claude-acp-subscription /usr/local/bin/hermes-claude-acp-subscription
 COPY --chmod=0755 scripts/tooling-policy-hook /opt/hermes/bin/tooling-policy-hook
 # Per-profile tool lock reconcile (plan/apply/verify/audit), used by the persistent-agent-tools skill.
