@@ -340,7 +340,7 @@ old scope or new post-Done native comment grants no such permission; explicitly 
 chat comments retain their separate content path.
 Attempted or legacy history keeps its original delivery boundary and UUID. These history
 writes never justify a later issue-version overwrite. Agent Session activities retain their
-existing advisory contract: a progress line gets one try, and a lost one holds nothing back. A question
+existing advisory contract: a progress line gets one try, and a lost one does not hold back the closing reply. A question
 is sent again under the same id, which Linear accepts once, unless the work has moved on.
 If the entire outcome really is already complete, the agent can add `reconcile_complete: true`
 to that guarded outcome replacement after inspecting acceptance and evidence. The same UUID
@@ -841,6 +841,8 @@ webhook never posts it twice. Then:
   Stop came first. The session gets that one plain answer, the delivery is consumed, and
   nothing is retried. A redelivery of the same session is answered once (`same_session`); an
   issue held for an operator (`scope_fenced`) gets no effect at all until it is resolved.
+  A message still queued for a session that is no longer allowed fails alone, without holding
+  the issue, once the work reports to another session.
 - An operator decision is needed (several tasks point at the issue, another agent's task, a
   different definition of done, an unclear earlier creation): the session gets that one plain
   answer and the delivery stays pending like an undecided start (below), so an operator's

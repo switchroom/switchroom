@@ -660,6 +660,58 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.reconcile()
         self.assertEqual((self.bridge.store.pending(), self.bridge.store.scope_fenced(ISSUE)), ([], False))
 
+    async def taken_over_with_a_write_left(self):
+        """user-2 took over work that USER stopped while one comment of the first session still waits for its retry."""
+        self.scoped(USER, "user-2")
+        self.allowed.add("user-2")
+        real = self.authority.transport
+
+        def transport(url, body, headers):
+            if b"commentCreate" in body:
+                raise TimeoutError("timed out")
+            return real(url, body, headers)
+        with patch.object(self.bridge.api, "transport", transport):
+            task_id = await self.stopped_work()
+            await self.ingest(self.session_event("session-2", creator="user-2", at=time.time() + 2))
+        self.assertEqual((self.bridge.store.get(ISSUE)["owner_ref"], self.board.get(task_id).status), ("session-2", "ready"))
+        self.bridge.flush()
+        [left] = self.bridge.store.pending()
+        self.assertEqual((left["kind"], left["payload"]["requester_sessions"]), ("comment", {ISSUE: "session-1"}))
+        return task_id, left["id"]
+
+    async def test_a_write_left_from_a_removed_persons_session_fails_alone_after_a_takeover(self):
+        """It used to fence the issue for good, with the second person's work on it."""
+        task_id, left = await self.taken_over_with_a_write_left()
+        self.scoped("user-2")
+        self.allowed.discard(USER)
+        self.bridge.clock = lambda: time.time() + 60
+        self.reconcile()
+        left = self.bridge.store.outbox_row(left)
+        self.assertEqual((left["state"], self.bridge.store.scope_fenced(ISSUE)), ("failed", False))
+        self.assertIn("reports to another one", left["payload"]["authorization_error"])
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+            kb.block_task(conn, task_id, reason="Which size?", kind="needs_input")
+        self.reconcile()
+        self.assertIn("Which size?", self.activities("session-2")[-1][1])
+        self.assertEqual((self.authority.state(), self.bridge.store.pending()), ("Blocked", []))
+        self.assertFalse([query for query in self.authority.mutations if "Stop requested" in json.dumps(query)])
+
+    async def test_a_refused_project_or_the_works_own_session_still_fences_after_a_takeover(self):
+        for refused in ("project", "session"):
+            with self.subTest(refused=refused):
+                await self.asyncSetUp()
+                await self.taken_over_with_a_write_left()
+                if refused == "project":  # seen by the first session's write, whose own person is still allowed
+                    self.authority.issues[ISSUE]["project"] = {"id": "project-foreign"}
+                else:
+                    self.scoped(USER)
+                    self.allowed.discard("user-2")
+                    self.bridge.status(ISSUE, "in_progress")
+                self.bridge.clock = lambda: time.time() + 60
+                self.bridge.flush()
+                self.assertTrue(self.bridge.store.scope_fenced(ISSUE))
+
     async def test_a_takeover_cut_off_after_the_resume_is_finished_by_the_retry(self):
         """Linear's limit, or the gateway ending, between lifting the Stop and moving the work to the new session."""
         self.scoped()

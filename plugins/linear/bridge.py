@@ -1603,6 +1603,7 @@ class Bridge:
         self._dirty: dict[str, float] = {}  # issue id -> earliest time its coalesced recheck may run
         self._rechecked_at: dict[str, float] = {}
         self._pump_authorized: dict[str, float] = {}  # issue id -> when its cached specialist-scope proof expires
+        self._sending = threading.local()  # .row: the queued write whose requester session is bound in this thread
         # (issue id, Agent Session id) of a session start in progress -> _decline answered it.
         self.session_notices: dict[tuple[str, str], bool] = {}
         diag.configure(agent=self.ingress_profile, profile=profile)
@@ -1727,6 +1728,13 @@ class Bridge:
         return getattr(self.api, "specialist_scope", None) is not None
     def _fence_scope_denial(self, issue_id: str, exc: LinearError) -> None:
         if self._specialist_scope_active() and issue_id and exc.authoritative_issue_id == issue_id:
+            row = getattr(self._sending, "row", None)
+            session = row and (row["payload"].get("requester_sessions") or {}).get(issue_id)
+            # The cause tells a refused session from a refused team or project, which always fences.
+            if (session and isinstance(exc.__cause__, LinearError) and
+                    session != ((self.store.get(issue_id) or {}).get("owner_ref") or session)):
+                row["former_session"] = True  # the work reports to another session now: only this write fails
+                return
             self._pump_authorized.pop(issue_id, None)
             self.store.fence_scope(issue_id, "permanent specialist authorization denial", at=self.clock())
             self._park_fenced(issue_id)
@@ -1787,8 +1795,11 @@ class Bridge:
     @contextmanager
     def _outbox_requester_scope(self, row):
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
-            with self.api.requester_session(row["payload"].get("requester_sessions") or {},
-                    activity_id=row["payload"].get("requester_activities") or None): yield
+            prior, self._sending.row = getattr(self._sending, "row", None), row
+            try:
+                with self.api.requester_session(row["payload"].get("requester_sessions") or {},
+                        activity_id=row["payload"].get("requester_activities") or None): yield
+            finally: self._sending.row = prior
         else: yield
     def _authorize_outbox_effect(self, row: dict[str, Any]) -> bool:
         if not self._specialist_scope_active(): return True
@@ -4758,9 +4769,11 @@ class Bridge:
                             continue
                         payload = row["payload"]
                         missing = ((getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
-                                   and any(not (payload.get("requester_sessions") or {}).get(issue_id)
+                                   and any(row.get("former_session") or not (payload.get("requester_sessions") or {}).get(issue_id)
                                            for issue_id in self._outbox_scope_issue_ids(row)))
-                        reason = ("Missing persisted requester-session authority; operator reconciliation required"
+                        reason = ("Its Agent Session is no longer allowed and the work reports to another one; not sent"
+                                  if row.get("former_session") else
+                                  "Missing persisted requester-session authority; operator reconciliation required"
                                   if missing else "Specialist authorization unavailable or revoked; no write attempted")
                         checks = int(payload.get("authorization_checks", 0)) + 1
                         self.store.rewrite(row["id"], {**payload, "authorization_error": reason,
