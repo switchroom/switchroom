@@ -99,9 +99,11 @@ with adoption; attempted or uncertain provider identities retain their original 
 Native event capture verifies that its selected reporting owner is still current before
 advancing the reporting cursor. A
 session the work already reports to is never replaced while it may still be open (it must
-have had its final response); the new one only gets a thought. Finished work, `record_done`
-and `requester_basis: agent_session` scope (whose owner session authorizes effects) keep the
-plain response. Work that never gets a session keeps reporting as issue comments. Linear status comes from native execution (In Progress once a worker
+have had its final response); the new one only gets a thought. Finished work and `record_done`
+keep the plain response. So does `requester_basis: agent_session` scope, whose owner session
+authorizes effects, unless that session has ended and the new one lifts a Stop or finds the work
+moving again: any allowed person may take over this way, and their session authorizes effects
+from then on. Work that never gets a session keeps reporting as issue comments. Linear status comes from native execution (In Progress once a worker
 claims it). The asking chat is a native notify subscriber built like core `kanban_create`
 auto-subscribe from host-captured context, with the same key and the same stock `notify+wake`
 delivery: core's notifier posts its instant task notice in the chat's thread and then wakes

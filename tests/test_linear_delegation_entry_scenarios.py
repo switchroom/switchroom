@@ -589,12 +589,26 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-2")
         self.assertIn("Resumed", self.said("session-2")[-1])
 
+    def scoped(self, *allowed, basis="agent_session"):
+        """The same agent, taking requests in this scope from these people only."""
+        scope = {**SCOPE, "requester_basis": basis, "allowed_requester_ids": list(allowed or (USER,))}
+        self.bridge = Bridge(self.bridge.store, self.authority.api(scope=scope), self.board, profile="default")
+        self.bridge.profile_home = self.home
+
+    async def stopped_work(self):
+        """Work in session-1 that a person stopped, with the Stop's answer delivered."""
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        self.stop("session-1", "stop-1")
+        self.reconcile()
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        return task_id
+
     async def test_an_agent_scoped_to_its_requesters_resumes_stopped_work_when_one_delegates_it_again(self):
         """Its replies say to do exactly this. The new session's requester authorizes what the work writes from then on."""
-        previous = self.bridge
-        self.bridge = Bridge(previous.store, self.authority.api(scope={**SCOPE, "requester_basis": "agent_session"}), self.board,
-                             profile="default")
-        self.bridge.profile_home = self.home
+        self.scoped()
         await self.ingest(self.delegation())
         task_id = self.assert_one_owner()
         with self.board.conn() as conn:
@@ -626,6 +640,68 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         # Its writes stand on session-5's requester alone: once that person may not ask, nothing more is sent.
         self.authority.sessions["session-5"]["creator"] = {"id": "stranger-1"}
         self.assertFalse(self.bridge.authorize_specialist_effect(ISSUE))
+
+    async def test_another_allowed_person_takes_over_stopped_work_and_the_first_is_no_longer_needed(self):
+        self.scoped(USER, "user-2")
+        self.allowed.add("user-2")
+        task_id = await self.stopped_work()
+        await self.ingest(self.session_event("session-2", creator="user-2", at=time.time() + 2))
+        self.assertEqual((self.bridge.store.get(ISSUE)["owner_ref"], self.board.get(task_id).status), ("session-2", "ready"))
+        self.reconcile()
+        self.scoped("user-2")
+        self.allowed.discard(USER)
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+            kb.block_task(conn, task_id, reason="Which size?", kind="needs_input")
+        self.reconcile()
+        self.assertIn("Which size?", self.activities("session-2")[-1][1])
+        await self.ingest(self.prompt("session-2", "answer-1", "Large", user="user-2"))
+        self.assertEqual((self.board.get(task_id).status, self.comments(task_id)), ("ready", ["Large"]))
+        self.reconcile()
+        self.assertEqual((self.bridge.store.pending(), self.bridge.store.scope_fenced(ISSUE)), ([], False))
+
+    async def test_a_takeover_cut_off_after_the_resume_is_finished_by_the_retry(self):
+        """Linear's limit, or the gateway ending, between lifting the Stop and moving the work to the new session."""
+        self.scoped()
+        task_id = await self.stopped_work()
+        redelegated = self.delegation("session-2", at=time.time() + 2)
+        with patch.object(self.bridge.store, "adopt_session", side_effect=RateLimited(time.time() + 1)):
+            with self.assertRaises(LinearError):
+                await self.ingest(redelegated, "redelegated")
+        self.assertEqual((self.bridge.store.get(ISSUE)["owner_ref"], self.board.get(task_id).status), ("session-1", "ready"))
+        self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+        self.assertEqual(self.inbox_status("redelegated"), "imported")
+        self.assertEqual((self.assert_one_owner(), self.board.get(task_id).status), (task_id, "ready"))
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-2")
+        self.assertEqual({kind for kind, _ in self.activities("session-2")}, {"thought"})  # it stays open for the work
+
+    async def test_one_failed_read_never_turns_a_mention_into_a_resume(self):
+        """A mention keeps a Stop and is saved as a note, whichever of its reads Linear fails; the retry saves it."""
+        self.scoped()
+        task_id = await self.stopped_work()
+        real, said = self.authority.transport, []
+        for basis in ("agent_session", "issue_creator"):
+            for failing in range(1, 30):
+                self.scoped(basis=basis)
+                reads = []
+
+                def transport(url, body, headers):
+                    reads.append(body)
+                    return (503, {}, b"{}") if len(reads) == failing else real(url, body, headers)
+                name = f"{basis}-{failing}"
+                said.append(f"@agent keep this stopped please ({name})")
+                comment = {"id": f"comment-{name}", "body": said[-1], "userId": USER, "issueId": ISSUE}
+                self.inbox.enqueue(self.route, name, json.dumps(
+                    self.session_event(name, comment=comment, at=time.time() + 2)).encode())
+                with self.subTest(name), patch.object(self.bridge.api, "transport", transport):
+                    self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+                    self.bridge.drain_ingress(self.inbox.database, retry_now=True)
+                    self.assertEqual((self.inbox_status(name), self.board.get(task_id).status), ("imported", "blocked"))
+                    self.assertEqual(self.comments(task_id)[-1], said[-1])
+                if len(reads) < failing:
+                    break  # every read of this mention has failed once
+            self.assertGreater(failing, 4)
+        self.assertEqual((self.comments(task_id), self.bridge.store.get(ISSUE)["owner_ref"]), (said, "session-1"))
 
     async def test_an_old_plan_or_chat_reply_the_store_could_not_settle_is_never_posted(self):
         """Opening the store settles both unsent. If the database is locked just then, sending refuses them instead."""
