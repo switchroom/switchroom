@@ -1087,7 +1087,8 @@ class NativeBridgeScenarios(unittest.TestCase):
         # The start is the session step and In Progress; the issue thread gets no Started comment.
         self.assertFalse(any(c["body"].startswith("Started") for c in remote.comments))
         self.assertEqual(sum(a["content"].get("action") == "Started" for a in remote.activities), 1)
-        self.assertTrue(any(a.get("ephemeral") for a in remote.activities))
+        # The worker's note is a kept session step, and never an issue comment.
+        self.assertEqual([bool(a.get("ephemeral")) for a in remote.activities if a["content"].get("action") == "Working"], [False])
         self.assertFalse(any("Checkpoint B remains absent" in c["body"] for c in remote.comments))
 
         body = "**Progress**\n\nFound the cause and corrected the reply routing.\n\nNext: independent review. No decision is needed."
@@ -1210,6 +1211,21 @@ class NativeBridgeScenarios(unittest.TestCase):
                     self.assertEqual(sum(c["body"] == checkpoint for c in remote.comments), 1)
                     self.assertEqual(sum(c["body"].startswith("Review reopened:") for c in remote.comments), 1)
                     self.assertEqual((self.board.get(task_id), self.board.history(task_id, 0)), before)
+
+    def test_the_issue_copy_of_a_question_needs_the_requesters_current_authority(self):
+        """Where a session's creator is the authority, the copy is written under it and never without it."""
+        from hermes_fleet_linear_plugin import presence
+        for revoked in (False, True):
+            with self.subTest(revoked=revoked):
+                clock, remote, reporter, task_id = self.session_reporting_fixture("issue-copy-" + str(revoked))
+                self.halt_reported_task(clock, task_id, "blocked")
+                reporter.pump_kanban()
+                reporter.flush()
+                self.assertEqual(remote.comments, [])
+                if revoked:
+                    reporter.api.specialist_scope["allowed_requester_ids"][:] = ["someone-else"]
+                presence.deliver(reporter)
+                self.assertEqual(len(remote.comments), int(not revoked))
 
     def test_old_blocker_note_is_omitted_after_resume_and_another_block(self):
         for session_owned in (True, False):

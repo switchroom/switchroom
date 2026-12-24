@@ -339,7 +339,8 @@ class ChatEntrustScenarios(unittest.TestCase):
         contents = [record["content"] for record in self.said(session_id)]
         self.assertIn(("action", "Started"), [(c["type"], c.get("action")) for c in contents])
         self.assertIn("Reading the proxy config", [c.get("parameter") for c in contents if c["type"] == "action"])
-        self.assertTrue(any(r.get("ephemeral") for r in self.said(session_id) if r["content"].get("action") == "Working"))
+        # The step stays in the session's history; only the keepalive below is replaced by what follows it.
+        self.assertFalse(any(r.get("ephemeral") for r in self.said(session_id) if r["content"].get("action") == "Working"))
         # The checkpoint is one issue comment (checked below), never repeated as a session thought.
         self.assertNotIn("Proxy deployed to staging.", [c.get("body") for c in contents])
         # The keepalive beats Linear's 30-minute stale mark on the adopted session.

@@ -251,7 +251,7 @@ finishes or is archived, obsolete Started and heartbeat messages are omitted. Qu
 explicitly identified as native progress recheck the current phase immediately before
 publication. Native comments, current wait/review milestones, partial-stage summaries and
 uncertain sends remain intact; status reporting still preserves later human edits and ownership changes.
-Ordinary native comments and heartbeat notes stay internal.
+Ordinary native comments stay internal.
 
 **Checkpoints are the plugin's own.** A Kanban worker sends one with `linear_work_reference`
 action `checkpoint`, a `body` of a few plain sentences and a UUID `id` it reuses on retry. The
@@ -295,21 +295,44 @@ replacement is refused, the bridge stops editing it for that issue and posts eac
 as a regular comment instead. A comment from anyone other than the task's own profile is never
 treated as a plan update.
 
-The issue thread has no fixed "Started" comment: In Progress shows the
+**The session on the issue.** Linear opens no comment thread for the session of a delegated issue
+("Null for sessions without a comment thread" in its API), so nothing on the issue leads there. When a
+session takes ownership of the work and Linear's signed event shows it has no thread, the plugin posts
+one issue comment with that session's own `linear.app` address. This comment and the issue copies below
+wait in a small table of their own (`issue_notices`), not in the ordered outbox, so one that fails holds back
+no status, question or other comment. It is retried for a day under the
+same id, and each attempt first checks that nothing was answered, stopped, finished, closed or handed over. Its id is fixed per issue and session,
+so a redelivery, restart or repeated delegation posts nothing new; a refused request, or a session whose
+work another session already owns, gets none. Linear's own thread, when there is one, replaces it. The
+address is used only when it is that session's own page, ending in its id or short id (`slugId`); a missing
+or other address posts no link and logs `session_address_missing` or `session_address_rejected`.
+
+The issue thread has no other "Started" comment: In Progress shows the
 start, and a running Agent Session shows Started as a session step. It receives meaningful
 native review, wait and blocker milestones. A blocker has a bold title, who needs to do what
 and why in at most two plain sentences, and **Next:**; code, commands, paths and commit SHAs in
 the native reason stay in native history. Each checkpoint and milestone appears once in the issue thread. A checkpoint is
 only its regular issue comment, with no repeated session thought. With a session, a milestone
 Linear shows as a thread reply (an elicitation such as "Waiting on you", a response or an error)
-is only that activity, which keeps the comment's phase recheck; a session-only thought milestone
+is only that activity, which keeps the comment's phase recheck; unless Linear's event showed a thread for
+the session it is an issue comment too (as is a run that ended without evidence), redacted, saying the answer goes in the session, with the link when
+there is one. A second question in a row, which Core parks in triage, is asked like the first, and a reply in
+the session continues the same task; only a technical problem that repeats waits for an operator. A Stop on
+either holds until the issue is delegated again. A session-only thought milestone
 (review, wait, dependency) is only the issue comment. The session keeps Started, heartbeat notes,
-questions and lifecycle updates. Delegated work shows no live tool step there: the chat progress
-bubble is the one live status, and Linear carries the start, real milestones, blockers and the
-result. The only "Working" lines left for delegated work are a worker's own `kanban_heartbeat`
-note, in the worker's words, and the keepalive ("Still on this; nothing is needed from you")
-when a session has shown nothing for most of Linear's stale window. Workers are not asked for a
-note per sub-step, and
+questions and lifecycle updates.
+
+**Steps.** Delegated work shows what its worker is doing as kept session actions, such as "Running the
+tests" or "Reading the files" (`presence.py`). The worker's process picks one phrase from a fixed list as
+each tool starts (Core's stock `on_tool_start` hook), so this does not depend on the model writing a note,
+and no command, argument, path or result can appear. The phrase travels as a stock heartbeat note on the
+task, written only while the task is linked to an issue with a session. A worker's own `kanban_heartbeat`
+note shows too, cut to one plain sentence with commands, paths and secrets removed. A session gets at most
+one step per 30 seconds, one per 5 minutes after the first ten, and the same step not again within 10
+minutes. Steps are optional work: they never hold up a question, a status or the closing comment. One refused
+while a status write is unsettled, or not yet sent when the work stops or finishes, is dropped. The
+keepalive ("Still on this; nothing is needed from you") covers a session that has shown nothing for most of Linear's stale window. Workers are not
+asked for a note per sub-step, and
 resend their plan section only when a checklist item changes (HF-917). A session's later question or closing pointer still waits for
 its unsettled checkpoint comment, as it waited for the session note. Retries do not create
 another comment or activity. A checkpoint captured before
@@ -982,11 +1005,10 @@ no other pending clarification or approval. Expired clarifications retain a dura
 repair that verifies their owning turn before restoring working or completed state. Streaming and
 tool-progress flags are unchanged; no editable-message or streaming capability is advertised.
 
-Delegated issues do not report the tool running in their Kanban worker. The plugin
-reads no execution state from the native runtime for status: it makes no
-`session.info` request and needs no field beyond the stock reply. A worker's
-heartbeat notes, the keepalive and a foreground turn's steps share the one-minute
-session cap in the existing durable outbox. A live worker step that an older build
+The plugin reads no execution state from the native runtime for status: it makes no
+`session.info` request and needs no field beyond the stock reply. The keepalive and a
+foreground turn's steps share a one-minute session cap in the durable outbox; a worker's
+steps have their own (see Steps). A live worker step that an older build
 left queued is settled unsent when the store opens.
 
 Creator-null assignment acknowledgment requires a verified durable admission or

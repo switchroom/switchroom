@@ -508,12 +508,12 @@ class BridgeLoopTests(unittest.TestCase):
             self.assertEqual(issue_reads(), 0)  # was 60
             self.assertEqual(store.pending(), [])
             kanban.histories[task.id].append(SimpleNamespace(id=31, kind="heartbeat", created_at=0, run_id=1,
-                                                             payload={"note": "checking the failing build"}))
+                                                             payload={"note": "Running the tests"}))
             bridge.pump_kanban()
             self.assertEqual(store.get(ISSUE)["last_event_id"], 31)
             self.assertEqual(issue_reads(), 1)  # the note's capture proves the task's scope first
             self.assertEqual([row["payload"]["content"]["parameter"] for row in store.pending()],
-                             ["checking the failing build"])
+                             ["the tests"])
 
     def test_spent_budget_defers_reads_but_queued_writes_still_go_out(self):
         with tempfile.TemporaryDirectory() as directory:
