@@ -18,7 +18,7 @@ GH_VERSION = "2.108.0"
 GH_LINUX_AMD64_SHA256 = (
     "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
 )
-HONCHO_AI_VERSION = "2.11.0"
+HONCHO_AI_VERSION = "2.12.0"
 EXTRA_CLIS = {
     "@openai/codex": "0.180.0",
     "@xai-official/grok": "1.0.116",
@@ -79,8 +79,8 @@ class PublicFattenContractTests(unittest.TestCase):
         self.assertIn("--no-deps --require-hashes", text)
         self.assertNotIn("\n    && uv export ", text)
         self.assertIn("verify-honcho-runtime.py", text)
-        self.assertIn("1502534a38ebde5fb5769eaa7c996718c252ba00", text)
-        self.assertIn("0ce4f316b21702130f3b03de4a5eb3bd9047ceb630c7b1408a7eb43be163fc77", text)
+        self.assertIn("cf6dc97c1a5863996815b2d78e6bc0138e6f2d55", text)
+        self.assertIn("577bfa2cd418b7ec16e56522ff87a4d7d89ff093646be38ed9348b13253edd58", text)
         self.assertIn("/opt/hermes/plugins/memory/honcho", text)
         # The OCI source label names the public product repository; nothing else may.
         lowered = text.lower().replace(PUBLIC_SOURCE_URL, "")

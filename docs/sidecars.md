@@ -135,12 +135,13 @@ network. To turn one on, point it at a provider you granted, put that key in
 `secrets/honcho.env` and attach an egress network. Agents use
 `HONCHO_BASE_URL=http://honcho:8000`.
 
-**Honcho upgrades.** The pinned digest is Honcho v3.8.0 and is meant for a
+**Honcho upgrades.** The pinned digest is Honcho v3.9.0 and is meant for a
 fresh `honcho-pgdata` volume. On every start Honcho runs its own migrations
 (`scripts/provision_db.py`) against whatever database it finds, so pointing
-this image at a volume written by an older Honcho (for example v3.6.1)
-upgrades the schema in place, and v3.8.0 declares a rollback floor of v3.7.0:
-putting the old image back does not undo it. Before reusing an existing
+this image at a volume written by an older Honcho (including the v3.8.0 this
+starter used to pin) upgrades the schema in place, and v3.9.0 declares itself
+as its rollback floor: no older image may run on that schema, so putting the
+old image back does not undo it. Before reusing an existing
 volume, decide the migration explicitly, take a verified encrypted backup of
 the database, stop Honcho and the deriver, and keep that backup as the only
 rollback (restore it into a stopped database, then start the older image).
