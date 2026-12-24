@@ -794,16 +794,16 @@ class Store:
         with self._tx() as db:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-intent:{key}",)).fetchone()
         return json.loads(row[0]) if row else None
-    def applied_stop(self, issue_id: str, task_id: str, park: Any) -> float | None:
-        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``park``.
+    def applied_stop(self, issue_id: str, task_id: str, event_id: int, since: float) -> float | None:
+        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``event_id``.
 
-        A Stop whose first try failed early names no event; it is placed by the time it was pressed."""
+        A Stop whose first try failed early names no event; it counts when it was pressed at or after ``since``."""
         with self._tx() as db:
             return db.execute("SELECT MAX(json_extract(value,'$.payload.stamp'))/1000.0 FROM metadata WHERE key GLOB ? "
                               "AND json_extract(value,'$.state')='applied' AND json_extract(value,'$.payload.task_id')=? "
                               "AND CASE WHEN json_extract(value,'$.payload.expected_event_id') IS NULL "
                               "THEN json_extract(value,'$.payload.stamp')/1000.0>=? ELSE json_extract(value,'$.payload.expected_event_id')>=? END",
-                              (f"native-intent:stop:{issue_id}:*", task_id, park.created_at, park.id)).fetchone()[0]
+                              (f"native-intent:stop:{issue_id}:*", task_id, since, event_id)).fetchone()[0]
     def record_unbound_stop(self, issue_id: str, source_ms: float, *, session_id: str,
                             activity_id: str, actor: str) -> dict[str, Any]:
         """Keep the newest authenticated Stop even across independent service instances."""

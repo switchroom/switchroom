@@ -2113,7 +2113,9 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
-        pressed = self.store.applied_stop(issue_id, task_id, park)
+        # A Stop is never applied in the same second as a resume, so one pressed by then is spent.
+        resumed = max((int(event.created_at) + 1 for event in events if event.kind in STOP_SUPERSEDERS), default=0)
+        pressed = self.store.applied_stop(issue_id, task_id, park.id, max(park.created_at, resumed))
         if pressed is not None:
             return "stop", SimpleNamespace(id=park.id, created_at=pressed)
         question = (park.kind in ("blocked", "block_loop_detected") and not reason.startswith(OWN) and reason != "initial_status"
