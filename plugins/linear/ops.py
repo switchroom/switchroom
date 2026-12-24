@@ -13,8 +13,8 @@ RESOLVE = "Check the issue in Linear, then: hermes linear resolve {id} applied|n
 PARKED = "The gateway log names the cause; fix it first. If "
 PARKED_REQUEST = PARKED + "the work is still wanted, delegate the issue again (or send the message again) in Linear."
 PARKED_STOP = PARKED + "the work should still stop, press Stop again in Linear."
-def held(write: dict[str, str], cause: str = "") -> str:
-    return (f"An earlier {write['kind']} write ({write['id']}) may or may not have reached Linear{f' ({cause})' if cause else ''}; "
+def held(write: dict[str, str]) -> str:
+    return (f"An earlier {write['kind']} write ({write['id']}) may or may not have reached Linear; "
             "it holds this issue until reconciled. " + RESOLVE.format(id=write["id"]) + ".")
 
 def _read(path: Path) -> sqlite3.Connection:

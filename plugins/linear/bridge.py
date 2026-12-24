@@ -1164,9 +1164,8 @@ class Kanban:
 
         The bridge relays the task's native events to the issue itself (outbox
         activities and comments, own cursor). A thread-less ``linear`` notify
-        subscription can never be delivered by the Linear platform adapter (no
-        Agent Session or source Activity), so core's notifier would only hold
-        and retry it forever.
+        subscription can never be delivered: Linear is not a chat platform here, so
+        core's notifier would only hold and retry it forever.
         """
         with self.conn():
             if issue is not None:
@@ -1185,7 +1184,7 @@ class Kanban:
         The oldest waking subscription keeps waking in its own mode (stock ``notify+wake``: an instant
         notice, then the agent's reply; or ``wake``); every later one becomes a passive ``notify``, so its
         chat still gets the notice. A ``linear`` subscription is removed: the bridge reports to Linear
-        itself, and a woken Linear conversation would be a second model session on the work. Writes go
+        itself, and there is no Linear conversation to wake. Writes go
         through core's own add_notify_sub/remove_notify_sub. The one read is plain SQL because core's
         listing carries no insertion order, and subscriptions made in the same second (an origin and the
         unblock that followed it) need it to keep the origin. Idempotent."""
@@ -2128,7 +2127,7 @@ class Bridge:
         so it stays open and a redelivery repeats nothing. When the task waits on a worker's question,
         the note answers it: the task resumes, guarded on the note's own comment event, so a Stop that
         lands meanwhile wins. A note never undoes a Stop. False when there is no live work here (none
-        bound, finished, or held for an operator): the session's conversation answers instead.
+        bound, finished, or held for an operator): ``_prompted`` answers with fixed text instead.
         Raises only what a retry can fix; anything else is answered once."""
         scoped = (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
         activity = activity_id if activity_id != session_id else None
@@ -2207,7 +2206,7 @@ class Bridge:
                 "requester_sessions": {issue_id: session_id}, "content": {"type": kind, "body": _plain_notice(body)}},
                 at=self.clock())
     def _prompted(self, event, issue, session_id, row, activity, *, wait: bool = False) -> None:
-        """A person's message when no native conversation receives it (the Linear platform is off)."""
+        """A person's message in an Agent Session: a note for the work, or fixed text on why it wasn't passed on."""
         body = str((activity.get("content") or {}).get("body") or activity.get("body") or "").strip()
         marker = str(activity.get("id") or "")
         if not marker:

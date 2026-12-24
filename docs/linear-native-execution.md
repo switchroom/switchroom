@@ -110,9 +110,8 @@ Human issue edits, closure and reassignment are inspected again at remote mutati
 Status intents retain the source event time so delayed catch-up cannot overwrite a later
 human decision. Reporting failures queue in the outbox without controlling native execution.
 
-The retired chat-claim tables (admissions, retirement records and chat Stop requests) are
-dropped when a store opens, but only while empty; one with rows is kept, logged on every open
-and otherwise ignored (nothing reads it, and the operator view no longer lists it).
+A store too old for this version is refused with one clear error, before anything is sent: start
+the previous plugin version once, then this one. Chat-claim tables an old version left are ignored.
 Unknown remote effects stay inspectable. They are not automatically adopted, deleted or
 replayed. The operator view names required reconciliation. Unlinked issue operations retain app/workspace/specialist
 authorization independently of those old execution claims.

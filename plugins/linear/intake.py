@@ -1,4 +1,4 @@
-"""Requests from Linear with no conversation: what the bridge does itself when the Linear platform is off.
+"""Requests from Linear: what the bridge does with each one.
 
 A delegation starts, links or resumes the issue's one task; a message on live work becomes a note its worker
 reads (and answers a waiting question); a Stop stops it. The person hears back in their Agent Session within

@@ -635,8 +635,8 @@ human question (`kanban_block` with `needs_input`) reads "Waiting on you".
 
 A worker may park with `kanban_block` `kind: dependency` instead, which core re-kinds to `needs_input`
 (`requested_kind: dependency`) when no native parent is open. Such a park is read and resumed the same
-way. One naming nothing checkable, the 21st park on a task and every wait under `specialist_scope`
-ask a person instead.
+way. One naming nothing checkable and the 21st park on a task ask a person instead. Under
+`specialist_scope`, CI and delivery waits still resume by themselves; a wait on other issues asks a person.
 
 The bridge's own new card for an issue is created ready with no assignee and assigned to this
 profile once it is bound (HF-889): nothing dispatches an unassigned card and core records no

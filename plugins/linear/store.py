@@ -167,6 +167,11 @@ class Store:
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
             db.commit()
+            for table, needed in (("outbox", {"hold_reason"}), ("work", {"linear_session_id", "last_event_id", "closed_at"})):
+                missing = needed - {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if missing:
+                    raise RuntimeError(f"The Linear store {self.path} is too old for this plugin ({table} has no {', '.join(sorted(missing))}). "
+                                       "Nothing was sent. Start the previous plugin version once, then this one.")
             db.executescript(HOLD_TRIGGERS)
             self._current_trigger(db, "hold_inputs_outbox_update", HOLD_OUTBOX_UPDATE)
             db.executescript(QUIET_TRIGGERS)
