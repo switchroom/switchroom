@@ -11,7 +11,7 @@ title: Plan
 >
 > - No phase has a date or a size. Evidence opens each one ([Phases and dates](#phases-and-dates))
 > - We can stop after the disposable run and still know which routes work ([Phases on their own](#phases-on-their-own))
-> - Thirteen tests a person runs; none has passed on a real route ([Acceptance criteria](#acceptance-criteria))
+> - Thirteen tests a person runs; no passing run on a real route is recorded ([Acceptance criteria](#acceptance-criteria))
 > - Nobody outside the project sees anything until a private trial has a named owner ([What customers see](#what-customers-see))
 
 ## Phases and dates
@@ -20,26 +20,29 @@ title: Plan
 
 | Timeline | Before the run | Disposable run | Private trial | Wider release |
 |---|---|---|---|---|
-| Agree D1 to D4 | not sized | | | |
+| Settle D2 to D4 | not sized | | | |
 | Run A1 to A13 on each claimed route | | not sized | | |
+| Agree D1, before any trial | | not sized | | |
 | Two-week read of real work | | | proposed | |
 | Human review before widening | | | | no commitment |
 
 | Date | The gate that sets it |
 |---|---|
 | Disposable run: not set | The operator confirms the routes (D2), limits and recovery (D3). The takeover route is chosen (D4). |
-| Private trial: not set | Every claimed journey passes, tools still work and neighbours are unaffected. An owner is named, people opt in and a readiness review is done. |
+| Private trial: not set | D1 is agreed. Every claimed journey passes, tools still work and neighbours are unaffected. An owner is named, people opt in and a readiness review is done. |
 | Wider release: not set | A person reviews measured outcomes, limits and recovery evidence. |
+
+The RFC asks for D1, D2 and D3 before any trial. This draft asks for D2 to D4 earlier, because the disposable run needs routes, limits and a takeover route to test.
 
 > [!DETAIL] Detail: the delivery sequence, and where each step stands
 > The [original sequence](../durable-work-execution.md#revised-delivery-sequence) has five steps. It is guidance, not permission to run anything.
 >
 > | Step | What it asks for | Where it stands on 24 December 2026 |
 > |---|---|---|
-> | 1. Make ordinary inspection work | Read an issue from each claimed chat, with the right identity. | Code merged and tested at the backend. No real route recorded. |
+> | 1. Make ordinary inspection work | Read an issue from each claimed chat, with the right identity. | Code merged and tested at the backend. No passing run on a real route is recorded. |
 > | 2. Complete admission and control | Assignment and a Stop at the same moment can't leave a worker running. | Code merged and tested at the backend. |
 > | 3. Connect both entry points | Linear and chat start, continue or take over the same work. | Start and continue merged. Takeover merged, then removed. |
-> | 4. Exercise whole journeys | Real Linear, Telegram, Slack and Desktop, through to the delivered result. | Not recorded. This is the MVP. |
+> | 4. Exercise whole journeys | Real Linear, Telegram, Slack and Desktop, through to the delivered result. | No passing run recorded. This is the MVP. |
 > | 5. Release and close honestly | Check the running behaviour and the neighbours. | Not recorded. |
 
 ## Phases on their own
@@ -49,12 +52,12 @@ title: Plan
 | Phase | Build time | Delivers | Done when | Needs first | If we pause here |
 |---|---|---|---|---|---|
 | MVP: disposable acceptance | Not sized | An answer to "does the whole journey work on each route?" | A1 to A13 pass on every claimed route. | D2, D3 and D4 | We know which routes to claim. Nobody new depends on it. |
-| Phase 2: private trial | Not sized | An answer to "do people need fewer rescues?" | The decision threshold is met (D1). The window and threshold aren't set. | The MVP, a named owner, opt-in and a readiness review | Not stated for the people who opted in. Exposure is recorded privately. |
+| Phase 2: private trial | Not sized | An answer to "do people need fewer rescues?" | The decision threshold is met (D1). The window and threshold aren't set. | The MVP, D1, a named owner, opt-in and a readiness review | Not stated for the people who opted in. Exposure is recorded privately. |
 | Phase 3: wider release | Not sized | Not agreed | Not agreed | Human review of phase 2 | Nothing in this RFC is left. |
 
 ## Acceptance criteria
 
-**Thirteen tests. All are open: passing component tests don't count.** Run them with the Job Spec's [setup](../../jobs/entrust-ongoing-work.md#prove-it), on every route in the detail below.
+**Thirteen tests. All are open: passing component tests don't count.** The thirteen are this draft's mapping of the RFC's gap table and the Job Spec's checks, not a list the RFC sets. Run them with the Job Spec's [setup](../../jobs/entrust-ongoing-work.md#prove-it), on every route in the detail below.
 
 | # | Who | Does this | Sees this | Where to look | Ships |
 |---|---|---|---|---|---|

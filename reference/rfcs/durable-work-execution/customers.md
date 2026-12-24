@@ -16,7 +16,7 @@ title: Customers
 
 ## The problem in one real example
 
-**We have no recorded customer incident, so this is the Job Spec's test example.** The struggling moment behind it comes from the [Job Spec](../../jobs/entrust-ongoing-work.md#the-job) (S1).
+**This is the Job Spec's test example, not a customer incident.** The struggling moment behind it comes from the [Job Spec](../../jobs/entrust-ongoing-work.md#the-job) (S1).
 
 You ask an agent to draft a launch note and leave your desk. On the way home you spot a mistake in the brief. From another conversation you say "Use Friday instead of Thursday." If you ask again, will someone correct the existing work or start another copy? Later the issue closes. You open the destination and yesterday's draft is still there.
 
@@ -40,7 +40,7 @@ The words in quotation marks are a test instruction, not a customer quote.
 | People interviewed | 1 | S2 |
 | Interrupted jobs that needed a rescue | Not measured | S2 |
 | Independent adopters observed | None | S2 |
-| Revenue, price or paid group | None approved | S3 |
+| Revenue, price or paid group | None approved | [User Success Modes](../durable-work-execution.md#user-success-modes) |
 
 What's at stake is attention. Someone who has to check every handover may as well do the coordination themselves ([North Star](../../product-spec.md#north-star)).
 
@@ -55,7 +55,7 @@ This RFC serves the [Job Spec](../../jobs/entrust-ongoing-work.md). **Primary pe
 | Struggle | Where it breaks | Workaround today | Evidence |
 |---|---|---|---|
 | **A. Inspection.** You ask about an issue from chat. | In October the agent could mistake its deployment label for a local profile and refuse to read the issue. | Look it up yourself. | October review (S4). Fixed in code since; see [Working example](example.md#from-screen-to-code). |
-| **B. Assignment.** You assign work in Linear. | In October the task was created blocked and needed a second activation. | Activate it yourself. | October review (S4). Fixed in code since. |
+| **B. Assignment.** You assign work in Linear. | In October the task was created blocked and needed a second activation. | Activate it yourself. | October review (S4). Live delegations failed another way on 3 November (S9), and [#288](https://github.com/switchroom/switchroom/pull/288) changed how they start. |
 | **Takeover.** You ask another specialist to carry on. | The agent refuses an issue delegated elsewhere. | Coordinate the pause yourself, then link what remains. | Code on `main`, 24 December 2026 (S6) |
 | **Trust.** The issue says Done. | Nothing compares the draft with the brief. | Open the draft. | Code on `main`, 24 December 2026 (S6) |
 

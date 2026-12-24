@@ -24,7 +24,10 @@ tracker_link:
 > - Moving work between agents was removed on 22 December 2026, and the job still asks for it (D4) ([What we need](#what-we-need))
 
 > [!TIP] A working example, not the build
-> **The working example is Switchroom's own code: merged on `main` and off in the bare image.** It has passed automated tests with synthetic inputs. No one has recorded the whole journey in a real chat app. [Working example](example.md)
+> **The working example is Switchroom's own code: merged on `main` and off in the bare image.** It has passed automated tests with synthetic inputs. Live runs in November 2026 found failures. No passing run of the whole journey is recorded. [Working example](example.md)
+
+> [!NOTE]
+> **The RFC's status: "Direction agreed. Components exercised. Customer outcome and production readiness open."** That line is from the [single-file RFC](../durable-work-execution.md#status). If it and these pages differ, the single file is the record.
 
 ## The problem
 
@@ -33,11 +36,11 @@ tracker_link:
 ![Today: one task starts, but the correction, the handover and the finished draft all come back to the principal to check](flow-today.svg "Today: the work starts without you. The correction, the handover and the final check come back to you.")
 ![After: the same work takes the correction, one owner stops before another starts, and the draft is checked](flow-after.svg "After: the same work follows you, and someone has opened the draft before you rely on it.")
 
-**How we know.** Today is the code on `main`, read on 24 December 2026. After is proposed. The launch note is a test example; no customer incident is recorded ([sources](references.md#sources)).
+**How we know.** Today is the code on `main`, read on 24 December 2026. After is proposed. The launch note is a test example, not a customer incident ([sources](references.md#sources)).
 
 | Stat | Meaning |
 |---|---|
-| 0 | whole journeys through a real chat app recorded in this repository |
+| 0 | passing runs of the whole journey in a real client, recorded in this repository |
 | Unmeasured | interrupted work recovered without rebuilding it |
 | 1 person | is both the principal and the operator behind this evidence |
 
@@ -57,7 +60,7 @@ tracker_link:
 
 - **The job:** the [Job Spec](../../jobs/entrust-ongoing-work.md), `entrust-ongoing-work` (S1).
 - **The outcome it moves:** [`works-your-projects`](../../product-spec.md#works-your-projects), read by the readable-issue rate. No baseline or target is set.
-- **What blocks it today:** no proof on a real route, no request that moves work between agents, and no check of the draft itself.
+- **What blocks it today:** no passing run recorded on a real route, no request that moves work between agents, and no check of the draft itself.
 
 ## The MVP
 
@@ -85,7 +88,7 @@ tracker_link:
 |---|---|---|---|
 | MVP | Nobody new | Not sized | We know which routes work. We don't know if anyone needs fewer rescues. |
 | Phase 2 | People who opted in | Not sized | One small cohort. Nothing about wider demand. |
-| Phase 3 | Not agreed | Not sized | Several specialists under one gateway. |
+| Phase 3 | Not agreed | Not sized | Not stated. |
 
 **How the phases reach other products:** Hermes Kanban keeps running the work and Linear keeps the human record. Neither is replaced. [The phases on their own](plan.md#phases-on-their-own)
 
@@ -98,7 +101,7 @@ tracker_link:
 
 | Beyond this RFC | What this RFC leaves ready | Where it lives | What would start its RFC |
 |---|---|---|---|
-| Several specialists under one gateway | One owner per piece of work | [Decision record](../durable-work-execution.md#decision-record) | Not stated |
+| Several profiles under one gateway | Not planned. The [vision](../../vision.md) says one agent per gateway. | An option in the [decision record](../durable-work-execution.md#decision-record) | Not stated |
 | Trusted unsupervised turns, scored | A recovery result for each interrupted job | [North Star](../../product-spec.md#north-star) | An agreed scoring window and targets |
 
 ## What we need
@@ -110,7 +113,7 @@ tracker_link:
 | Who takes part, how long we score, and what result decides (D1) | Agree all three before a trial. The two-week read is a proposal. | Product owner | Before any trial |
 | Which real routes can be tested (D2) | Test each claimed chat app separately. | Operator | Before any trial |
 | The limit on concurrent work, and who restores service (D3) | Set both before a trial. | Operator | Before any trial |
-| How far we commit now (D5) | The disposable run only. | Not set | Not set |
+| How far we commit now (D5) | None recorded. | Not set | Not set |
 | Owners for D4 to D6: the takeover route, how far we commit, and who owns and approves this RFC | Name a person for each. | Not set | Not set |
 
 [All decisions](decisions.md)

@@ -10,7 +10,7 @@ title: Working example
 > **Details Overview steps 3 and 4:** the MVP and what follows.
 >
 > - The code is Switchroom's own, merged on `main` ([What it is](#what-it-is-and-what-it-isnt))
-> - Six of seven screens have code that ran in automated tests; none ran in a recorded real client ([Where it stands](#where-it-stands))
+> - Six of seven screens have code that ran in automated tests; none has a recorded passing run in a real client on current code ([Where it stands](#where-it-stands))
 > - The takeover code the RFC tested on 14 December is no longer in the tree ([What's missing](#whats-missing))
 
 ## What it is, and what it isn't
@@ -32,22 +32,22 @@ title: Working example
 | Stat | What it is |
 |---|---|
 | 6 of 7 | screens with code on `main` that ran in tests |
-| 0 of 7 | screens with a recorded run in a real client |
+| 0 of 7 | screens with a recorded passing run in a real client, on current code |
 | 160 | scenarios passed on 14 December 2026; 59 of them tested code since removed |
 
 ## From screen to code
 
-**Six rows ran in CI on 24 December 2026 (S7). The seventh has no code.** "Journey" is `tests/test_linear_native_work_journey.py`: a real worker process with a synthetic model and a synthetic Linear.
+**Six rows ran in CI on 24 December 2026 (S7). The seventh has no code.** That run tested `0ba4d50`, the last commit of #753's branch, not the merged `23ae0e0`. The plugin and its Linear tests are identical in both; the pinned agent manifest differs. "Journey" is `tests/test_linear_native_work_journey.py`: a real worker process with a synthetic model and a synthetic Linear.
 
 | Screen on UI/UX | Tag | Branch | What ran |
 |---|---|---|---|
-| [Assign an issue](screens.md#assign-an-issue-in-linear) | [built, off] | `main`, [#288](https://github.com/switchroom/switchroom/pull/288) · `bridge.py` | [Admission suite](../../../tests/test_linear_guarded_admission_scenarios.py), and a journey from assignment to a real file change |
-| [Ask in chat](screens.md#ask-in-chat-for-longer-work) | [built, off] | `main`, [#277](https://github.com/switchroom/switchroom/pull/277) · `chat.py` | [Chat suite](../../../tests/test_linear_chat_entrust_scenarios.py), and a journey that reuses a chat's task |
-| [Ask where it stands](screens.md#ask-where-it-stands) | [built, off] | `main`, [#225](https://github.com/switchroom/switchroom/pull/225) · `chat.py` | [Front-door suite](../../../tests/test_linear_native_frontdoor_scenarios.py), including a mismatched deployment label |
-| [Change the brief](screens.md#change-the-brief-from-another-conversation) | [built, off] | `main` · `bridge.py`; [#226](https://github.com/switchroom/switchroom/pull/226) and `native_input.py` for replies in Linear | [Bridge suite](../../../tests/test_linear_native_bridge_scenarios.py), and a journey where the same worker acts on the note |
-| [Stop the work](screens.md#stop-the-work) | [built, off] | `main`, [#268](https://github.com/switchroom/switchroom/pull/268) · `bridge.py` | A journey where Stop ends the worker, blocks its later effect and survives a restart |
-| [Read the result](screens.md#read-the-result-on-the-issue) | [built, off] | `main`, [#686](https://github.com/switchroom/switchroom/pull/686), [#753](https://github.com/switchroom/switchroom/pull/753) · `checkpoints.py`, `presence.py` | [Reporting](../../../tests/test_linear_reporting_contract_scenarios.py) and [session](../../../tests/test_linear_visible_session_scenarios.py) suites. How Linear displays it was not tested. |
-| [Ask another specialist](screens.md#ask-another-specialist-to-take-over) | [proposed] | None. Removed by [#717](https://github.com/switchroom/switchroom/pull/717) | A journey where an operator blocks the first worker by hand and a second finishes only the remainder |
+| [Assign an issue](screens.md#starting-the-work) | [built, off] | `main`, [#288](https://github.com/switchroom/switchroom/pull/288) · `bridge.py` | [Admission suite](../../../tests/test_linear_guarded_admission_scenarios.py), and a journey from assignment to a real file change |
+| [Ask in chat](screens.md#starting-the-work) | [built, off] | `main`, [#277](https://github.com/switchroom/switchroom/pull/277) · `chat.py` | [Chat suite](../../../tests/test_linear_chat_entrust_scenarios.py), and a journey that reuses a chat's task |
+| [Ask where it stands](screens.md#steering-the-work) | [built, off] | `main`, [#225](https://github.com/switchroom/switchroom/pull/225) · `chat.py` | [Front-door suite](../../../tests/test_linear_native_frontdoor_scenarios.py), including a mismatched deployment label |
+| [Change the brief](screens.md#steering-the-work) | [built, off] | `main` · `bridge.py`; [#226](https://github.com/switchroom/switchroom/pull/226) and `native_input.py` for replies in Linear | [Bridge suite](../../../tests/test_linear_native_bridge_scenarios.py), and a journey where the same worker acts on the note |
+| [Stop the work](screens.md#steering-the-work) | [built, off] | `main`, [#268](https://github.com/switchroom/switchroom/pull/268) · `bridge.py` | A journey where Stop ends the worker, blocks its later effect and survives a restart |
+| [Read the result](screens.md#reading-the-result) | [built, off] | `main`, [#686](https://github.com/switchroom/switchroom/pull/686), [#753](https://github.com/switchroom/switchroom/pull/753) · `checkpoints.py`, `presence.py` | [Reporting](../../../tests/test_linear_reporting_contract_scenarios.py) and [session](../../../tests/test_linear_visible_session_scenarios.py) suites. How Linear displays it was not tested. |
+| [Ask another specialist](screens.md#moving-the-work) | [proposed] | None. Removed by [#717](https://github.com/switchroom/switchroom/pull/717) | A journey where an operator blocks the first worker by hand and a second finishes only the remainder |
 
 ## Behind the screens
 
@@ -81,9 +81,10 @@ title: Working example
 
 ## What's missing
 
-**One screen has no code, and no screen has a recorded run in a real client.**
+**One screen has no code, and no screen has a recorded passing run in a real client on current code.**
 
-- **Takeover on request.** The suite that passed 59 scenarios on 14 December was deleted with the code on 22 December. The reason given: no running agent had it switched on.
-- **Real Telegram, Slack and Hermes Desktop.** The tests stop at the backend.
-- **A real Linear delegation.** No picture and no recorded run.
+- **Takeover on request.** The suite that passed 59 scenarios on 14 December was deleted with the code on 22 December, as an approved cut ([#717](https://github.com/switchroom/switchroom/pull/717)). That change says it was safe because no running agent had it switched on. It gives no reason for the cut.
+- **A passing live run.** Live runs on 3 November 2026 found failures, and [#288](https://github.com/switchroom/switchroom/pull/288), [#289](https://github.com/switchroom/switchroom/pull/289) and [#291](https://github.com/switchroom/switchroom/pull/291) answered them. The code from #289 and #291 has since been removed. No live run of the code at `23ae0e0` is recorded.
+- **Telegram, Slack and Hermes Desktop.** The automated tests stop at the backend.
+- **A picture.** None is kept in this repository.
 - **The destination.** No test opens a delivered draft at a real destination and compares it with the brief.

@@ -11,7 +11,7 @@ title: UI/UX
 >
 > - Seven moments, all in Linear or a chat app you already use ([How to read these screens](#how-to-read-these-screens))
 > - Six have code on `main`; taking over from another agent has none ([How to read these screens](#how-to-read-these-screens))
-> - There are no pictures yet, because no recorded run shows a real client ([How to read these screens](#how-to-read-these-screens))
+> - There are no pictures yet: this repository keeps none from its live runs ([How to read these screens](#how-to-read-these-screens))
 
 ## How to read these screens
 
@@ -27,16 +27,20 @@ title: UI/UX
 | Read the result on the issue | built, off | Check without the chat. |
 | Ask another specialist to take over | proposed | Move the work once, with one owner. |
 
-**No picture yet, on any card.** A picture would take one delegation in a disposable Linear project, and the same request sent through Telegram, Slack and Hermes Desktop.
+**No picture yet, on any card.** Live runs happened on 3 November 2026 ([Evidence](evidence.md#assumptions-and-gaps)), but this repository keeps no picture from them. A picture would take one delegation in a disposable Linear project, and the same request sent through Telegram, Slack and Hermes Desktop.
+
+## Starting the work
+
+**Two ways in, and both start one task.**
 
 ### [built, off] Assign an issue in Linear
 
 | | |
 |---|---|
 | Job it does | Leave the work without a second step. |
-| Today | The agent answers in its Linear session: "On it: the agent is working on this now; updates appear here." If every worker is busy: "On it: this is queued for the next free worker and shows In Progress once one picks it up; updates appear here." |
+| Today | The agent answers in its Linear session: "On it: the agent is working on this now; updates appear here." While it waits for a worker: "On it: this is queued for the next free worker and shows In Progress once one picks it up; updates appear here." |
 | Proposed | The same, shown through a real assignment and a delayed duplicate event. |
-| Interaction guidance | Assigning twice starts nothing twice: "The agent is already working on this, so nothing new was started. Updates continue here." |
+| Interaction guidance | Assigning twice starts nothing twice. While the first session is still open, the second one says: "The agent is already working on this, so nothing new was started." |
 | Worth challenging | Whether a queued wait should say why, and for how long. |
 
 ### [built, off] Ask in chat for longer work
@@ -48,6 +52,10 @@ title: UI/UX
 | Proposed | The same, shown from Telegram, Slack and Hermes Desktop separately. |
 | Interaction guidance | You never manage task IDs, board names or activation steps. |
 | Worth challenging | How the agent tells a short question from work worth tracking. |
+
+## Steering the work
+
+**Ask, correct or stop, always on the same task.**
 
 ### [built, off] Ask where it stands
 
@@ -79,6 +87,10 @@ title: UI/UX
 | Interaction guidance | An unresolved part is reported. It isn't hidden behind "Stopped". |
 | Worth challenging | What to say when an action outside Hermes can't be recalled. |
 
+## Reading the result
+
+**The issue carries the result, so nobody needs the chat.**
+
 ### [built, off] Read the result on the issue
 
 | | |
@@ -89,12 +101,16 @@ title: UI/UX
 | Interaction guidance | Milestones, blockers and results. A transcript dump makes the reader rebuild the job. |
 | Worth challenging | How the issue shows that someone checked the destination. |
 
+## Moving the work
+
+**The one card with no code behind it.**
+
 ### [proposed] Ask another specialist to take over
 
 | | |
 |---|---|
 | Job it does | Move the work once, with one owner. |
-| Today | "This issue is delegated to another agent, so nothing was started here and that agent was not touched." You coordinate the pause, then link what remains. |
+| Today | "This issue is delegated to another agent, so nothing was started here and that agent was not touched". You coordinate the pause, then link what remains. |
 | Proposed | The first specialist stops. The second says who has it now and what remains, then does only that. |
 | Interaction guidance | A finished draft stays untouched. An unconfirmed stop holds the takeover. |
 | Worth challenging | Whether a request in chat should do this at all (D4). |

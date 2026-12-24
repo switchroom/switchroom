@@ -10,7 +10,7 @@ title: Evidence
 >
 > - 160 component scenarios passed on 14 December 2026; 59 of them tested code since removed ([Key numbers](#key-numbers))
 > - The case for the job comes from one person ([Key numbers](#key-numbers))
-> - The biggest gap is a real run, from request to checked draft ([Assumptions and gaps](#assumptions-and-gaps))
+> - The biggest gap is a passing real run, from request to checked draft ([Assumptions and gaps](#assumptions-and-gaps))
 
 ## Key numbers
 
@@ -35,11 +35,11 @@ title: Evidence
 
 ## Assumptions and gaps
 
-**The first gap is the one that matters: nobody has recorded the whole journey on a real route.**
+**The first gap is the one that matters: no passing run of the whole journey is recorded.** Live runs did happen. An acceptance run on 3 November 2026 found failures in delegation, chat-started work and takeover (S9), and re-tests on 4 November found more in chat-started work (S10). Changes followed.
 
 | Assumption or gap | Customer impact if wrong | How we'll check |
 |---|---|---|
-| No real Telegram, Slack, Desktop or Linear run is recorded. | A correction is saved and never acted on. | A1 to A13 on each route |
+| No live run of the code at `23ae0e0` is recorded, and no earlier run is recorded as passing the whole journey. | A correction is saved and never acted on. | A1 to A13 on each route |
 | A test doesn't show that outside effects end after Stop. | Work appears stopped and something still happens. | A6 |
 | Takeover on request has no code (D4). | You coordinate two agents yourself, and may get two copies. | Decide D4, then A5 |
 | A guess: a readable issue reduces rescues. | Issues get easier to read while people still rebuild the work. | First trial review, and again after 90 days |
@@ -55,6 +55,6 @@ title: Evidence
 > | Page | What it says | What the code does |
 > |---|---|---|
 > | [Single-file RFC](../durable-work-execution.md#evidence) | Links to the takeover tests and the setup guide's Part 3 | Both were removed |
-> | [Implementation notes](../../../docs/linear-native-execution.md#evidence-boundaries) | Takeover is one request between agents | Removed |
+> | [Implementation notes](../../../docs/linear-native-execution.md#evidence-boundaries) | Takeover is one request between agents. The opening describes takeover as part of the target. | The request was removed |
 > | `plugins/linear/README.md` | Still names `take_over` | Not an action |
 > | `README.md` | Agents hand work between them | No request does this. The manual steps remain. |

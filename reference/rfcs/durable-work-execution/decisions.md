@@ -15,7 +15,7 @@ title: Decisions
 
 ## Decision log
 
-**Six open, five decided.** Open decisions come first.
+**Six open, five decided.** Open decisions come first. This draft framed D4 to D6 from gaps in the RFC and the code. They aren't in the RFC's decision record.
 
 | ID | Decision | Our recommendation | Owner | Due | Status |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ title: Decisions
 | D2 | Which real routes can be tested? | Test Telegram, Slack and Hermes Desktop separately. | Operator | Before any trial | [open] |
 | D3 | What is the limit on concurrent work, and who can restore service? | Set one bound that covers workers and delegates. | Operator | Before any trial | [open] |
 | D4 | How does work move between two agents, now the request is removed? | None recorded. The choices: restore a request, keep the manual steps, or change the Job Spec. | Not set | Not set | [open] |
-| D5 | How far do we commit now: the disposable run, or a private trial too? | The disposable run only. A trial needs a named owner, opt-in and a readiness review. | Not set | Not set | [open] |
+| D5 | How far do we commit now: the disposable run, or a private trial too? | None recorded. The choices: the disposable run only, or a private trial too, which needs a named owner, opt-in and a readiness review. | Not set | Not set | [open] |
 | D6 | Who owns this RFC, and who approves it? | Name both. The record names neither a rollout owner nor a release approver. | Not set | Not set | [open] |
 | D7 | Where does the work live? | Linear is the human record. Each gateway's Kanban runs the work. | The principal | 20 September 2026 | [decided] |
 | D8 | How many profiles per gateway? | One to start. Several is a later option. | The principal | 20 September 2026 | [decided] |
@@ -31,7 +31,7 @@ title: Decisions
 | D10 | Does a takeover request need a second confirmation? | No. The request authorises the coordination within scope. | The principal | 26 October 2026 | [decided] |
 | D11 | Do we add a second executor, scheduler or shared database? | No. Use Hermes Kanban and native controls. | The principal | 20 September 2026, restated 26 October | [decided] |
 
-**D4 conflicts with the job as written.** The [Job Spec](../../jobs/entrust-ongoing-work.md#what-the-job-requires) says a request to take over authorises coordination. [#717](https://github.com/switchroom/switchroom/pull/717) removed that request on 22 December 2026 as an approved cut, because no running agent had it on. Neither the Job Spec nor this RFC changed with it.
+**D4 conflicts with the job as written.** The [Job Spec](../../jobs/entrust-ongoing-work.md#what-the-job-requires) says a request to take over authorises coordination. [#717](https://github.com/switchroom/switchroom/pull/717) removed that request on 22 December 2026 as an approved cut. It says that was safe because no running agent had it switched on, and gives no reason for the cut. Neither the Job Spec nor this RFC changed with it.
 
 Approving a plan doesn't start implementation or authorise disruptive tests. That needs its own permission.
 

@@ -1,12 +1,16 @@
 """The Design page's picture set for the delivery RFC, drawn with ProductOS's shared diagram kit.
 
-The kit is not copied here. Check ProductOS out beside this repository:
+The kit is not copied here, and it is not on ProductOS main yet. It is a commit on the branch
+rfc-working-example-page. Until that merges, clone ProductOS beside this repository and check out
+the commit:
 
     git clone https://github.com/mekenthompson/ProductOS ../ProductOS
+    git -C ../ProductOS checkout 47c57ce5e64f0ee380bfcde21e15c109f034a1a9
     python3 reference/rfcs/durable-work-execution/diagrams.py
 
 If the checkout lives somewhere else, set PRODUCTOS_DIR to it. The script writes the SVG files beside
-itself. The four Overview pictures come from diagrams.json, and the label check covers every SVG here:
+itself. The four Overview pictures come from diagrams.json. They need the same commit, and so does the
+label check, which covers every SVG here:
 
     node ../ProductOS/tools/rfc-pages/diagram.mjs reference/rfcs/durable-work-execution
     node ../ProductOS/tools/rfc-pages/browser-test.mjs labels reference/rfcs/durable-work-execution
@@ -82,7 +86,7 @@ save(OUT, "journey-today", journey("today", "One launch note, and three things t
     dict(name="Assign it", do="Assigns the issue in Linear.", see="\u201cOn it: the agent is working on this now; updates appear here.\u201d",
          ref="UI/UX: Assign an issue", sys="One task starts. No separate activation.", k=("n", "n", "n")),
     dict(name="Change it", do="From another chat, asks for Friday, not Thursday.", see="The agent says whether the note was saved",
-         ref="UI/UX: Change the brief", sys="The note goes on the same task. No real chat app has been run.", k=("n", "n", "r")),
+         ref="UI/UX: Change the brief", sys="The note goes on the same task. No passing run in a real chat app is recorded.", k=("n", "n", "r")),
     dict(name="Move it", do="Asks another specialist to take over.", see="The agent says the issue belongs to another agent",
          ref="UI/UX: Ask another specialist", sys="Nothing starts and nothing stops.", k=("r", "r", "r")),
     dict(name="Come back", do="Opens the draft to see if it says Friday.", see="Delivered, Evidence, Remaining",
@@ -105,7 +109,7 @@ save(OUT, "journey-proposed", journey("proposed", "The same launch note, left an
     "before the second starts. On return the issue agrees with the draft."))
 
 # 4. What we store. The RFC adds no store, so this is the picture today.
-save(OUT, "data", data("today", "Three records, and only one of them runs the work", [CODE], [
+save(OUT, "data", data("today", "The main records, and only one of them runs the work", [CODE], [
     [dict(name="Linear issue", tag="As today", note="What people read",
           fields=[("owner and status", False), ("checkpoint comments", False), ("closing note", False)], prose=True)],
     [dict(name="Plugin store: work", tag="As today", note="One row per issue",
@@ -117,7 +121,7 @@ save(OUT, "data", data("today", "Three records, and only one of them runs the wo
     [((0, 0), (1, 0), "linked", False, MUT), ((1, 0), (2, 0), "linked", False, MUT)],
     "Today. The plugin store links a Linear issue to a Hermes Kanban task, and an outbox holds the reports waiting to reach Linear. Only the Kanban "
     "task runs work. This RFC adds no record.",
-    "This RFC adds no record. The store links and reports; it never grants permission to run."))
+    "Not drawn: five smaller tables in the plugin store. This RFC adds no record."))
 
 # 5. The states a piece of work moves through
 save(OUT, "states", states("today", "A task is ready, running, then done or stopped", [CODE], [

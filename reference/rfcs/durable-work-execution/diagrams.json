@@ -7,7 +7,7 @@
       "items": [
         { "box": "You assign the launch note and leave", "text": "One task starts. You don't activate it.", "proof": "code", "date": "24 Dec 2026" },
         { "arrow": "then, from another chat" },
-        { "box": "You say \"Use Friday instead of Thursday\"", "text": "No run through a real chat app shows the worker acting on it.", "style": "problem", "proof": "unproven" },
+        { "box": "You say \"Use Friday instead of Thursday\"", "text": "No passing run in a real chat app is recorded.", "style": "problem", "proof": "unproven" },
         { "arrow": "then" },
         { "box": "You ask another specialist to take over", "text": "It refuses. Pausing the first one is your job.", "style": "problem", "proof": "code", "date": "24 Dec 2026" },
         { "arrow": "later" },
@@ -53,7 +53,7 @@
         { "heading": "1 · Leave it" },
         { "box": "Trusted unsupervised turns, scored", "text": "The share of turns you didn't sit through that needed no rescue.", "style": "quiet", "proof": "vision" },
         { "heading": "2 · Change it, hand it over or stop it" },
-        { "box": "Several specialists under one gateway", "text": "A later option in the decision record.", "style": "quiet", "proof": "vision" },
+        { "box": "Telegram, Slack and Desktop all work", "text": "A move or restart keeps identity, tools and sessions.", "style": "quiet", "proof": "vision" },
         { "heading": "3 · Come back" },
         { "box": "Every active issue readable on its own", "text": "Owner, latest checkpoint and next action, across projects.", "style": "quiet", "proof": "vision" }
       ]

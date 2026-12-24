@@ -38,9 +38,11 @@ title: Design
 
 ![The journey proposed: the same four steps, with the correction acted on, one owner at a time and a draft someone has checked](journey-proposed.svg "4. Proposed. Each screen box names its card on UI/UX. Dashed boxes are not proven.")
 
-**What we store.** The plugin keeps links and a queue of reports. It never grants permission to run.
+**What we store.** The picture shows the main records. The plugin store links and reports. It never grants permission to run.
 
-![Three records: the Linear issue people read, the plugin store that links it to a task and queues reports, and the Hermes Kanban task that runs the work](data.svg "5. Today, and unchanged. The Kanban task is the only record that runs work.")
+![The main records: the Linear issue people read, the plugin store that links it to a task and queues reports, and the Hermes Kanban task that runs the work](data.svg "5. Today, and unchanged. The Kanban task is the only record that runs work.")
+
+Five smaller tables in `store.py` aren't drawn: `metadata`, `specialist_scope_fence`, `chat_outbox` (updates waiting to reach a chat), `refusals` and `issue_notices`.
 
 **The states of a piece of work.** Linear follows the task's own state.
 
@@ -62,7 +64,7 @@ The six pictures are drawn by `diagrams.py`, beside this page's markdown.
 | Decision | Door | Why | The alternative we considered |
 |---|---|---|---|
 | Linear is the human record; each gateway's Kanban runs the work (D7) | [one-way] | Work history and links build up in both places. | A second executor. It adds another place to stop or resume the work. |
-| One profile per gateway (D8) | [two-way] | Smaller first delivery. | Several specialist profiles under one gateway. A later option. |
+| One profile per gateway (D8) | [two-way] | Smaller first delivery. | Several specialist profiles under one gateway. The record calls it a future-compatible option, not part of this delivery. |
 | A takeover request needs no second confirmation (D10) | [two-way] | The request is already the permission. | Ask again, or require a set phrase. |
 | Use what Hermes has before adding anything (D11) | [two-way] | Less to run and supervise. | A new scheduler, queue, dashboard, ledger or shared board. |
 | How work moves between agents (D4) | [two-way] | The built-in request was removed on 22 December 2026. The Job Spec still asks for takeover. | Restore it, keep the manual steps, or change the job. |
