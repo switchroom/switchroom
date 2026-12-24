@@ -32,16 +32,7 @@ surface without moving its executor or returning to an old chat.
 | Plugin retirement inspected and controlled worker processes. | Native worker claims, run IDs, recovery, Stop and terminal reaping remain authoritative. |
 | Separate chat and task execution paths could disagree. | A binding records native profile, board and task for reporting, with no competing executor lock. |
 
-```mermaid
-flowchart LR
-  Chat[Authorized conversation] --> Native[Native task controls]
-  Native --> Worker[Native dispatcher and worker]
-  Linear[Verified Linear request] --> Admission[Native guarded admission]
-  Admission --> Native
-  Worker --> History[Persisted native events]
-  History --> Outbox[Durable reporting outbox]
-  Outbox --> Issue[Linear outcome]
-```
+![A verified Linear request goes through native guarded admission to the native task controls, and an authorized conversation reaches the controls directly. The controls lead to the native dispatcher and worker, whose persisted native events feed the durable reporting outbox and the Linear outcome.](img/linear-native-execution.svg)
 
 ## Upstream boundary and reduced automation
 
