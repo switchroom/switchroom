@@ -10,8 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_linear_delegation_entry_scenarios as entry_scenarios
-import test_linear_intake_scenarios as intake_scenarios
-from test_linear_intake_scenarios import CORE, ISSUE
+from test_linear_delegation_entry_scenarios import CORE, ISSUE
 from hermes_fleet_linear_plugin import diag, presence
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
 from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED
@@ -36,9 +35,9 @@ def signed_session(session_id, **fields):
 
 
 @unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
-class VisibleSession(intake_scenarios.IntakeScenarios):
+class VisibleSession(entry_scenarios.DelegationEntryScenarios):
     # The scenarios these fixtures come from run in their own modules.
-    for _name in [name for base in intake_scenarios.IntakeScenarios.__mro__ for name in vars(base) if name.startswith("test_")]:
+    for _name in [name for base in entry_scenarios.DelegationEntryScenarios.__mro__ for name in vars(base) if name.startswith("test_")]:
         locals()[_name] = None
 
     def threadless(self, session_id="session-1", **fields):
@@ -458,27 +457,11 @@ class VisibleSession(intake_scenarios.IntakeScenarios):
         from hermes_fleet_linear_plugin import register
         seen = []
         with patch.object(PluginContext, "register_hook", lambda self, name, call: seen.append(name)), \
-                patch("hermes_fleet_linear_plugin.native_input.register_platform"):
+                patch.object(PluginContext, "get_config", lambda self, key, default=None: True if key == "enabled" else default):
             register(PluginContext(PluginManifest(name="linear", source="user", kind="standalone"),
                                    PluginManager(scope_key=str(self.home))))
         self.assertIn("on_tool_start", VALID_HOOKS)
         self.assertEqual(seen.count("on_tool_start"), 1)
-
-
-@unittest.skipIf(CORE is not None, f"native upstream source unavailable ({CORE})")
-class VisibleSessionWithTheChatOn(entry_scenarios.DelegationEntryScenarios):
-    for _name in [name for name in vars(entry_scenarios.DelegationEntryScenarios) if name.startswith("test_")]:
-        locals()[_name] = None
-
-    async def test_the_conversation_path_posts_the_same_one_link(self):
-        event = self.session_event("session-1")
-        event["agentSession"] = {**signed_session("session-1"), **event["agentSession"]}
-        await self.ingest(event)
-        await self.ingest(event)
-        self.reconcile()
-        presence.deliver(self.bridge)
-        self.assertEqual([c["body"] for c in self.authority.comment_records.values() if "/agent-session/" in c["body"]],
-                         [presence.link_note(page("session-1"))])
 
 
 class Phrases(unittest.TestCase):

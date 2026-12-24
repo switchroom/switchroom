@@ -76,7 +76,7 @@ REASONS = frozenset({
     "requester_session_missing", "advisory_dropped", "exception",
     # webhook
     "activation_cutoff", "superseded", "scope_fenced", "scope_refused", "unbound_issue",
-    "not_session_event", "stamp_missing", "invalid_payload", "native_routed", "bound_issue_recheck",
+    "not_session_event", "stamp_missing", "invalid_payload", "bound_issue_recheck",
     "delivery_failed", "no_issue_destination", "own_echo", "recheck_coalesced",
     # session / claim / handoff
     "existing_binding", "reconciliation_required", "assignment_echo", "native_changed",
@@ -84,11 +84,11 @@ REASONS = frozenset({
     "closed_or_elsewhere",
     # chat entrust / record_done
     "record_done_parked", "delegated_elsewhere", "contract_mismatch",
-    # a new Agent Session's deterministic start (native_input._start; older builds: the delegation turn)
-    "delegation_started", "delegation_linked", "admission_declined", "admission_held", "admission_failed",
-    "mention_conversation", "delegated_awaiting_session", "session_turn", "same_session",
+    # a new Agent Session's deterministic start (intake._start)
+    "admission_held", "admission_failed",
+    "delegated_awaiting_session", "same_session",
     "session_adopted", "owner_session_live",
-    "finished_work_conversation", "sender_not_allowed", "board_unavailable", "bind_refused", "step_unwritten",
+    "sender_not_allowed", "board_unavailable", "bind_refused", "step_unwritten",
     "session_address_missing", "session_address_rejected",
     "stopped_before_start",
     # a note on live work, a re-delegated Stop, one waker per task (HF-917)
@@ -132,8 +132,6 @@ FIELDS: dict[str, re.Pattern | None] = {  # None means integer
     "kind": re.compile(r"[a-z]{1,24}(?:_[a-z]{1,24}){0,3}|[A-Z][A-Za-z]{1,30}\.[a-z]{1,24}"),
     "state": re.compile(r"[a-z]{1,12}(?:_[a-z]{1,12}){0,2}"),
     "code": re.compile(r"[A-Z0-9_]{1,80}"), "exc": re.compile(r"[A-Z][A-Za-z0-9]{0,63}"),
-    # Whether the Linear platform adapter the reporting service routes Agent Sessions to is connected.
-    "adapter": re.compile(r"present|absent"),
 "suppressed": None, "next_s": None, "tick_s": None,
     "recheck_s": None, "waited_s": None,
     # Comma-separated field names (create readback differences), never field values.
@@ -448,8 +446,6 @@ def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[s
         outcome = "ignored"
     elif reason in _REFUSED:
         outcome = "refused"
-    elif reason == "native_routed":
-        outcome = "routed"
     else:
         outcome = taken_outcome or ("refused" if result is False else "routed")
     if outcome in ("ignored", "stale"):

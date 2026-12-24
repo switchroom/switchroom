@@ -12,7 +12,6 @@ import multiprocessing
 import os
 from pathlib import Path
 from types import SimpleNamespace
-import socket
 import sys
 import tempfile
 import threading
@@ -21,7 +20,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from linear_fake_api import Clock, FakeLinear, load_plugin
+from linear_fake_api import Clock, load_plugin
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC")
 if SOURCE:
@@ -222,21 +221,6 @@ class NativeFrontdoorTests(unittest.TestCase):
         self.assertIsNone(self.bridge.store.get("issue-1"))
         self.assertEqual(self.bridge.flush(), 1)
         self.assertEqual(len(self.remote.comments), 1)
-
-    def test_optional_conversation_capability_preserves_ordinary_native_reads_and_tracking(self):
-        from hermes_fleet_linear_plugin.native_input import native_supported
-        available = native_supported()
-        self.assertIs(type(available), bool)
-        self.bind_api()
-        status = self.call({"action": "status", "issue": "ABC-1"})
-        self.assertTrue(status["ok"], status)
-        task = self.board.create(title="Existing native work", body="Linear issue issue-1: " + self.issue["url"],
-            created_by=self.board.executor_profile, initial_status="blocked")
-        result = self.call({"action": "track", "issue": "ABC-1", "task_id": task.id})
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(self.board.get(task.id).status, "blocked")
-        self.assertEqual(self.bridge.store.native_binding("issue-1")["task_id"], task.id)
-        print("native conversation capability:", available)
 
     def test_api_process_crosses_real_socket_with_complete_host_context(self):
         parent, child = multiprocessing.Pipe(duplex=False)
@@ -639,59 +623,6 @@ class NativeFrontdoorTests(unittest.TestCase):
             self.hold_gateway_runtime_lock()
             self.wait_ready()
         self.assertEqual(self.reporting_services(), 1)
-
-    def test_plugin_reload_keeps_the_connected_linear_adapter_with_its_reporting_service(self):
-        """R4 N1: after an in-process plugin reload on Dec 5 every Agent Session delivery stayed pending
-        ("receiver is starting") for 2.5 h: the new registration ran a service beside no adapter, while
-        Core kept the adapter connected to the old, emptied one. The adapter now owns its service."""
-        import asyncio
-        import logging
-        from hermes_cli.plugins import PluginContext, PluginManifest
-        from gateway.config import PlatformConfig
-        from gateway.platform_registry import platform_registry
-        from hermes_fleet_linear_plugin import diag
-        from linear_ingress_fixture import IngressStore, Route
-        inbox = self.home / "linear-inbox.db"
-        producer = IngressStore(inbox)
-        self.reporting_host(settings={"ingress_database": str(inbox)}, platforms={"linear": {"enabled": True}})
-        self.hold_gateway_runtime_lock()
-        diag.reset()  # the line limiter and hourly cap are process-wide; this case reads the start line
-        self.addCleanup(diag.reset)
-        lines = []
-        capture = logging.Handler(logging.INFO)
-        capture.emit = lambda record: lines.append(record.getMessage())
-        logger = logging.getLogger(diag.LOGGER_NAME)
-        level = logger.level
-        logger.setLevel(logging.INFO)
-        logger.addHandler(capture)
-        self.addCleanup(logger.setLevel, level)
-        self.addCleanup(logger.removeHandler, capture)
-        with patch.dict(os.environ, {"_HERMES_GATEWAY": "1"}):
-            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
-            # Core builds the platform's adapter from the registered factory and connects it.
-            adapter = platform_registry.get("linear").adapter_factory(PlatformConfig(enabled=True, typing_indicator=False))
-            routed = []
-            adapter.route = lambda delivery: routed.append(delivery.delivery_id) or True  # reached the adapter
-            self.assertTrue(asyncio.run(adapter.connect()))
-            self.addCleanup(lambda: asyncio.run(adapter.disconnect()))
-            self.wait_ready()
-            # A plugin reload: the unload callbacks run and the plugin registers again. Core keeps the
-            # connected adapter; its build print (config and environment) did not change.
-            self.manager.unload()
-            plugin.register(PluginContext(PluginManifest(name="linear"), self.manager))
-            event = {"type": "AgentSessionEvent", "action": "prompted", "createdAt": "2026-12-05T12:15:05Z",
-                     "agentSession": {"id": "session-1", "issue": {"id": "issue-1", "identifier": "ABC-1"}},
-                     "agentActivity": {"id": "activity-1", "userId": "person-1", "content": {"body": "Status?"}}}
-            producer.enqueue(Route("default", "default", "/unused", self.home / "unused-secret", inbox),
-                             "session-event-1", json.dumps(event).encode())
-            until = time.monotonic() + 10
-            while not routed and time.monotonic() < until:
-                threading.Event().wait(0.02)
-        self.assertEqual(routed, ["session-event-1"], lines)
-        self.assertEqual(self.reporting_services(), 1)  # the adapter's; the reload started no second one
-        started = [line for line in lines if "action=service.start outcome=started" in line]
-        self.assertEqual(len(started), 1, lines)
-        self.assertIn(" adapter=present", started[0])
 
     def test_removed_ceremonies_are_not_registered_actions(self):
         actions = chat.SCHEMA["parameters"]["properties"]["action"]["enum"]

@@ -56,7 +56,6 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
-ISSUE_KEY = re.compile(r"(?<![A-Za-z0-9_/-])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,6})(?![A-Za-z0-9_-])")
 # On a ``Waits on:`` line: a Linear issue link, or a bare key in any case (the line is explicit).
 _WAITS_KEY = re.compile(r"\[[^\]\n]*\]\(https://linear\.app/[A-Za-z0-9_.-]+/issue/([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,6})[^)\s]*\)"
                         r"|https://linear\.app/[A-Za-z0-9_.-]+/issue/([A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,6})(?![0-9])[^\s)>\]]*"

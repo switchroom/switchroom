@@ -287,9 +287,6 @@ class OwnIdentityCreateTests(unittest.TestCase):
         class Bridge:
             api, profile, profile_home = API(), "alpha", Path.cwd()
 
-            def chat_profile_matches(self, profile, platform=""):
-                return profile == self.profile
-
             def status(self, *args, **kwargs):
                 raise AssertionError("create must not track")
 

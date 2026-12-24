@@ -6,7 +6,6 @@ and comments are posted as written (the session prompt asks for colleague replie
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +17,7 @@ import uuid
 from linear_fake_api import load_plugin
 
 load_plugin()
-from hermes_fleet_linear_plugin import bridge as bridge_module, native_input
+from hermes_fleet_linear_plugin import bridge as bridge_module
 from hermes_fleet_linear_plugin.api import LinearAPI
 from hermes_fleet_linear_plugin.bridge import (INCOMPLETE_NOTE, _block_message, _project_line,
                                                _project_summary, _update_line)
@@ -204,44 +203,6 @@ class BlockerWordingTests(unittest.TestCase):
         self.assertEqual(kind, "elicitation")
         self.assertTrue(body.startswith("**Waiting on you**\n\nStopped at login: which account should I use?"))
 
-
-class FakeReplyBridge:
-    profile = "synthetic"
-
-    def __init__(self):
-        self.queued = []
-        self.api = SimpleNamespace(requester_session=lambda *a, **k: nullcontext(),
-                                   agent_session=lambda session_id: {"issue": {"id": ISSUE}})
-        self.store = SimpleNamespace(enqueue=lambda kind, payload, at: self.queued.append(payload) or payload["id"],
-                                     get=lambda issue_id: None,
-                                     newer_conversation_input_open=lambda *args: False)  # No other live input/work.
-
-    def _effect_issue(self, issue_id):
-        return {"id": issue_id}
-
-    @staticmethod
-    def clock():
-        return 1800000000.0
-
-
-class PostedThroughThePluginTests(unittest.TestCase):
-
-    def test_reply_identity_is_the_providers_text(self):
-        bridge = FakeReplyBridge()
-        native_input.queue_reply(bridge, ISSUE, SESSION, "activity-1", HF_617_START)
-        import hashlib
-        expected = bridge_module.stable_uuid4("native-reply", "synthetic", ISSUE, SESSION, "activity-1",
-                                              hashlib.sha256(HF_617_START.encode()).hexdigest())
-        self.assertEqual(bridge.queued[0]["id"], expected)  # Same id as a row queued before the filter.
-
-    def test_session_prompt_asks_for_colleague_replies(self):
-        projected = native_input.NativeInput("org", ISSUE, SESSION, USER, "activity-1", "hi", 1.0,
-                                             source="delegation")
-        context = projected.channel_context()
-        self.assertIn(native_input.READER_NOTE, context)
-        for phrase in ("task ids", "board names", "run numbers"):
-            self.assertIn(phrase, native_input.READER_NOTE)
-            self.assertIn(phrase, bridge_module.TASK_BODY)
 
 if __name__ == "__main__":
     unittest.main()

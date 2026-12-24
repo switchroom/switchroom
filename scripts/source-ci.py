@@ -19,7 +19,7 @@ import unittest
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
-LANES = ('linear', 'acp', 'origin', 'input', 'journey')
+LANES = ('linear', 'acp', 'origin', 'journey')
 PUBLIC = ('test_public_*.py', 'test_image_scope_and_scans.py')
 COMPONENTS = {
     'linear': ('test_linear_*.py', 'test_ci_linear_scenarios.py'),
@@ -60,8 +60,8 @@ INSTRUCTION_NAMES = frozenset({
 # any shared test helper or fixture. Only these (or an unknown change set) widen runtime.
 RUNTIME_INPUTS = {
     'release/agent-image-manifest.json', 'release/linear-scenario-requirements.txt',
-    'tests/native-input-requirements.txt', 'scripts/read-agent-image-manifest.py',
-    'scripts/run-linear-scenarios.py', 'scripts/run-linear-input-scenarios.py',
+    'scripts/read-agent-image-manifest.py',
+    'scripts/run-linear-scenarios.py',
     'scripts/run-linear-origin-scenarios.py', 'scripts/check-linear-origin-guard.py',
     'scripts/run-runtime-leg.sh',
 }
@@ -83,8 +83,6 @@ SHARED_TESTS = {
     'test_linear_event_data_scenarios.py',
     'test_linear_existing_work_scenarios.py', 'test_linear_isolation_scenarios.py',
     'test_linear_namespace_dispositions.py', 'test_linear_native_bridge_scenarios.py',
-    'test_linear_native_input_seam.py', 'test_linear_native_delivery_seam.py',
-    'test_linear_native_prompt_scenarios.py',
     'test_linear_native_frontdoor_scenarios.py', 'test_linear_origin_native.py',
     'test_linear_origin_provider_native.py', 'test_linear_plugin.py',
     'test_linear_scope_effect_scenarios.py', 'test_linear_specialist_authorization.py',
@@ -100,9 +98,8 @@ SHARED_TESTS = {
 # through scripts/run-runtime-leg.sh. The origin proof (32 tests, about 2.5 min whole) is one
 # leg: split three ways each slice spent as long on runner setup as on its tests, and the extra
 # two runner slots per run waited behind contended hosted runners for nothing. It still ends well
-# inside the slowest leg (input and kanban slices, 5 to 6 min).
+# inside the slowest leg (the kanban slices, 5 to 6 min).
 RUNTIME_LEGS = (
-    ('input', '1/3'), ('input', '2/3'), ('input', '3/3'),
     ('kanban', '1/3'), ('kanban', '2/3'), ('kanban', '3/3'),
     ('origin', ''),
     ('native', ''),
@@ -136,8 +133,6 @@ def _lanes_for(tests):
             lanes['origin'] = True
         if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py', 'test_slack_threads_core_parity.py'}:
             lanes['acp'] = True
-        if fnmatch.fnmatch(name, 'test_linear_native_*seam.py'):
-            lanes['input'] = True
         if name in {'test_linear_native_work_journey.py', 'test_linear_worker_questions.py'}:
             lanes['journey'] = True
     return lanes

@@ -23,7 +23,7 @@ class SourceSelectionTests(unittest.TestCase):
         plan = self.select('security/README.md', 'docs/image-release.md', 'README.md',
                            'plugins/linear/README.md', 'plugins/claude-account-connectors/README.md')
         self.assertEqual(plan['tests'], [])
-        for lane in ('linear', 'acp', 'origin', 'input', 'journey', 'runtime'):
+        for lane in ('linear', 'acp', 'origin', 'journey', 'runtime'):
             self.assertFalse(plan[lane], lane)
 
     def test_instruction_file_changes_select_the_guard(self):
@@ -42,7 +42,7 @@ class SourceSelectionTests(unittest.TestCase):
                            ('test_claude_acp_context.py', 'acp'),
                            ('test_slack_threads_core_parity.py', 'acp'),
                            ('test_linear_origin_mapping_native.py', 'origin'),
-                           ('test_linear_native_worker_delivery_seam.py', 'input')]:
+                           ('test_linear_worker_delivery_scenarios.py', 'linear')]:
             with self.subTest(name=name):
                 plan = self.select('tests/' + name)
                 self.assertEqual(plan['tests'], ['tests/' + name])
@@ -53,9 +53,8 @@ class SourceSelectionTests(unittest.TestCase):
 
     def test_shared_test_modules_select_transitive_consumers(self):
         for path, consumer in (
-            ('tests/test_linear_specialist_authorization.py', 'tests/test_linear_native_input_seam.py'),
-            ('tests/test_linear_native_input_seam.py', 'tests/test_linear_native_delivery_seam.py'),
-            ('tests/test_linear_native_delivery_seam.py', 'tests/test_linear_native_worker_delivery_seam.py'),
+            ('tests/test_linear_specialist_authorization.py', 'tests/test_linear_native_frontdoor_scenarios.py'),
+            ('tests/test_linear_native_frontdoor_scenarios.py', 'tests/test_linear_ci_wait_scenarios.py'),
             ('tests/test_linear_content_actions.py', 'tests/test_linear_native_frontdoor_scenarios.py'),
             ('tests/test_claude_acp_connector_hydration.py', 'tests/test_claude_acp_wire.py'),
         ):
@@ -96,10 +95,10 @@ class SourceSelectionTests(unittest.TestCase):
 
     def test_uncertainty_and_selection_changes_broaden(self):
         for path in ('release/agent-image-manifest.json',
-                     'release/linear-scenario-requirements.txt', 'tests/native-input-requirements.txt',
+                     'release/linear-scenario-requirements.txt',
                      '.github/workflows/ci.yml', '.github/workflows/fleet-image.yml',
                      'scripts/source-ci.py', 'tests/test_source_ci_scope.py',
-                     'scripts/run-linear-input-scenarios.py', 'scripts/read-agent-image-manifest.py',
+                     'scripts/read-agent-image-manifest.py',
                      'tests/unknown_helper.py', 'tests/fixtures/anything.json', 'tests/fixtures/reply.md'):
             with self.subTest(path=path):
                 plan = self.select(path)
@@ -119,13 +118,12 @@ class SourceSelectionTests(unittest.TestCase):
                 self.assertFalse(plan['full'])
                 # Any plugin source change runs the one real-Agent Core-import guard (acp lane).
                 self.assertEqual(plan['runtime'], path.startswith('plugins/'))
-                self.assertEqual({l for l in ('linear', 'origin', 'input', 'journey') if plan[l]}, set())
+                self.assertEqual({l for l in ('linear', 'origin', 'journey') if plan[l]}, set())
                 self.assertEqual(plan['tests'], inventory)
         # A mapped Linear change alongside still selects exactly its own real-Agent legs.
         plan = self.select('Dockerfile', 'tests/test_linear_active_recovery_scenarios.py')
         self.assertTrue(plan['units_full'])
         self.assertTrue(plan['linear'])
-        self.assertFalse(plan['input'])
 
     def test_manual_and_schedule_are_full_inventory(self):
         inventory = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'tests').glob('test_*.py'))
@@ -238,19 +236,14 @@ class FastLaneTests(unittest.TestCase):
         self.assertFalse(pr['runtime'])
         self.assertEqual(pr['tests'], push['tests'])
         self.assertTrue(push['runtime'])
-        deferred = [lane for lane in ('linear', 'acp', 'origin', 'input', 'journey') if push[lane]]
+        deferred = [lane for lane in ('linear', 'acp', 'origin', 'journey') if push[lane]]
         self.assertEqual(pr['deferred_on_pr'], sorted(deferred))
         self.assertEqual(push['deferred_on_pr'], sorted(deferred))
         self.assertIn('fast lane', pr['reason'])
 
     def test_touched_scenario_files_keep_their_legs_before_merge(self):
-        pr = self.select('plugins/linear/waits.py', 'tests/test_linear_native_input_seam.py')
-        self.assertTrue(pr['input'])
-        self.assertFalse(pr['linear'])
-        self.assertNotIn('input', pr['deferred_on_pr'])
         pr = self.select('plugins/linear/waits.py', 'tests/test_linear_active_recovery_scenarios.py')
         self.assertTrue(pr['linear'])
-        self.assertFalse(pr['input'])
 
     def test_gated_inputs_never_defer(self):
         for other in ('release/agent-image-manifest.json', 'Dockerfile', '.github/workflows/ci.yml',
@@ -280,7 +273,7 @@ class FastLaneTests(unittest.TestCase):
         # alone or mixed with an allowlisted file; so does any file not on the list.
         for name in ('__init__.py', 'plugin.yaml', 'oauth.py', 'guard.py', 'transport.py', 'api.py', 'bridge.py',
                      'handoff.py', 'origin.py', 'origin_provider.py', 'origin_state.py', 'native_store.py',
-                     'native_input.py', 'chat.py', 'cleanup.py', 'work.py', 'store.py', 'senders.py', 'intake.py',
+                     'chat.py', 'cleanup.py', 'work.py', 'store.py', 'senders.py', 'intake.py',
                      'ops.py', 'diag.py', 'credentials2.py'):
             with self.subTest(name=name):
                 self.assertEqual(self.select('plugins/linear/' + name)['deferred_on_pr'], [])
@@ -365,7 +358,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn('candidate-hf578', text)
         self.assertIn('source-ci.py units', jobs['source-tests'])
         self.assertIn('needs.selection.outputs.plan', jobs['source-tests'])
-        for flag in ('linear', 'acp', 'origin', 'input', 'journey'):
+        for flag in ('linear', 'acp', 'origin', 'journey'):
             self.assertIn("needs.selection.outputs." + flag + " == 'true'", jobs['runtime'])
             self.assertIn(flag + ': ${{ steps.select.outputs.' + flag + ' }}', jobs['selection'])
         self.assertIn('fetch-depth: 0', jobs['selection'])
@@ -409,7 +402,7 @@ class WorkflowContractTests(unittest.TestCase):
         lanes = {}
         for lane, shard in load_selector().RUNTIME_LEGS:
             lanes.setdefault(lane, []).append(shard)
-        self.assertEqual(set(lanes), {'input', 'kanban', 'origin', 'native'})
+        self.assertEqual(set(lanes), {'kanban', 'origin', 'native'})
         for lane, shards in lanes.items():
             if shards == ['']:
                 continue
@@ -420,7 +413,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_leg_script_rejects_unknown_lanes_and_proofs(self):
         leg = ROOT / 'scripts/run-runtime-leg.sh'
-        for args in (('bogus', '', '/'), ('kanban', '1/3', '/', 'input'), ('native', '', 'relative'), ('input',)):
+        for args in (('bogus', '', '/'), ('kanban', '1/3', '/', 'bogus'), ('native', '', 'relative'), ('linear',)):
             result = subprocess.run(['bash', str(leg), *args], capture_output=True, text=True,
                                     env={'PATH': '/usr/bin:/bin', 'RUNNER_TEMP': '/nonexistent'})
             self.assertEqual(result.returncode, 2, (args, result.stderr))
@@ -496,7 +489,7 @@ class PushReuseTests(unittest.TestCase):
                           'run_id': 2, 'run_attempt': 1, 'head_sha': self.HEAD,
                           'run_url': f'{self.API_REPO}/actions/runs/2',
                           'url': f'{self.API_REPO}/actions/jobs/202'},
-                         {'name': 'runtime (input 1/3)', 'conclusion': 'success'}]},
+                         {'name': 'runtime (kanban 2/3)', 'conclusion': 'success'}]},
             self.NOTES: job_log('##[group]Run python3 scripts/source-ci.py gate', {'message': 'unrelated notice'},
                                 {'message': '{"other": 1}'}, self.notice(), '##[endgroup]'),
         }

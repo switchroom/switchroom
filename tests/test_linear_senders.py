@@ -20,7 +20,7 @@ from unittest.mock import patch
 from linear_fake_api import load_plugin
 
 load_plugin()
-from hermes_fleet_linear_plugin import diag, senders
+from hermes_fleet_linear_plugin import diag, intake, senders
 from hermes_fleet_linear_plugin.api import LinearError
 from hermes_fleet_linear_plugin.bridge import Bridge, stable_uuid4
 from hermes_fleet_linear_plugin.store import Store
@@ -31,6 +31,9 @@ STRANGER = "stranger-1"
 SECRET_WORDS = "PINEAPPLE please do this for me"
 REPLY = "Testing only, sorry.\n\n![wave](https://example.test/wave.gif)"
 SCOPE = {"all_teams": True, "all_projects": True, "allowed_requester_ids": [USER], "requester_basis": "agent_session"}
+
+
+TAKE = intake.take
 
 
 class FailedRead(dict):
@@ -72,11 +75,14 @@ class SenderTests(unittest.TestCase):
         self.producer = IngressStore(self.inbox)
         self.routed = []
 
-    def bridge(self, *, scope=None, message=REPLY, platform=True):
+    def bridge(self, *, scope=None, message=REPLY, acts=False):
+        """``acts``: requests that pass are really handled; otherwise ``routed`` only lists them."""
         bridge = Bridge(Store(self.home / "state.db"), self.authority.api(scope=scope), self.kanban, profile="default",
                         settings={"refusal_message": message} if message is not None else {}, clock=lambda: self.now[0])
-        if platform:  # what the conversation adapter would be handed
-            bridge.native_ingress = lambda delivery: self.routed.append(delivery.delivery_id) or True
+        take = TAKE if acts else lambda _bridge, event, *_: self.routed.append(event["test_delivery"]) or True
+        patcher = patch.object(intake, "take", take)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return bridge
 
     def event(self, sender=STRANGER, *, action="created", session=SESSION, activity="activity-x", signal=None, body=SECRET_WORDS, first=None):
@@ -105,7 +111,7 @@ class SenderTests(unittest.TestCase):
 
     def deliver(self, bridge, delivery, event, *, received=None):
         route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
-        self.producer.enqueue(route, delivery, json.dumps(event).encode())
+        self.producer.enqueue(route, delivery, json.dumps({**event, "test_delivery": delivery}).encode())
         with closing(sqlite3.connect(self.inbox)) as db, db:
             db.execute("UPDATE deliveries SET received_at=? WHERE delivery_id=?", (received or self.now[0], delivery))
         bridge.tick(self.inbox)
@@ -242,11 +248,11 @@ class SenderTests(unittest.TestCase):
     def test_every_input_from_a_stranger_is_refused_once_with_one_fixed_reply_and_nothing_else(self):
         """The retained live shape: a session the allowed person opened, then a message from someone else."""
         for scope in (None, SCOPE):
-            for platform in (True, False):
+            for acts in (True, False):
                 for action, signal in (("created", None), ("prompted", None), ("prompted", "stop")):
-                    with self.subTest(scope=bool(scope), platform=platform, action=action, signal=signal):
+                    with self.subTest(scope=bool(scope), acts=acts, action=action, signal=signal):
                         self.setUp()
-                        bridge = self.bridge(scope=scope, platform=platform)
+                        bridge = self.bridge(scope=scope, acts=acts)
                         with self.assertLogs("hermes_plugins.linear", "DEBUG") as logs:
                             self.deliver(bridge, "d1", self.event(action=action, signal=signal))
                         self.assertEqual(self.row("d1"), ("imported", 1))  # final: no retry
@@ -351,7 +357,7 @@ class SenderTests(unittest.TestCase):
         self.authority.comments[ISSUE] = [comment("Use the blue one", USER, 1), comment(SECRET_WORDS, STRANGER, 2),
                                           comment("Agent note", VIEWER, 3), comment(SECRET_WORDS, None, 4)]
         self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
-        bridge = self.bridge(platform=False)
+        bridge = self.bridge(acts=True)
         self.deliver(bridge, "d1", self.event())
         self.assert_no_effect(bridge)
         self.assertEqual([c["body"] for c in bridge.api.issue_progress(ISSUE)["comments"]], ["Use the blue one", "Agent note"])
@@ -387,7 +393,7 @@ class SenderTests(unittest.TestCase):
         bridge = self.bridge()
         self.deliver(bridge, "d1", self.event(USER))
         self.deliver(bridge, "d1b", self.event(USER, first=USER, session="session-1b"))
-        self.assertEqual((set(self.routed), self.row("d1")), ({"d1", "d1b"}, ("pending", 0)))
+        self.assertEqual((set(self.routed), self.row("d1")), ({"d1", "d1b"}, ("imported", 1)))
         # The other live shape: the app delegated chat-started work to itself, so Linear names nobody.
         bridge.store.bind_native(ISSUE, "task-1", "synthetic", "default", owner_ref="chat", at=0)
         own = self.event(None, session="session-2", first=VIEWER)
@@ -415,7 +421,7 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(self.routed, ["d2"])
 
     def test_the_payload_cannot_hide_who_linear_says_opened_the_session(self):
-        bridge = self.bridge(platform=False)
+        bridge = self.bridge(acts=True)
         bridge.store.bind_native(ISSUE, "task-1", "synthetic", "default", owner_ref="chat", at=0)
         event = self.event(STRANGER)
         event["agentSession"].update(creator=None, creatorId=None)
@@ -446,9 +452,9 @@ class SenderTests(unittest.TestCase):
     # -- the set-aside notice -----------------------------------------------
     def park(self, bridge, delivery, event):
         """A genuine failure that outlasts the day of retries."""
-        def fail(_delivery):
+        def fail(*_):
             raise LinearError("Linear is unavailable")
-        with patch.object(bridge, "native_ingress", fail), patch.object(bridge, "flush"):
+        with patch.object(intake, "take", fail), patch.object(bridge, "flush"):
             self.deliver(bridge, delivery, event, received=self.now[0] - 86_402)
         self.assertEqual(self.row(delivery)[0], "failed")
 

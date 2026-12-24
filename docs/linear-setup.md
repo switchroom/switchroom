@@ -29,7 +29,7 @@ with your own in your overlay, never in this repository. How the plugin behaves 
 | A public HTTPS URL that reaches the receiver | no | yes |
 | The agent's gateway running (the plugin's reporting service lives there) | yes | yes |
 | A Fleet image from this repository's pinned Agent release (guarded native admission) | yes | yes |
-| `platforms.linear` gateway platform | no | yes |
+| Who may instruct the agent (`platforms.linear.allowed_users`) | no | yes |
 
 Each agent gets its **own** OAuth app. Linear shows the app's name and icon as the agent, the
 app's user ID is the agent's identity, and the hourly API budget (5,000 requests per app user) is
@@ -303,16 +303,12 @@ acts; the receiver's allowlist is an outer gate, not a replacement.
 
    Each agent has its own app, so each has its own secret and its own variable. Only the
    receiver gets this file; the agent never needs the signing secret.
-5. Turn on the Linear gateway platform in the profile config, with the Linear user IDs allowed to
-   talk to the agent:
+5. Name the Linear user IDs allowed to instruct the agent in the profile config:
 
    ```yaml
    platforms:
      linear:
-       enabled: true
        allowed_users: ["example-linear-user-id"]
-   platform_toolsets:
-     linear: [linear, kanban]
    ```
 
    Anyone not on that list is refused: no reply, no work started. To answer them with one fixed
@@ -339,10 +335,8 @@ acts; the receiver's allowlist is an outer gate, not a replacement.
    a `linear-receiver.<agent>: off: ...` line for each agent without its secret. The receiver
    prints the same line when it starts (`docker compose logs linear-receiver`), with the webhook
    URL for each agent it serves, and exits when it is off.
-8. **Check it end to end**: after the restart, `gateway.log` has a `service.start` line with
-   `adapter=present`. `adapter=absent` there means no Agent Session delivery can be accepted;
-   restart the gateway. Then delegate a test issue to the
-   agent. The receiver logs nothing for a
+8. **Check it end to end**: after the restart, `gateway.log` has a `service.start`
+   line. Then delegate a test issue to the agent. The receiver logs nothing for a
    filed delivery and one `outcome=...` line for anything it refused or ignored. Within seconds
    the plugin starts one native task (`session.admit` in `gateway.log`). Repeating the
    delegation never starts a second task.

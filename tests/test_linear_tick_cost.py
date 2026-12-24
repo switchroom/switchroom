@@ -776,7 +776,6 @@ class DeferredHistoryTests(unittest.TestCase):
     def test_a_deferred_history_note_waits_on_a_backoff_instead_of_every_tick(self):
         # HF-917 P3 (F08): an unattempted native history thought that a send guard defers is
         # neither retired nor re-read on every flush: it waits on the guard backoff like any row.
-        from contextlib import nullcontext
         from linear_fake_api import Clock
         from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
         temp = tempfile.TemporaryDirectory()
@@ -793,8 +792,7 @@ class DeferredHistoryTests(unittest.TestCase):
             sends.append(row["id"])
             raise ProjectUpdateDeferred
         with patch.object(bridge, "_send", side_effect=deferred), \
-                patch.object(bridge, "_authorize_outbox_effect", return_value=True), \
-                patch.object(bridge, "_optional_action_budget", side_effect=lambda row: nullcontext(True)):
+                patch.object(bridge, "_authorize_outbox_effect", return_value=True):
             for _ in range(10):
                 clock.now += 2
                 bridge.flush()

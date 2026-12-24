@@ -356,11 +356,6 @@ class BoundLinearAPI(LinearAPI):
             self._mutation_issue(issue_id)
         with self._permit_specialist_operation([issue_id]):
             return super().update_issue(issue_id, fields)
-    def question_precedes_answer(self, question_id, answer_id, session_id, actor_id, *, question_actor_id=None):
-        with self._permit_specialist_operation():
-            return super().question_precedes_answer(question_id, answer_id, session_id, actor_id,
-                                                   question_actor_id=question_actor_id)
-
     def create_comment(self, client_id, issue_id, body):
         if self.specialist_scope is not None or self.identity.get("teams") or self.identity.get("projects"):
             self._mutation_issue(issue_id)
@@ -374,11 +369,6 @@ class BoundLinearAPI(LinearAPI):
         self._mutation_issue(issue_id)
         with self._permit_specialist_operation():
             return super().verify_completion_comment(comment_id, issue_id, body)
-    def outbound_activity(self, activity_id, session_id, issue_id):
-        self._mutation_issue(issue_id)
-        with self._permit_specialist_operation():
-            return super().outbound_activity(activity_id, session_id, issue_id)
-
     def create_activity(self, client_id, session_id, content, *, issue_id=None, ephemeral=False, **signal):
         if self.specialist_scope is not None:
             if not isinstance(issue_id, str) or not issue_id:
@@ -626,15 +616,7 @@ async def _reporting_loop(ctx: Any, home: Path, stop_requested: threading.Event,
                                             profile_home=home), profile=profile_name,
                     settings=settings)
     bridge.profile_home = home
-    start: dict = {}
-    if running.get("native_requested"):
-        from .native_input import route_delivery, committed_conversation_state
-        bridge.native_ingress = lambda delivery: route_delivery(running, delivery)
-        bridge.native_conversation_state = lambda payload: committed_conversation_state(
-            running.get("native_adapter"), bridge, payload)
-        # The start line says whether the Linear adapter this service routes to is connected.
-        start["adapter"] = "present" if getattr(running.get("native_adapter"), "_running", False) else "absent"
-    diag.service_start(float(settings.get("tick_seconds", 2)), bridge.recheck_every, **start)
+    diag.service_start(float(settings.get("tick_seconds", 2)), bridge.recheck_every)
     ingress = Path(settings.get("ingress_database") or home / "workspace" / "linear" / "ingress.db")
     server = None
     try:
@@ -679,8 +661,8 @@ async def _reporting_loop(ctx: Any, home: Path, stop_requested: threading.Event,
             idle = 0 if busy else idle + 1
             await _wait_for_change(running["wake"], idle_wait(tick_s, idle), watched, baseline, board_gap=tick_s)
     finally:
-        # Only what this loop set: the adapter and its service starter outlive one service run, and a
-        # later service of this registration may already own these once the socket is free.
+        # Only what this loop set: a later service of this registration may already own these once the
+        # socket is free.
         if running.get("bridge") is bridge:
             for key in ("bridge", "loop", "wake"):
                 running.pop(key, None)
@@ -694,9 +676,6 @@ def register(ctx: Any) -> None:
         return
     from . import transport
     running: dict[str, Any] = {}
-    if hasattr(ctx, "register_platform"):
-        from .native_input import register_platform
-        register_platform(ctx, running)
 
     def active_home():
         from hermes_constants import get_hermes_home
@@ -814,12 +793,6 @@ def register(ctx: Any) -> None:
         thread.start()
         return stop
 
-    if running.get("native_requested"):
-        # The Linear adapter owns the service: connect() starts it and disconnect() stops it, so the
-        # service always has the adapter its deliveries route to. Core connects adapters only in the
-        # gateway, and a plugin reload keeps the connected adapter (with its service) in place.
-        running["service"] = start_service
-        return
     stop = start_service()
     if stop is not None:
         ctx.on_unload(stop)

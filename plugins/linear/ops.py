@@ -172,10 +172,6 @@ def stuck(state: Path, ingress: Path, profile: str, now: float | None = None, *,
     """Every item holding an issue or a delivery, oldest first. `act` marks the ones only an operator can clear."""
     return _scan(state, ingress, profile, now, boards=boards, board_names=board_names)[0]
 
-def aged_out(state: Path, ingress: Path, profile: str, now: float | None = None) -> int:
-    """Undelivered writes past AGE_LIMIT that stuck() no longer lists; counted so they stay visible."""
-    return _scan(state, ingress, profile, now)[1]
-
 def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
           boards: Callable[[str], Path | None] | None = None,
           board_names: Callable[[], list[str]] | None = None) -> tuple[list[dict[str, Any]], int]:

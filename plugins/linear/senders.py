@@ -180,9 +180,22 @@ def deliver(bridge: Any) -> None:
         diag.warn("outbox.retry", "held", "exception", kind="refusal", exc=type(exc).__name__)
 
 
+def _work_live(bridge: Any, issue_id: str, session_id: str) -> bool:
+    """Is the task this session started unfinished? A board that cannot be read raises."""
+    row = bridge.store.get(issue_id)
+    if not row or row.get("origin") != "native" or row.get("owner_ref") != session_id or not row.get("task_id"):
+        return False
+    try:
+        status = bridge._native_task(issue_id)[1].status
+    except RateLimited:
+        raise
+    except Exception as exc:  # noqa: BLE001 - whatever the board said, ask again later
+        raise LinearError("Tracked native work could not be read") from exc
+    return bridge._session_completion_pending(row) if status == "done" else status != "archived"
+
+
 def _deliver(bridge: Any) -> None:
     from .bridge import stable_uuid4
-    from .native_input import _session_work_live
     while row := bridge.store.begin_refusal(bridge.clock()):
         session_id, issue_id = row["session_id"], row["issue_id"]
         if not bridge.refusal_message:
@@ -192,7 +205,7 @@ def _deliver(bridge: Any) -> None:
             # A response ends the session. One that someone else opened and that is not answered yet, or that
             # live work reports to, gets a thought instead. An unreadable board is retried, never guessed.
             ends = ((row["opened"] or bridge.store.session_answered(issue_id, session_id))
-                    and not _session_work_live(bridge, issue_id, session_id, strict=True))
+                    and not _work_live(bridge, issue_id, session_id))
             bridge.api.create_refusal(stable_uuid4("refusal", bridge.profile, session_id), session_id, issue_id,
                                       {"type": "response" if ends else "thought", "body": bridge.refusal_message})
         except RateLimited:

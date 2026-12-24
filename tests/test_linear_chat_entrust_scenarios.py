@@ -33,7 +33,7 @@ except Exception as exc:
     CORE = str(exc)
 
 plugin = load_plugin()
-from hermes_fleet_linear_plugin import chat, native_input
+from hermes_fleet_linear_plugin import chat, intake
 from hermes_fleet_linear_plugin.api import LinearError
 from hermes_fleet_linear_plugin.bridge import Bridge, Kanban, REPORTING_CONTRACT, _same_work_notice
 from hermes_fleet_linear_plugin.outcome import POINTER_BODY
@@ -171,15 +171,9 @@ class ChatEntrustScenarios(unittest.TestCase):
                 "webhookTimestamp": int(stamp * 1000), "agentSession": session}
 
     def echo(self, issue_id, session_id="echo-session"):
-        """Linear opens an Agent Session for this app's own delegation: no human creator.
-
-        Native-input mode, as native_input's receiver does it: a creator-null session projects to
-        no conversation input and keeps the dispatcher path, which must accept it (True), or the
-        provider delivery stays pending.
-        """
+        """Linear opens an Agent Session for this app's own delegation: no human creator."""
         event = self.session_event(issue_id, session_id, None)
-        self.assertIsNone(native_input.project_input(self.bridge, event))
-        accepted = self.bridge.handle_webhook(event, assignment_prompt=native_input.ACTORLESS_COORDINATION)
+        accepted = self.bridge.handle_webhook(event, assignment_prompt=intake.ACTORLESS_COORDINATION)
         self.assertIs(accepted, True)
         return accepted
 
@@ -1220,26 +1214,6 @@ class ChatEntrustScenarios(unittest.TestCase):
             self.bridge.tick()
         self.assertIsNone(self.authority.issues[ISSUE]["delegate"])
 
-    def test_native_input_stop_control_reaches_chat_started_work_before_the_delegate_lands(self):
-        reply = self.ask({"action": "work_on", "issue": ISSUE})
-        task_id = reply["native"]["task_id"]
-        self.claim(task_id)
-        self.assertIsNone(self.authority.issues[ISSUE]["delegate"])
-        session, activity = "native-stop-session", "native-stop-activity"
-        self.authority.sessions[session] = {"id": session, "issue": {"id": ISSUE},
-                                            "creator": {"id": USER}, "appUser": {"id": VIEWER}}
-        self.authority.activities[activity] = {"id": activity, "user": {"id": USER}, "agentSession": {"id": session}}
-        stamp = time.time() + 1
-        event = {"type": "AgentSessionEvent", "action": "prompted",
-                 "createdAt": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
-                 "webhookTimestamp": int(stamp * 1000),
-                 "agentSession": {"id": session, "issue": {"id": ISSUE}, "creatorId": USER},
-                 "agentActivity": {"id": activity, "signal": "stop", "user": {"id": USER}}}
-        projected = native_input.project_input(self.bridge, event)
-        self.assertEqual(projected.signal, "stop")
-        native_input._handle_control(self.bridge, event, projected)  # raises when the Stop is held
-        self.assertEqual(self.board.get(task_id).status, "blocked")
-
     def test_linear_stop_reaches_chat_started_work_while_the_delegate_write_is_pending(self):
         reply = self.ask({"action": "work_on", "issue": ISSUE})
         task_id = reply["native"]["task_id"]
@@ -1362,10 +1336,9 @@ class OriginRouteTests(unittest.TestCase):
         self.assertEqual((route["platform"], route["chat_id"], route["delivery_mode"]),
                          ("local", "sess-1", "notify+wake"))
 
-    def test_tui_falls_back_to_the_session_key_and_linear_reports_on_its_issue(self):
+    def test_tui_falls_back_to_the_session_key(self):
         route = chat._origin_route(self.context(platform="", chat_id="", session_key="tui-key"))
         self.assertEqual((route["platform"], route["chat_id"], route["delivery_mode"]), ("tui", "tui-key", None))
-        self.assertIsNone(chat._origin_route(self.context(platform="linear")))
 
 
 if __name__ == "__main__":

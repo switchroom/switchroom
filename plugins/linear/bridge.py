@@ -125,8 +125,6 @@ NATIVE_PHASE_EVENTS = NATIVE_STATUS_EVENTS | frozenset({"review_requested", "rev
     "assigned", "reclaimed", "stale", "timed_out", "crashed", "spawn_failed", "rate_limited"})
 URL = re.compile(r"https?://[^\s)>\]\"']+")
 PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*\Z")
-OTHER_PR_PATHS = ("/pull/", "/pulls/", "/pullrequest/", "/pull-request/", "/pull-requests/",
-                  "/merge_requests/", "/merge-requests/")
 def ingress_due(gap: int, step: int = 900) -> str:
     """A failing delivery is retried 5 s after receipt, then at doubling gaps of at most `gap` s (then every
     `step` s), and once more after a day so it parks loudly. One bad event cannot flood logs and quota or hold
@@ -743,10 +741,6 @@ def _started_notice(status: str | None) -> str:
                 "updates appear here.")
     return "The task changed right after it was created, so the agent left it as it is and didn't start it."
 STOPPED_NOTICE = "Stopped. The agent won't continue this until someone asks it to resume."
-UNCONFIRMED_STOP = ("The Stop couldn't be confirmed. An operator needs to check the task on the agent's "
-                    "board.")
-STALE_STOP = ("This Stop arrived after newer changes to the work, so it wasn't applied. Send Stop again "
-              "if the work should still stop.")
 # A person stopped or handed off the work, not "Stopped at the login page; I need ...".
 _STOP_REASON = re.compile(r"(?i)^(?:stopped|halted|paused|cancell?ed) (?:by|from)\b|^handed (?:off|over)\b|"
                           r"\b(?:do not|don't) resume\b|\bkeep (?:this|the) (?:task|work) stopped\b")
@@ -1708,7 +1702,6 @@ class Bridge:
         self._dirty: dict[str, float] = {}  # issue id -> earliest time its coalesced recheck may run
         self._rechecked_at: dict[str, float] = {}
         self._pump_authorized: dict[str, float] = {}  # issue id -> when its cached specialist-scope proof expires
-        self.native_ingress = None
         # (issue id, Agent Session id) of a session start in progress -> _decline answered it.
         self.session_notices: dict[tuple[str, str], bool] = {}
         diag.configure(agent=self.ingress_profile, profile=profile)
@@ -1718,28 +1711,6 @@ class Bridge:
     def _requester_session_for_issue(self, issue_id: str):
         row = self.store.get(issue_id) or {}
         return row.get("owner_ref") if row.get("origin") == "native" else row.get("linear_session_id")
-    def chat_profile_matches(self, profile: str, *, platform: str = "") -> bool:
-        executor = getattr(self.kanban, "executor_profile", None)
-        home = getattr(self.kanban, "profile_home", None)
-        # Standalone API-server turns omit the profile even for /p/default.
-        # Resolve only that adapter's default executor from the active core
-        # scope; a blank name alone is never authority for another profile.
-        if not profile and platform == "api_server" and executor == "default" and home is not None:
-            from hermes_cli.profiles import get_active_profile_name, get_profile_dir
-            try:
-                if (get_active_profile_name() != "default" or
-                        get_profile_dir("default").resolve(strict=True) != home):
-                    return False
-                profile = "default"
-            except (OSError, RuntimeError):
-                return False
-        if not profile or profile not in (self.profile, executor): return False
-        if home is None: return profile == self.profile
-        from hermes_constants import get_hermes_home
-        try:
-            return get_hermes_home().resolve(strict=True) == home
-        except (OSError, RuntimeError):
-            return False
     def _requester_activity_for_issue(self, issue_id: str, work: dict | None = None):
         binding = self.store.native_binding(issue_id)
         work = work or self.store.get(issue_id)
@@ -1954,20 +1925,6 @@ class Bridge:
                     activity_id=row["payload"].get("requester_activities") or None): yield
         else: yield
     def _authorize_outbox_effect(self, row: dict[str, Any], issue_ids=None) -> bool:
-        if self.store.conversation_reply(row["kind"], row["payload"]):
-            payload = row["payload"]
-            try:
-                with self.api.requester_session(payload["session_id"],
-                        activity_id=(payload.get("requester_activities") or {}).get(payload["issue_id"])):
-                    session = self.api.agent_session(payload["session_id"])
-                    self._effect_issue(payload["issue_id"])
-            except RateLimited:
-                raise
-            except LinearError:
-                return False
-            if session["issue"]["id"] != payload["issue_id"]:
-                return False
-            return True  # Fresh discussion cannot thaw any retained task/content effect.
         if not self._specialist_scope_active(): return True
         targets = issue_ids if issue_ids is not None else self._outbox_scope_issue_ids(row)
         with self._outbox_requester_scope(row):
@@ -2749,22 +2706,6 @@ class Bridge:
         self.store.native_intent_settle(intent_key, {"state": "applied", "task_id": task.id})
         return True
 
-    def _chat_admission_allowed(self, issue_id: str, payload: dict, issue: dict, *, since: float | None = None) -> bool:
-        """May chat-started admission proceed while Linear shows no delegate yet?
-
-        Only when no person changed state, assignee or delegate since the chat request: someone
-        reassigning or undelegating it wins, however late admission resumes (after a crash, or
-        while our delegate write is pending or held). The history read is skipped only when
-        Linear has not moved since the request. ``since``: the request's time when not the creation's.
-        """
-        since = float(payload["source_ms"]) if since is None else since
-        if iso_ms(issue.get("updatedAt")) <= since:
-            return True
-        if self._human_routing_changed(issue_id, since):
-            diag.evt("claim.decision", "skipped", "human_routing_change", iss=issue_id)
-            return False
-        return True
-
     def chat_route_outlook(self, issue_id: str, issue: dict | None = None) -> str:
         """After chat routing was not queued: what happens to the delegate of chat-started work.
 
@@ -3504,6 +3445,8 @@ class Bridge:
         row, task = self._native_task(row["issue_id"])
         adapter = self._binding_adapter(row["issue_id"])
         issue = self._effect_issue(row["issue_id"])
+        if stamp < float(row["last_updated_at"]):
+            return diag.because("superseded", True)
         delegate_id = (issue.get("delegate") or {}).get("id")
         # Chat-started work bound here is ours by its binding and origin, even before Linear
         # shows the delegate: a Stop must reach it, and so must one after the delegate was removed.
@@ -3512,8 +3455,6 @@ class Bridge:
             self._decline(row["issue_id"], session_id, "This issue is now delegated to someone else, so the agent "
                           "didn't act on this Stop.", activity_id=activity_id)
             return diag.because("not_delegate", True, "refused")  # answered: it must not stop later work
-        if stamp < float(row["last_updated_at"]):
-            return diag.because("superseded", True)
         try:
             require_task_issue_scope(task, issue)
         except LinearError as exc:
@@ -4942,33 +4883,6 @@ class Bridge:
                 except Exception as exc:
                     diag.warn("binding.held", "held", diag.exc_reason(exc), kind="admission", iss=row["issue_id"], task=row.get("task_id"), exc=type(exc).__name__)
 
-    @staticmethod
-    def _optional_conversation_status(payload):
-        return (payload.get("content", {}).get("type") == "action" or
-                (payload.get("optional_status_repair") is True and bool(payload.get("lifecycle_repair_of"))))
-
-    @contextmanager
-    def _optional_action_budget(self, row):
-        payload = row["payload"]
-        if not (self.store.conversation_reply(row["kind"], payload) and
-                self._optional_conversation_status(payload)):
-            yield True
-            return
-        if payload.get("content", {}).get("type") == "action" and payload.get("write_started") is False:
-            if self._conversation_step_expired(payload) or not self._conversation_step_safe(payload):
-                self.store.retire_unattempted_action(row["id"], payload["content"])
-                yield False
-                return
-        entered = False
-        try:
-            with self.api.optional_work():
-                entered = True
-                yield True
-        except RateLimited as exc:
-            self.store.defer(row["id"], exc.until)
-            if not entered:
-                yield False
-
     def flush(self, *, only_id: str | None = None) -> int:
         """Deliver due writes, oldest first per issue, until nothing more can go out now."""
         with self._priority("essential"):
@@ -4979,102 +4893,90 @@ class Bridge:
             progress = False
             for row in self.store.due(self.clock()):
                 if only_id is not None and row["id"] != only_id: continue
-                with self._optional_action_budget(row) as allowed:
-                    if not allowed:
+                with self.lock(row["payload"]["issue_id"]), self._outbox_requester_scope(row), self._one_try(row), \
+                        self._issue_snapshot():
+                    if not self._authorize_outbox_effect(row):
+                        if advisory(row):
+                            continue
+                        payload = row["payload"]
+                        missing = ((getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
+                                   and any(not (payload.get("requester_sessions") or {}).get(issue_id)
+                                           for issue_id in self._outbox_scope_issue_ids(row)))
+                        reason = ("Missing persisted requester-session authority; operator reconciliation required"
+                                  if missing else "Specialist authorization unavailable or revoked; no write attempted")
+                        checks = int(payload.get("authorization_checks", 0)) + 1
+                        self.store.rewrite(row["id"], {**payload, "authorization_error": reason,
+                                           "authorization_checks": checks, "authorization_failed_at": self.clock(),
+                                           "reported": int(missing)},
+                                           self.clock() + min(60 * 2 ** min(checks - 1, 6), 3600))
+                        if missing:
+                            self.store.mark(row["id"], "failed")
+                            progress = ((self.store.outbox_row(row["id"]) or {}).get("state") == "failed") or progress
+                        diag.count("held"); diag.warn("outbox.retry", "held", "requester_session_missing" if missing else "auth_unavailable", **diag.outbox_fields(row))
                         continue
-                    with self.lock(row["payload"]["issue_id"]), self._outbox_requester_scope(row), self._one_try(row), \
-                            self._issue_snapshot():
-                        if not self._authorize_outbox_effect(row):
-                            if advisory(row):
-                                continue
-                            payload = row["payload"]
-                            missing = ((getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
-                                       and any(not (payload.get("requester_sessions") or {}).get(issue_id)
-                                               for issue_id in self._outbox_scope_issue_ids(row)))
-                            reason = ("Missing persisted requester-session authority; operator reconciliation required"
-                                      if missing else "Specialist authorization unavailable or revoked; no write attempted")
-                            checks = int(payload.get("authorization_checks", 0)) + 1
-                            self.store.rewrite(row["id"], {**payload, "authorization_error": reason,
-                                               "authorization_checks": checks, "authorization_failed_at": self.clock(),
-                                               "reported": int(missing)},
-                                               self.clock() + min(60 * 2 ** min(checks - 1, 6), 3600))
-                            if missing:
-                                self.store.mark(row["id"], "failed")
-                                progress = ((self.store.outbox_row(row["id"]) or {}).get("state") == "failed") or progress
-                            diag.count("held"); diag.warn("outbox.retry", "held", "requester_session_missing" if missing else "auth_unavailable", **diag.outbox_fields(row))
+                    if row["kind"] != "project_update" and not (
+                            self.store.independent_message(row["kind"], row["payload"]) or
+                            self.store.reporting_notice(row["kind"], row["payload"])) and any(
+                            self.store.issue_reconciliation_blocked(issue_id, except_id=row["id"])
+                            for issue_id in self._outbox_scope_issue_ids(row)):
+                        continue
+                    diag.clear(); started = time.monotonic()
+                    try:
+                        applied = self._send(row)
+                    except NativeProgressSuperseded:
+                        applied = diag.because("obsolete_progress")
+                    except ProjectUpdateDeferred:
+                        current = self.store.outbox_row(row["id"])
+                        if current is None:
+                            progress = True
+                        else:
+                            if (current["payload"].get("native_history") is True and
+                                    current["payload"].get("write_started") is False):
+                                row["_unattempted_history_deferred"] = True
+                            if not advisory(row) or row.get("_unattempted_history_deferred"):
+                                # Advisory rows get one try and retire instead, except deferred
+                                # history notes, which wait their turn on the same backoff (HF-917 P3).
+                                # A guard that keeps holding a due row must not re-read Linear every tick.
+                                self.store.defer_guarded(row["id"], self.clock())
+                        continue
+                    except RateLimited as exc:
+                        self.store.defer(row["id"], exc.until)
+                        return sent
+                    except LinearError as exc:
+                        if isinstance(getattr(exc, "__cause__", None), ReauthorizationRequired):
+                            self._alert_reauthorization()
+                        if self._specialist_scope_active() and not exc.retryable and any(
+                                text in str(exc).lower() for text in ("specialist scope", "specialist authorization")):
+                            targets = self._outbox_scope_issue_ids(row)
+                            denied = [issue_id for issue_id in targets
+                                      if not self.authorize_specialist_effect(issue_id)]
+                            if not denied and targets:
+                                self._fence_scope_denial(targets[0], exc)
                             continue
-                        if row["kind"] != "project_update" and not (
-                                self.store.independent_message(row["kind"], row["payload"]) or
-                                self.store.reporting_notice(row["kind"], row["payload"])) and any(
-                                self.store.issue_reconciliation_blocked(issue_id, except_id=row["id"])
-                                for issue_id in self._outbox_scope_issue_ids(row)):
-                            continue
-                        diag.clear(); started = time.monotonic()
-                        try:
-                            applied = self._send(row)
-                        except NativeProgressSuperseded:
-                            applied = diag.because("obsolete_progress")
-                        except ProjectUpdateDeferred:
-                            current = self.store.outbox_row(row["id"])
-                            if current is None:
-                                progress = True
-                            else:
-                                if (current["payload"].get("native_history") is True and
-                                        current["payload"].get("write_started") is False):
-                                    row["_unattempted_history_deferred"] = True
-                                if not advisory(row) or row.get("_unattempted_history_deferred"):
-                                    # Advisory rows get one try and retire instead, except deferred
-                                    # history notes, which wait their turn on the same backoff (HF-917 P3).
-                                    # A guard that keeps holding a due row must not re-read Linear every tick.
-                                    self.store.defer_guarded(row["id"], self.clock())
-                            continue
-                        except RateLimited as exc:
-                            self.store.defer(row["id"], exc.until)
-                            if (self.store.conversation_reply(row["kind"], row["payload"]) and
-                                    self._optional_conversation_status(row["payload"])):
-                                continue  # Disposable status cannot hold an essential reply in this batch.
-                            return sent
-                        except LinearError as exc:
-                            if self.store.conversation_reply(row["kind"], row["payload"]):
-                                row.update(self.store.outbox_row(row["id"]) or {})  # The mutation guard persisted its attempt.
-                            if isinstance(getattr(exc, "__cause__", None), ReauthorizationRequired):
-                                self._alert_reauthorization()
-                            if self._specialist_scope_active() and not exc.retryable and any(
-                                    text in str(exc).lower() for text in ("specialist scope", "specialist authorization")):
-                                targets = self._outbox_scope_issue_ids(row)
-                                denied = [issue_id for issue_id in targets
-                                          if not self.authorize_specialist_effect(issue_id)]
-                                if not denied and targets:
-                                    self._fence_scope_denial(targets[0], exc)
-                                continue
-                            if advisory(row):
-                                diag.outbox_failure(row, exc, advisory=True)
-                                progress = True
-                            elif not exc.retryable:
-                                self.store.mark(row["id"], "failed", _public(str(exc))[:300])
-                                self.store.note_reason(row["id"], "failure_reason", diag.outbox_failure(row, exc))
-                                if row["payload"].get("reconcile_required"): progress = True
-                            else:
-                                gave_up = self.store.retry(row, self.clock(), _public(str(exc))[:300])
-                                failure = diag.outbox_failure(row, exc, gave_up=gave_up)
-                                if gave_up: self.store.note_reason(row["id"], "failure_reason", failure)
-                            continue
-                        if self.store.mark_sent(row["id"], applied):
-                            self.store.note_reason(row["id"], "outcome_reason", diag.outbox_result(row, applied, started))
-                            sent, progress = sent + 1, True
+                        if advisory(row):
+                            diag.outbox_failure(row, exc, advisory=True)
+                            progress = True
+                        elif not exc.retryable:
+                            self.store.mark(row["id"], "failed", _public(str(exc))[:300])
+                            self.store.note_reason(row["id"], "failure_reason", diag.outbox_failure(row, exc))
+                            if row["payload"].get("reconcile_required"): progress = True
+                        else:
+                            gave_up = self.store.retry(row, self.clock(), _public(str(exc))[:300])
+                            failure = diag.outbox_failure(row, exc, gave_up=gave_up)
+                            if gave_up: self.store.note_reason(row["id"], "failure_reason", failure)
+                        continue
+                    if self.store.mark_sent(row["id"], applied):
+                        self.store.note_reason(row["id"], "outcome_reason", diag.outbox_result(row, applied, started))
+                        sent, progress = sent + 1, True
             for row in self.store.unreported_failed():
                 if only_id is not None and row["id"] != only_id: continue
-                with self._optional_action_budget(row) as allowed:
-                    if not allowed:
-                        continue
-                    if not self._authorize_outbox_effect(row): continue
-                    if self._loud(row, LinearError("delivery failed", retryable=bool(row["attempts"]))):
-                        self.store.report(row["id"])
+                if not self._authorize_outbox_effect(row): continue
+                if self._loud(row, LinearError("delivery failed", retryable=bool(row["attempts"]))):
+                    self.store.report(row["id"])
             if progress:
                 self.store.revive_failed(self.clock())
         return sent
-    def _mutate_outbox(self, row_id: str, action: Callable[[], None], *, terminal: bool = False, issue_ids=None,
-                       expected_content: dict | None = None) -> None:
+    def _mutate_outbox(self, row_id: str, action: Callable[[], None], *, terminal: bool = False, issue_ids=None) -> None:
         if not self.store.delivery_allowed(row_id):
             raise ProjectUpdateDeferred
         prior_started = {}
@@ -5152,44 +5054,15 @@ class Bridge:
                 if not self.may_write(current, bool(payload.get("claim")), float(payload.get("enqueued_at", 0)),
                                       payload.get("seen"), payload.get("source_ms")):
                     raise LinearError("Human changed issue state or assignment; reporting status held", retryable=False)
-            repair_reply = bool(row and self.store.conversation_reply(row["kind"], payload)
-                                and payload.get("lifecycle_repair_of"))
-            final_reply = bool(row and self.store.conversation_reply(row["kind"], payload)
-                               and payload.get("turn_final") is True and not repair_reply)
-            interim_reply = bool(row and self.store.conversation_reply(row["kind"], payload) and not final_reply
-                                 and not repair_reply and payload["content"]["type"] in ("thought", "elicitation", "action"))
-            question_reply = (interim_reply or repair_reply) and payload["content"]["type"] == "elicitation"
-            if (interim_reply or repair_reply and question_reply) and payload.get("write_started") is not False:
-                raise ProjectUpdateDeferred  # Another sender already attempted this immutable question/interim.
-            if interim_reply:
-                if self._conversation_step_expired(payload):
-                    raise LinearError("Linear live status expired before publication", retryable=False)
-                if self._conversation_interim_finished(payload):
-                    raise LinearError("Linear session already has its final reply", retryable=False)
-                with self._question_publication_guard(payload):
-                    pass
-            if expected_content is not None and payload.get("content") != expected_content:
-                raise ProjectUpdateDeferred  # Another sender changed the encoded request's projection.
             if payload.get("native_outcome_pointer") and not self.store.outcome_comment_applied(payload):
                 raise ProjectUpdateDeferred  # The applied comment's own stable-id create is its receipt (HF-924).
-            if ((final_reply and self._conversation_final_type(payload) != payload["content"]["type"])
-                    or (repair_reply and not self._conversation_repair_current(payload))):
-                raise ProjectUpdateDeferred  # HTTP body is already encoded; reproject on the next pass.
             prior_started["value"] = payload.get("write_started")
-            conversation = bool(row and self.store.conversation_reply(row["kind"], payload))
             prior_started["attempt_id"] = uuid.uuid4().hex
             options = {"mutation_attempt_id": prior_started["attempt_id"],
                        "require_unattempted": prior_started["value"] is False}
-            if conversation:
-                options.update(expected_content=expected_content, conversation_attempt_id=prior_started["attempt_id"])
             if not self.store.admit_mutation(row_id, terminal=terminal, **options): raise ProjectUpdateDeferred
             entered_transport = False
             try:
-                if interim_reply and self._conversation_interim_finished(payload):
-                    raise LinearError("Linear session already has its final reply", retryable=False)
-                if ((final_reply and self._conversation_final_type(payload) != payload["content"]["type"])
-                        or (repair_reply and not self._conversation_repair_current(payload))):
-                    raise ProjectUpdateDeferred  # Still before transport; no completion was published.
                 if (prior_started.get("value") is False and
                         (payload.get("native_history") is True or payload.get("native_progress") is True)):
                     work, task = self._native_task(payload["issue_id"])
@@ -5204,32 +5077,8 @@ class Bridge:
                         raise ProjectUpdateDeferred
                 if row:
                     self._require_native_session_history_order(row)
-                with self._question_publication_guard(payload) if question_reply else nullcontext():
-                    if interim_reply and self._conversation_interim_finished(payload):
-                        raise LinearError("Linear session already has its final reply", retryable=False)
-                    if repair_reply:
-                        # Core's approval lock is not reentrant. The full target was
-                        # checked before taking it; under it verify only this request's
-                        # owning turn, without enumerating and relocking other questions.
-                        if question_reply:
-                            if self._conversation_interim_finished(payload):
-                                raise ProjectUpdateDeferred
-                        elif not self._conversation_repair_current(payload):
-                            raise ProjectUpdateDeferred
-                    if interim_reply and self._conversation_step_expired(payload):
-                        raise LinearError("Linear live status expired before publication", retryable=False)
-                    if interim_reply and payload["content"]["type"] == "action":
-                        if not self._conversation_step_safe(payload):
-                            raise LinearError("Linear live status has an unsupported phrase", retryable=False)
-                    if conversation and self._optional_conversation_status(payload):
-                        with self.api.optional_work():
-                            pass  # Authorization reads may have consumed the optional reserve.
-                    entered_transport = True
-                    yield
-            except LinearError as exc:
-                if repair_reply and not entered_transport and not exc.retryable:
-                    raise ProjectUpdateDeferred from exc  # Reconcile the expired repair on its next pass.
-                raise
+                entered_transport = True
+                yield
             finally:
                 if not entered_transport and prior_started.get("value") is False:
                     self.store.mutation_not_attempted(row_id, prior_started["attempt_id"])
@@ -5247,9 +5096,7 @@ class Bridge:
             guard.rejected = lambda: self.store.delegate_not_applied(
                 row_id, started_before=prior_started.get("value"), attempt_id=prior_started.get("attempt_id"))
         elif ((self.store.outbox_row(row_id) or {}).get('payload', {}).get('native_outcome_comment') or
-              (self.store.outbox_row(row_id) or {}).get('payload', {}).get('assessment') or
-              self.store.conversation_reply((self.store.outbox_row(row_id) or {}).get("kind", ""),
-                                           (self.store.outbox_row(row_id) or {}).get("payload", {}))):
+              (self.store.outbox_row(row_id) or {}).get('payload', {}).get('assessment')):
             def rejected():
                 if prior_started.get("value") is False:
                     self.store.mutation_not_attempted(row_id, prior_started["attempt_id"])
@@ -5274,32 +5121,6 @@ class Bridge:
                     raise ProjectUpdateDeferred
             if self.store.unsettled_native_session_history(payload['issue_id'], payload['session_id']):
                 raise ProjectUpdateDeferred
-        elif (row['kind'] == 'activity' and payload.get('native_history') is True
-              and not payload.get('ephemeral') and payload.get('write_started') is False):
-            # An older build may already have shown the question before queuing its note.
-            # Retain that note for after the answer; posting it now would reopen Active.
-            try:
-                question = self._current_question(payload)
-            except RateLimited:
-                raise
-            except LinearError:
-                raise ProjectUpdateDeferred from None  # Unreadable state cannot retire retained history.
-            pending = self.store.outbox_row(question['id']) if question else None
-            if pending and (pending['payload'].get('write_started') is True or
-                            pending['state'] == 'sent' and pending['payload'].get('applied') == 1):
-                raise ProjectUpdateDeferred
-
-    def _current_question(self, payload: dict) -> dict | None:
-        """Return only a genuine, current prompt under the existing exact actor/run guard."""
-        for question in self.store.conversation_question_candidates(payload["issue_id"], payload["session_id"]):
-            try:
-                with self._question_publication_guard(question):
-                    if not self._conversation_interim_finished(question):
-                        return question
-            except LinearError as exc:
-                if exc.retryable:
-                    raise
-        return None
 
     def _history_receipt_allows(self, payload: dict, issue: dict) -> bool:
         if payload.get("native_history") is not True or (issue.get("state") or {}).get("type") == "canceled":
@@ -5351,197 +5172,6 @@ class Bridge:
         # Only unattempted generated progress is coalesced; authored checkpoints keep history.
         return any(event.id > source and event.kind in NATIVE_PHASE_EVENTS
                    for event in self._binding_adapter(payload["issue_id"]).history(payload["task_id"], source))
-    def _conversation_final_type(self, payload: dict, *, lifecycle: bool = False) -> str | None:
-        from .native_input import _session_work_live
-        native_live = _session_work_live(self, payload["issue_id"], payload["session_id"], strict=True)
-        live = native_live
-        read = getattr(self, "native_conversation_state", None)
-        latest = None
-        if callable(read):
-            state = read(payload)
-            live, latest = state["live"] or live, state["latest_activity"]
-        elif callable(self.native_ingress):
-            raise LinearError("Native conversation state is unavailable")
-        # Suppressing an older reply is not proof that today's native work finished.
-        # A repair restores current UI state; queued native Done still fences ordinary replies.
-        if native_live and (lifecycle or payload.get("lifecycle_repair_of")):
-            return "thought"
-        projected = self.store.conversation_final_projection(payload, native_work_live=live,
-                                                             core_latest_activity=latest)
-        if projected == "response" and payload["content"]["type"] == "error":
-            projected = "error"  # Preserve a legacy final error's immutable completion semantics.
-        return (projected or "response") if payload.get("lifecycle_repair_of") else projected
-
-    @staticmethod
-    def _lifecycle_repair_content(kind: str) -> dict:
-        return {"type": kind, "body": ("I'm still working on your request." if kind == "thought"
-                                       else "Work in this conversation has finished.")}
-
-    def _conversation_lifecycle_target(self, payload: dict) -> dict:
-        """Project today's live decision, running work or completion from existing authority."""
-        for question in self.store.conversation_question_candidates(payload["issue_id"], payload["session_id"]):
-            try:
-                with self._question_publication_guard(question):
-                    if not self._conversation_interim_finished(question):
-                        return question
-            except LinearError as exc:
-                if exc.retryable:
-                    raise  # Unreadable Core state is not proof that its question expired.
-        desired = self._conversation_final_type(payload, lifecycle=True) or "response"
-        if retired := payload.get("retired_clarify_of"):
-            original = self.store.outbox_row(retired)
-            if (original and self.store.conversation_reply(original["kind"], original["payload"])
-                    and original["payload"].get("native_prompt", {}).get("kind") == "clarify"
-                    and not self._conversation_interim_finished(original["payload"])):
-                desired = "thought"  # Retiring a waiter does not finish its still-running Core turn.
-        if (payload.get("turn_final") is not True and not payload.get("lifecycle_repair_of")
-                and not self._conversation_interim_finished(payload)):
-            if payload["content"]["type"] == "action":
-                return payload  # A current ephemeral step needs no persistent status duplicate.
-            desired = "thought"  # A withdrawn question still belongs to unfinished work.
-        return {"content": self._lifecycle_repair_content(desired)}
-
-    @staticmethod
-    def _same_lifecycle_presentation(payload: dict, target: dict) -> bool:
-        if payload["content"]["type"] != target["content"]["type"]:
-            return False
-        if target["content"]["type"] != "elicitation":
-            return True
-        # Redisplaying a different question is a distinct effect, even when both await input.
-        return all(payload.get(key) == target.get(key) for key in
-                   ("content", "native_prompt", "signal", "signal_metadata", "source_activity", "turn_activity",
-                    "requester_sessions", "requester_activities"))
-
-    def _conversation_repair_current(self, payload: dict) -> bool:
-        return self._same_lifecycle_presentation(payload, self._conversation_lifecycle_target(payload))
-
-    def _reconcile_conversation_lifecycle(self, row: dict[str, Any]) -> None:
-        """An accepted late effect keeps its bytes; a separate scoped Activity restores current state."""
-        payload = row["payload"]
-        target = self._conversation_lifecycle_target(payload)
-        if self._same_lifecycle_presentation(payload, target):
-            return
-        self._queue_conversation_lifecycle_repair(row, target)
-
-    def _queue_conversation_lifecycle_repair(self, row: dict[str, Any], target: dict, *, retire_clarify=False) -> None:
-        """Persist repair intent; the existing sender revalidates its target before any write."""
-        payload = row["payload"]
-        presentation = {key: target[key] for key in ("content", "native_prompt", "signal", "signal_metadata")
-                        if key in target}
-        identity = stable_uuid4("native-lifecycle-repair", self.profile, row["id"],
-                               json.dumps(presentation, sort_keys=True, separators=(",", ":")))
-        scope = target if target["content"]["type"] == "elicitation" else payload
-        repair = {key: scope[key] for key in ("issue_id", "session_id", "source_activity", "source_cursor",
-                   "turn_activity", "requester_sessions", "requester_activities") if key in scope}
-        repair.update(presentation, id=identity, content_action=True, unlinked_content=True, native_reply_version=1,
-                      write_started=False, lifecycle_repair_of=row["id"])
-        if self._optional_conversation_status(payload):
-            repair["optional_status_repair"] = True  # Keep the originating step's reserve cap across retries.
-        if retire_clarify or payload.get("retired_clarify_of"):
-            repair["retired_clarify_of"] = payload.get("retired_clarify_of") or row["id"]
-        queued = self.store.enqueue("activity", repair, at=self.clock())
-        if not queued:
-            raise LinearError("Conversation lifecycle repair could not be queued")
-        self.flush(only_id=queued)  # Same outbox authorization, admission guards and retry path.
-
-    def _prepare_lifecycle_repair(self, row: dict[str, Any]) -> bool | None:
-        current = self.store.outbox_row(row["id"])
-        if current is None or current["state"] != "pending":
-            raise ProjectUpdateDeferred
-        row["payload"] = payload = current["payload"]
-        attempted = payload.get("write_started") is not False
-        if attempted:
-            actual = self.api.outbound_activity(row["id"], payload["session_id"], payload["issue_id"])
-            if actual is not None:
-                if actual != payload["content"]:
-                    raise LinearError("Prior repair activity content differs; reconcile before retrying", retryable=False)
-                self._reconcile_conversation_lifecycle(row)
-                return True
-            if payload["content"]["type"] == "elicitation" or not self._conversation_repair_current(payload):
-                raise LinearError("Prior lifecycle repair is uncertain; waiting for authoritative readback")
-        elif not self._conversation_repair_current(payload):
-            self._reconcile_conversation_lifecycle(row)
-            return diag.because("obsolete_progress")
-        return None
-
-    def _conversation_step_expired(self, payload: dict) -> bool:
-        return payload.get("content", {}).get("type") == "action" and self.clock() >= payload.get("expires_at", 0)
-
-    @staticmethod
-    def _conversation_step_safe(payload: dict) -> bool:
-        from .native_input import legacy_step_phrase, step_phrase
-        content = payload["content"]
-        parameter = content.get("parameter")
-        return content.get("action") == "Working" and (step_phrase(parameter) == parameter or legacy_step_phrase(parameter))
-
-    def _conversation_interim_finished(self, payload: dict) -> bool:
-        is_step = payload.get("content", {}).get("type") == "action"
-        if is_step and self.store.conversation_step_superseded(payload["id"]):
-            return True
-        if not payload.get("native_prompt", {}).get("producer") and self.store.conversation_finished(payload["issue_id"], payload["session_id"],
-                payload.get("turn_activity", payload.get("source_activity", "")), payload.get("source_cursor", 0)):
-            return True
-        read = getattr(self, "native_conversation_state", None)
-        if callable(read):
-            state = read(payload)
-            if state.get("turn_live") is None:
-                raise LinearError("The interim's owning Core admission could not be verified")
-            return (state["turn_live"] is False or (is_step and state["latest_activity"] is not None
-                    and state["latest_activity"] != payload.get("source_activity")))
-        if callable(self.native_ingress):
-            raise LinearError("Native conversation state is unavailable")
-        return False
-
-    @staticmethod
-    def _question_publication_guard(payload):
-        from .native_input import question_publication_guard
-        return question_publication_guard(payload)
-
-    def _prepare_conversation_interim(self, row: dict[str, Any]) -> bool | None:
-        """An attempted interim is readback-only, even if the remote create has not appeared yet."""
-        current = self.store.outbox_row(row["id"])
-        if current is None or current["state"] != "pending":
-            raise ProjectUpdateDeferred
-        row["payload"] = payload = current["payload"]
-        if payload.get("write_started") is False:
-            return None
-        actual = self.api.outbound_activity(row["id"], payload["session_id"], payload["issue_id"])
-        if actual is None:
-            raise LinearError("Prior interim activity is uncertain; waiting for authoritative readback")
-        if actual != payload["content"]:
-            raise LinearError("Prior interim activity content differs; reconcile before retrying", retryable=False)
-        self._reconcile_conversation_lifecycle(row)
-        return True
-
-    def _prepare_conversation_final(self, row: dict[str, Any]) -> bool | None:
-        """Settle an attempted immutable activity, or choose a fresh completion at send time."""
-        current = self.store.outbox_row(row["id"])
-        if current is None or current["state"] != "pending":
-            raise ProjectUpdateDeferred
-        row["payload"] = payload = current["payload"]
-        attempted = payload.get("write_started") is not False
-        if attempted:
-            actual = self.api.outbound_activity(row["id"], payload["session_id"], payload["issue_id"])
-            if actual is not None:
-                if actual != payload["content"]:
-                    raise LinearError("Prior completion activity content differs; reconcile before retrying", retryable=False)
-                self._reconcile_conversation_lifecycle(row)
-                return True  # Settle the immutable original; any repair has its own outbox identity.
-        desired = self._conversation_final_type(payload)
-        if attempted and desired != payload["content"]["type"]:
-            # Absence is not proof a timed-out mutation cannot still land. Keep the original
-            # identity/content frozen until authoritative readback resolves that attempt.
-            raise LinearError("Prior completion activity is uncertain after conversation state changed")
-        if desired is None:
-            return diag.because("obsolete_progress")
-        if desired != payload["content"]["type"]:
-            content = (self._lifecycle_repair_content(desired) if payload.get("lifecycle_repair_of")
-                       else {**payload["content"], "type": desired})
-            if not self.store.reproject_conversation_final(row["id"], payload["content"], content):
-                raise ProjectUpdateDeferred
-            row["payload"] = {**payload, "content": content}
-        return None
-
     def _send_plan_section(self, row: dict[str, Any]) -> bool:
         """Edit the agent's section at the end of the issue description silently, or post it as a comment.
 
@@ -5605,33 +5235,7 @@ class Bridge:
     def _send(self, row: dict[str, Any]) -> bool:
         if not self.store.delivery_allowed(row["id"]):
             raise ProjectUpdateDeferred
-        if self.store.conversation_reply(row["kind"], row["payload"]):
-            try:
-                current = self.store.normalize_conversation_reply(row["id"])
-            except ValueError as exc:
-                raise LinearError("Legacy conversation reply needs requester reconciliation", retryable=False) from exc
-            if current is None or current["state"] != "pending":
-                raise ProjectUpdateDeferred
-            row.update(current)
         payload, kind = row["payload"], row["kind"]
-        if self.store.conversation_reply(kind, payload) and (payload.get("turn_final") is True or payload.get("lifecycle_repair_of")):
-            settled = (self._prepare_lifecycle_repair(row) if payload.get("lifecycle_repair_of")
-                       else self._prepare_conversation_final(row))
-            if settled is not None:
-                return settled
-            payload = row["payload"]
-        if (self.store.conversation_reply(kind, payload) and payload.get("turn_final") is not True and
-                not payload.get("lifecycle_repair_of") and payload["content"]["type"] in ("thought", "elicitation", "action")):
-            settled = self._prepare_conversation_interim(row)
-            if settled is not None:
-                return settled
-            payload = row["payload"]
-            if self._conversation_interim_finished(payload):
-                raise LinearError("Linear session already has its final reply", retryable=False)
-            with self._question_publication_guard(payload):
-                pass
-        if self.store.conversation_reply(kind, payload) and self._conversation_step_expired(payload):
-            return diag.because("obsolete_progress")
         attempted_progress = ((payload.get("native_progress") is True or payload.get("native_history") is True) and
                               (payload.get("write_started") is not False or row["attempts"]))
         if payload.get("claim") or payload.get("admission_id"):
@@ -5791,11 +5395,7 @@ class Bridge:
                 row["id"], payload["session_id"], payload["content"], issue_id=payload["issue_id"],
                 # A step is queued as optional work, like any ephemeral line, but stays in the session.
                 ephemeral=bool(payload.get("ephemeral")) and "kept_step_at" not in payload,
-                **({"signal": payload["signal"], "signal_metadata": payload.get("signal_metadata")} if payload.get("signal") else {})),
-                expected_content=copy.deepcopy(payload["content"]) if self.store.conversation_reply(kind, payload) else None)
-            if self.store.conversation_reply(kind, payload) and (payload.get("turn_final") is True
-                    or payload.get("lifecycle_repair_of") or payload["content"]["type"] in ("thought", "elicitation", "action")):
-                self._reconcile_conversation_lifecycle(row)
+                **({"signal": payload["signal"], "signal_metadata": payload.get("signal_metadata")} if payload.get("signal") else {})))
             return True
         elif kind == "project_update":
             return self._send_project_update(row["id"])
@@ -5964,20 +5564,6 @@ class Bridge:
                 raise
             return False
         return session["issue"]["id"] == issue_id and (actual or {}).get("id") == person
-    ROUTED_MEMORY = 1024
-    def _first_route(self, agent: str, delivery: str) -> bool:
-        """True the first time this process hands a delivery to native input (HF-823).
-
-        Until native input commits and ACKs it, the delivery stays pending and every drain hands it
-        over again; the receiver keeps one submission per delivery, so only the first is routing."""
-        routed = self.__dict__.setdefault("_routed_deliveries", {})
-        key = (agent, delivery)
-        if key in routed:
-            return False
-        routed[key] = None
-        while len(routed) > self.ROUTED_MEMORY:
-            routed.pop(next(iter(routed)))
-        return True
     def _drain_ingress(self, database: Path, limit: int, *, retry_now: bool) -> None:
         if not Path(database).exists():
             return
@@ -6016,28 +5602,18 @@ class Bridge:
                 else:
                     diag.remember_event(event)
                     senders.require(self, event, float(received), attempts)
-                    if self.native_ingress is not None and isinstance(event, dict) and event.get("type") == "AgentSessionEvent":
-                        from .native_input import InboxDelivery
-                        routed = self.native_ingress(InboxDelivery(
-                            Path(database), self.ingress_profile, agent, delivery, payload))
-                        if routed:
-                            if self._first_route(agent, delivery):
-                                diag.webhook(event, delivery, reason="native_routed")
-                            continue  # Only the native committed-input hook may ACK it.
                     diag.clear()
                     request = isinstance(event, dict) and event.get("type") == "AgentSessionEvent"
                     diag.webhook(event, delivery, intake.take(self, event, attempts, float(received), starting) if request
                                  else self.handle_webhook(event), bound=self.store.get)
             except senders.SenderRefused as exc:
                 # Final for this input, whatever it asks (a Stop too): consumed once, with no effect and no retry.
-                self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)
                 senders.refused(self, event, delivery, exc)
             except intake.Parked as exc:
                 status = "failed"
                 diag.warn("ingress.parked", "failed", "admission_held", iss=event["agentSession"]["issue"]["id"],
                           evt=delivery, exc=type(exc).__name__)
             except Exception as exc:  # noqa: BLE001 - keep the inbox moving; back off, then park it loudly
-                self.__dict__.get("_routed_deliveries", {}).pop((agent, delivery), None)  # a retry routes it anew
                 # A ValueError or TypeError (a store guard, a bug) fails the same way on every retry: park it
                 # after a few. Anything else (Linear, the native receiver) may pass later: retry for a day.
                 repeats = isinstance(exc, (ValueError, TypeError))

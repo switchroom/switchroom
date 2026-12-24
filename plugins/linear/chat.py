@@ -286,15 +286,14 @@ def _check_native_route(bridge: Any, action: str, issue_id: str, context: Any) -
         raise LinearError("The linked task is outside the caller's native board pin.")
 
 
-def _content_requester(bridge: Any, issue_id: str, prior: dict | None, session: str | None = None,
-                       activity: str | None = None) -> dict:
+def _content_requester(bridge: Any, issue_id: str, prior: dict | None) -> dict:
     """Persist the exact requester used by current specialist authorization, never a chat id."""
     if (getattr(bridge.api, "specialist_scope", None) or {}).get("requester_basis") != "agent_session":
         return {}
     if prior is not None:
         session = (prior["payload"].get("requester_sessions") or {}).get(issue_id)
         activity = (prior["payload"].get("requester_activities") or {}).get(issue_id)
-    elif session is None:
+    else:
         resolver = getattr(bridge.api, "requester_session_for_issue", None)
         session = resolver(issue_id) if callable(resolver) else None
         activity_resolver = getattr(bridge.api, "requester_activity_for_issue", None)
@@ -674,8 +673,6 @@ def _origin_route(context: Any) -> dict | None:
 
     Same key (platform, chat, thread) and same delivery mode, so the two never make a second row."""
     platform, chat_id = context.platform, context.chat_id
-    if platform == "linear":
-        return None  # Linear-origin conversations already report on their issue.
     if not platform or not chat_id:
         if not context.session_key:
             return None
@@ -696,12 +693,6 @@ def _origin_route(context: Any) -> dict | None:
             "delivery_mode": "notify+wake" if platform != "tui" else None, "delivery_metadata": metadata or None}
 
 
-def _linear_coordinates(context: Any) -> tuple[str | None, str | None]:
-    if context.platform != "linear":
-        return None, None
-    return context.thread_id, (context.message_id if context.message_id != context.thread_id else None)
-
-
 def _route_to_self(bridge: Any, issue: dict, native: dict, context: Any, *, recorded_done: bool = False) -> str:
     """Queue this app as Linear delegate for undelegated linked work; never touches the assignee."""
     issue_id = issue["id"]
@@ -720,7 +711,7 @@ def _route_to_self(bridge: Any, issue: dict, native: dict, context: Any, *, reco
             if outlook in ("removed", "changed", "unprovable"):
                 return HELD[outlook]
         try:
-            requester = _content_requester(bridge, issue_id, prior, *_linear_coordinates(context))
+            requester = _content_requester(bridge, issue_id, prior)
             row_id = bridge.queue_delegate_self(issue_id, route_id, expected_delegate_id=current,
                 expected_updated_at=(prior or {}).get("payload", {}).get("expected_updated_at", issue["updatedAt"]),
                 expected_binding_revision=revision, caller_context=context.to_wire(), requester=requester,
@@ -969,19 +960,7 @@ def _resolved_reply(reply: str, ref: str, resolved: dict) -> str:
 
 def handle(bridge: Any, args: dict[str, Any], context: Any) -> str:
     started = time.monotonic()
-    return diag.tool_result(args, _scoped_handle(bridge, args, context), started)
-
-
-def _scoped_handle(bridge: Any, args: dict[str, Any], context: Any) -> str:
-    if (getattr(context, "platform", None) != "linear" or bridge is None
-            or context.profile != bridge.profile or str(context.home) != str(bridge.profile_home)):
-        return _handle(bridge, args, context)
-    from .native_input import requester_scope
-    try:
-        with requester_scope(bridge, context):
-            return _handle(bridge, args, context)
-    except (LinearError, transport.Unavailable) as exc:
-        return _reply(False, str(exc), code="request_refused")
+    return diag.tool_result(args, _handle(bridge, args, context), started)
 
 
 def _handle(bridge: Any, args: dict[str, Any], context: Any) -> str:
@@ -1068,9 +1047,7 @@ def _issue_action(bridge: Any, args: dict[str, Any], action: str, context: Any, 
             if not _text(args, "expected_updated_at") or not _text(args, "expected_binding_revision"):
                 raise ValueError("Read status first; delegate_self requires the current issue timestamp and binding revision.")
             prior = bridge.store.outbox_row(client_id)
-            requester = _content_requester(bridge, issue_id, prior,
-                context.thread_id if context.platform == "linear" else None,
-                context.message_id if context.platform == "linear" and context.message_id != context.thread_id else None)
+            requester = _content_requester(bridge, issue_id, prior)
             result = bridge.queue_delegate_self(issue_id, client_id,
                 expected_delegate_id=args["expected_delegate_id"], expected_updated_at=args["expected_updated_at"],
                 expected_binding_revision=args["expected_binding_revision"],
@@ -1084,9 +1061,6 @@ def _issue_action(bridge: Any, args: dict[str, Any], action: str, context: Any, 
             if type(replace) is not bool:
                 raise ValueError("track replace must be a boolean.")
             native = bridge.track(issue_id, task_id, board=context.native_board, replace=replace,
-                requester_session=context.thread_id if context.platform == "linear" else None,
-                requester_activity=(context.message_id if context.platform == "linear" and
-                    context.message_id != context.thread_id else None),
                 expected_revision=args.get("expected_binding_revision"),
                 completion_scope=args.get("completion_scope", "outcome"),
                 reconcile_complete=args.get("reconcile_complete", False),
@@ -1116,10 +1090,7 @@ def _issue_action(bridge: Any, args: dict[str, Any], action: str, context: Any, 
         prior = bridge.store.outbox_row(client_id)
         payload = {"issue_id": issue_id, "body": body, "id": client_id, "content_action": True,
                    "unlinked_content": True, "write_started": False, "caller_context": context.to_wire(),
-                   **_content_requester(bridge, issue_id, prior,
-                                        context.thread_id if getattr(context, "platform", None) == "linear" else None,
-                                        context.message_id if getattr(context, "platform", None) == "linear" and
-                                        context.message_id != context.thread_id else None)}
+                   **_content_requester(bridge, issue_id, prior)}
         kind = "comment"
         if action == "update_description":
             expected = args.get("expected_description")

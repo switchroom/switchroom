@@ -17,7 +17,6 @@ case "$lane" in
   kanban) all=(linear) ;;
   native) all=(acp journey) ;;
   origin) all=(origin) ;;
-  input) all=(input) ;;
   *) echo "unknown runtime lane: $lane" >&2; exit 2 ;;
 esac
 proofs=("$@")
@@ -56,10 +55,6 @@ for proof in "${proofs[@]}"; do
     origin)
       python3 -I -S scripts/check-linear-origin-guard.py
       "$venv/bin/python" -I scripts/run-linear-origin-scenarios.py --agent-source "$agent" --shard "$shard" ;;
-    input)
-      "$venv/bin/python" -m pip install \
-        --require-hashes --only-binary=:all: -r tests/native-input-requirements.txt
-      "$venv/bin/python" -I scripts/run-linear-input-scenarios.py --agent-source "$agent" --shard "$shard" ;;
   esac
   echo "::endgroup::"
 done

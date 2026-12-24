@@ -44,8 +44,6 @@ class IngressBindingTests(unittest.TestCase):
         bridge.drain_ingress(self.inbox)
         self.assertEqual(self.statuses(), {"target": "imported", "local-name": "pending", "foreign": "pending"})
         self.assertEqual(bridge.profile, "default")
-        self.assertTrue(bridge.chat_profile_matches("default"))
-        self.assertFalse(bridge.chat_profile_matches("worker-a"))
         self.assertFalse(self.store.active())
         self.assertFalse(self.store.pending())
 

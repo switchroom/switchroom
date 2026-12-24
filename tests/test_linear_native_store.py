@@ -46,6 +46,29 @@ class NativeStoreTests(unittest.TestCase):
         self.assertEqual(step(161), "")
         self.assertTrue(step(220))
 
+    def test_chat_replies_from_an_older_build_stay_history_and_unsent_ones_are_settled(self):
+        """The chat is gone. A reply it sent must not turn into a held delivery: that kept its session from ever
+        counting as answered. One it never sent (a question nobody waits on) is not sent now."""
+        self.bind()
+        def reply(row_id, state, kind="thought", **fields):
+            payload = {"id": row_id, "issue_id": "issue-1", "session_id": "session-1", "native_reply_version": 1,
+                       "content_action": True, "unlinked_content": True, "enqueued_at": 100,
+                       "requester_sessions": {"issue-1": "session-1"}, "content": {"type": kind, "body": "text"}, **fields}
+            with self.store._tx() as db:
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES (?,?,?,?,?)",
+                           (row_id, "activity", json.dumps(payload), 100, state))
+        reply("sent", "sent", write_started=True, applied=1)
+        reply("queued", "pending", "elicitation", write_started=False)
+        reply("gave-up", "failed", "response", write_started=True)
+        reply("answer", "sent", "response", write_started=True, applied=1, enqueued_at=101)
+        reopened = Store(self.path)
+        self.assertEqual(reopened.due(200), [])  # Runs the hold scan too.
+        rows = {name: reopened.outbox_row(name) for name in ("sent", "queued", "gave-up", "answer")}
+        self.assertEqual({row["state"] for row in rows.values()}, {"sent"})
+        self.assertEqual({name for name, row in rows.items() if row["hold_reason"]}, set())
+        self.assertEqual({name for name, row in rows.items() if row["payload"].get("applied") == 0}, {"queued", "gave-up"})
+        self.assertTrue(reopened.session_answered("issue-1", "session-1"))
+
     def test_opening_settles_a_retired_live_worker_step_unsent(self):
         """An older build's delegated-worker step, or the repair one caused, is never sent, reread or waited for."""
         self.bind()
@@ -70,7 +93,7 @@ class NativeStoreTests(unittest.TestCase):
             with self.subTest(row=name):
                 row = reopened.outbox_row(name)
                 self.assertEqual((row["state"], row["payload"]["applied"]), ("sent", 0))
-                self.assertEqual(row["payload"]["outcome_reason"], "retired_live_step")
+                self.assertEqual(row["payload"]["outcome_reason"], "retired")
         self.assertEqual({name: reopened.outbox_row(name) for name in before}, before)
         self.assertEqual([row["id"] for row in reopened.due(200)], ["note"])
         # Settled once: a second open changes nothing.

@@ -13,7 +13,6 @@ The separate native bridge scenarios exercise the actual upstream boundary.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 import tempfile
@@ -24,7 +23,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from linear_fake_api import canonical_uuid4, load_plugin
-from linear_ingress_fixture import IngressStore, Route
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin.api import LinearError  # noqa: E402
@@ -954,15 +952,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual(self.store.outbox_row(pending_id), pending)
         self.assertEqual(len(self.store.pending()), 1)
 
-    def test_batch_ack_refuses_all_rows_if_either_issue_is_fenced(self):
-        other = "issue-other"
-        self.store.fence_scope(other, "permanent denial", at=1)
-        self.assertFalse(self.store.enqueue_many([
-            ("activity", {"issue_id": ISSUE, "session_id": SESSION,
-                          "content": {"type": "thought", "body": "On it"}}),
-            ("status", {"issue_id": other, "state": "in_progress"})], at=2))
-        self.assertEqual(self.store.pending(), [])
-
     def test_native_create_intent_is_durable_before_request_leaves_plugin(self):
         create = self.kanban.create
         def checked_create(**fields):
@@ -1214,7 +1203,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
             ("status", {"issue_id": ISSUE, "state": "done", "task_id": task_id}),
             ("project_update", {**payload, "resolve": ISSUE, "task_id": task_id, "lines": {"OPS-1": "done"},
                                 "line_issues": {"OPS-1": ISSUE}})], at=4))
-        self.store.delay_session_updates(SESSION, 50)
         self.assertEqual(self.store.get(ISSUE), before_work)
         self.assertEqual(self.store.project_update(SESSION, PROJECT), before_update)
 
