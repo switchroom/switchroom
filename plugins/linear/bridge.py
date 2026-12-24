@@ -2012,8 +2012,9 @@ class Bridge:
         Done as its only response), because a ``response`` would close it at once (HF-630). A
         session the work already reports to is never taken over while it may still be open, so
         the new session gets the answer as a response, which ends it; the owner session stays
-        open (HF-917 R1.1). Finished work, record_done and specialist
-        ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
+        open (HF-917 R1.1). Finished work and record_done get the plain answer, and so does specialist
+        ``agent_session`` scope, whose owner session authorizes effects, unless this session resumes a Stop:
+        its verified requester then authorizes them.
         """
         if not row or (row.get("owner_ref") != session_id and (self._release_closed(row) or self._release_gone(row))):
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
@@ -2041,11 +2042,11 @@ class Bridge:
                   ((self._finished_notice(row) if status == "done" else None) or
                    _same_work_notice(status, created.get("origin") == "chat", recorded)) if created
                   else _existing_work_notice(status))
-        if (not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
-                or (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"):
+        ended = not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
+        resumed = not ended and not not_started and self._resume_stopped(event, issue_id, row)
+        if ended or not resumed and (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
             self._decline(issue_id, session_id, notice, activity_id=session_id)
             return diag.evt("session.reuse", "applied", "assignment_echo", **fields) or True
-        resumed = not not_started and self._resume_stopped(event, issue_id, row)
         if resumed:
             status, notice = self.native_status(issue_id).get("status"), RESUMED_NOTICE
         owner = row.get("owner_ref") or ""

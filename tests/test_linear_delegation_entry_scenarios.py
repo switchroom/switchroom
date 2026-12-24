@@ -45,7 +45,7 @@ from hermes_fleet_linear_plugin.outcome import POINTER_BODY
 from hermes_fleet_linear_plugin.store import Store
 from hermes_fleet_linear_plugin.transport import NativeContext
 from linear_ingress_fixture import IngressStore, Route
-from test_linear_specialist_authorization import Authority, ISSUE, USER, VIEWER
+from test_linear_specialist_authorization import Authority, ISSUE, SCOPE, USER, VIEWER
 
 THREAD_ROOT = "This thread is for an agent session with agent."  # Linear writes this; it has no author
 
@@ -588,6 +588,44 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history(task_id)[-1], "unblocked")
         self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-2")
         self.assertIn("Resumed", self.said("session-2")[-1])
+
+    async def test_an_agent_scoped_to_its_requesters_resumes_stopped_work_when_one_delegates_it_again(self):
+        """Its replies say to do exactly this. The new session's requester authorizes what the work writes from then on."""
+        previous = self.bridge
+        self.bridge = Bridge(previous.store, self.authority.api(scope={**SCOPE, "requester_basis": "agent_session"}), self.board,
+                             profile="default")
+        self.bridge.profile_home = self.home
+        await self.ingest(self.delegation())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        self.reconcile()
+        # Delegated again while it runs: answered, and the work keeps the session that authorized it.
+        await self.ingest(self.delegation("session-2"))
+        self.assertEqual((self.bridge.store.get(ISSUE)["owner_ref"], self.board.get(task_id).status), ("session-1", "running"))
+        self.stop("session-1", "stop-1")
+        self.reconcile()
+        self.assertEqual(self.board.get(task_id).status, "blocked")
+        # Nobody else can lift the Stop, and a delegation from before it decides nothing.
+        await self.ingest(self.session_event("session-3", creator="stranger-1", at=time.time() + 2))
+        await self.ingest(self.delegation("session-4", at=time.time() - 60))
+        self.assertEqual((self.bridge.store.get(ISSUE)["owner_ref"], self.board.get(task_id).status), ("session-1", "blocked"))
+        await self.ingest(self.delegation("session-5", at=time.time() + 2))
+        self.assertEqual((self.assert_one_owner(), self.board.get(task_id).status), (task_id, "ready"))
+        self.assertEqual(self.bridge.store.get(ISSUE)["owner_ref"], "session-5")
+        self.assertIn("Resumed", self.said("session-5")[-1])
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+            kb.block_task(conn, task_id, reason="Which size?", kind="needs_input")
+        self.reconcile()
+        self.assertIn("Which size?", self.activities("session-5")[-1][1])
+        await self.ingest(self.prompt("session-5", "answer-1", "Large"))
+        self.assertEqual(self.board.get(task_id).status, "ready")
+        self.reconcile()
+        self.assertEqual(self.bridge.store.pending(), [])
+        # Its writes stand on session-5's requester alone: once that person may not ask, nothing more is sent.
+        self.authority.sessions["session-5"]["creator"] = {"id": "stranger-1"}
+        self.assertFalse(self.bridge.authorize_specialist_effect(ISSUE))
 
     async def test_an_old_plan_or_chat_reply_the_store_could_not_settle_is_never_posted(self):
         """Opening the store settles both unsent. If the database is locked just then, sending refuses them instead."""
