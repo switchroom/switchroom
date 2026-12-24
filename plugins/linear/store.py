@@ -15,7 +15,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
-from . import diag
+from . import diag, presence
 from .api import backoff_delay
 MIN_BACKOFF, MAX_BACKOFF, GIVE_UP_AFTER = 60.0, 3600.0, 86_400.0
 # A guard-deferred outbox row keeps two quick retries (the native state it waits for is usually
@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS chat_outbox (
 CREATE TABLE IF NOT EXISTS refusals (
   session_id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, opened INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
   next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending', refused_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS issue_notices (
+  id TEXT PRIMARY KEY, issue_id TEXT NOT NULL, session_id TEXT NOT NULL, task_id TEXT NOT NULL, event_id INTEGER NOT NULL,
+  body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+  queued_at REAL NOT NULL);
 """
 # Tables of the retired chat-claim protocol. Opening a store drops each one only while it is empty.
 RETIRED_TABLES = ("retirement", "chat_admissions", "chat_stop")
@@ -1405,6 +1409,8 @@ class Store:
     def capture_event(self, issue_id: str, event_id: int, writes: list[tuple[str, dict[str, Any]]],
                       *, at: float) -> bool:
         """Advance our Kanban cursor with its Linear writes, independently of core's claim cursor."""
+        notices = [payload for kind, payload in writes if kind == "notice"]  # kept outside the ordered outbox
+        writes = [write for write in writes if write[0] != "notice"]
         with self._tx() as db:
             if (not self._admitted(db, issue_id) or (writes and not self._effect_admitted(db, issue_id))
                     or not self._report_owner_current(db, issue_id, writes)):
@@ -1422,6 +1428,8 @@ class Store:
                 for kind, payload in writes:
                     db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, ?)",
                                (str(uuid.uuid4()), kind, json.dumps({**payload, "enqueued_at": at}), at))
+            for notice in notices:
+                self.queue_notice(notice, at)
             self._sequence_native_history(db, issue_id)
             db.execute("UPDATE work SET last_event_id = ? WHERE issue_id = ?", (event_id, issue_id))
             return True
@@ -1723,6 +1731,25 @@ class Store:
                 "json_extract(payload, '$.ephemeral')=1 AND json_extract(payload, '$.content.type')='action' "
                 "ORDER BY rowid DESC LIMIT 1", (issue_id, session_id)).fetchone()
         return json.loads(row[0]) if row else None
+    def save_session_page(self, issue_id: str, session_id: str, page: str) -> None:
+        """Where people find this session: its own page, or presence.THREAD when Linear shows it on the issue."""
+        with self._tx() as db:
+            db.execute("INSERT INTO metadata(key,value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (f"session-page:{issue_id}:{session_id}", page))
+    def session_page(self, issue_id: str, session_id: str) -> str:
+        with self._tx() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key=?", (f"session-page:{issue_id}:{session_id}",)).fetchone()
+        return str(row[0]) if row else ""
+    def step_due(self, issue_id: str, session_id: str, action: str, parameter: str, at: int) -> bool:
+        """May this session show this step now? One per gap (presence.gap), and no repeat within REPEAT."""
+        with self._tx() as db:
+            rows = db.execute("SELECT json_extract(payload, '$.kept_step_at'), json_extract(payload, '$.content.action'), "
+                "json_extract(payload, '$.content.parameter') FROM outbox WHERE kind='activity' AND "
+                "json_extract(payload, '$.issue_id')=? AND json_extract(payload, '$.session_id')=? AND "
+                "json_type(payload, '$.kept_step_at') IS NOT NULL AND COALESCE(json_extract(payload, '$.applied'), 1)=1",
+                (issue_id, session_id)).fetchall()
+        return not any(at - when < (presence.REPEAT if (did, what) == (action, parameter) else presence.gap(len(rows)))
+                       for when, did, what in rows)
     def unreported_failed(self) -> list[dict[str, Any]]:
         with self._tx() as db:
             rows = db.execute("SELECT * FROM outbox WHERE state = 'failed' AND hold_reason IS NULL AND NOT " + ADVISORY + " AND "
@@ -2033,6 +2060,28 @@ class Store:
     def settle_refusal(self, session_id: str, state: str) -> None:
         with self._tx() as db:
             db.execute("UPDATE refusals SET state=? WHERE session_id=? AND state='pending'", (state, session_id))
+    # -- issue comments about a session (presence.py): outside the outbox, so a failing one holds nothing back ----
+    def queue_notice(self, notice: dict[str, Any], at: float) -> None:
+        with self._tx() as db:
+            db.execute("INSERT OR IGNORE INTO issue_notices (id, issue_id, session_id, task_id, event_id, body, next_at, queued_at) "
+                       "VALUES (:id, :issue_id, :session_id, :task_id, :event_id, :body, :at, :at)", {**notice, "at": at})
+    def begin_notice(self, now: float) -> dict[str, Any] | None:
+        """The oldest due comment, its attempt already recorded; one unsent after 24 h is given up."""
+        with self._tx() as db:
+            if db.execute("UPDATE issue_notices SET state='failed' WHERE state='pending' AND queued_at <= ?", (now - GIVE_UP_AFTER,)).rowcount:
+                diag.warn("outbox.retry", "gave_up", "delivery_failed", kind="issue_notice")
+            row = db.execute("SELECT * FROM issue_notices WHERE state='pending' AND next_at <= ? ORDER BY queued_at, rowid LIMIT 1",
+                             (now,)).fetchone()
+            if row is None:
+                return None
+            attempt = int(row["attempts"]) + 1
+            db.execute("UPDATE issue_notices SET attempts=?, next_at=? WHERE id=?", (attempt, now + retry_delay(attempt), row["id"]))
+            return {**dict(row), "attempts": attempt}
+    def settle_notice(self, notice: dict[str, Any], state: str, *, until: float | None = None) -> None:
+        """``until``: a quota pause; nothing was sent, so the attempt does not count."""
+        with self._tx() as db:
+            db.execute("UPDATE issue_notices SET state=?, attempts=attempts-?, next_at=COALESCE(?, next_at) WHERE id=?",
+                       (state, int(until is not None), until, notice["id"]))
     # -- chat outbox: checkpoint lines for Telegram and Slack (checkpoints.py) --------------
     def checkpoint_cursor(self, board: str) -> int:
         """The newest board comment id already read for checkpoints on ``board``."""
