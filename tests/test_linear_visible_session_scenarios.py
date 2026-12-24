@@ -330,6 +330,12 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.assertEqual(self.activities("session-1")[-1][1], NOTE_STOPPED)
 
     async def test_a_stop_the_previous_version_left_only_in_the_store_still_holds(self):
+        await self.stop_left_in_the_store()
+
+    async def test_so_does_one_whose_first_try_failed(self):
+        await self.stop_left_in_the_store(retried=True)
+
+    async def stop_left_in_the_store(self, retried=False):
         """Before 24 December a Stop on work in triage was acknowledged and recorded here, with nothing on the board."""
         task_id = await self.started()
         self.block(task_id, "Which colour?")
@@ -339,8 +345,14 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.block(task_id, "Which font?")
         time.sleep(1.1)  # as above
         before = time.time()
+        event = self.prompt("session-1", "stop-1", "Stop", signal="stop")
+        if retried:
+            with patch.object(self.bridge, "handle_webhook", return_value=False), self.assertRaises(LinearError):
+                await self.ingest(event)
         with patch.object(type(self.board), "comment", return_value=0):
-            self.stop("session-1", "stop-1")
+            self.assertTrue(self.bridge.handle_webhook(event))
+        saved = self.bridge.store.native_intent(f"stop:{ISSUE}:stop-1")
+        self.assertEqual((saved["state"], saved["payload"]["expected_event_id"] is None), ("applied", retried))
         self.assertFalse([body for body in self.comments(task_id) if "stopped by" in body])
         self.bridge = Bridge(Store(self.bridge.store.path), self.authority.api(scope=None), self.board, profile="default")
         self.bridge.profile_home, self.bridge.native_ingress = self.home, None

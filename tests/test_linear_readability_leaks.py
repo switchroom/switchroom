@@ -69,13 +69,6 @@ class WorkspacePathTests(unittest.TestCase):
         self.assertEqual(_project_summary("Cloned into /home/ken today.", 4000), "Cloned into a local folder today.")
 
 
-    def transport(self, url, body, headers):
-        payload = json.loads(body)
-        if payload["query"].lstrip().startswith("mutation"):
-            self.inputs.append((payload["query"], (payload.get("variables") or {}).get("input") or {}))
-        return super().transport(url, body, headers)
-
-
 class RecordingAuthority(Authority):
     def __init__(self):
         super().__init__()

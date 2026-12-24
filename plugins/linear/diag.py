@@ -62,7 +62,7 @@ REASONS = frozenset({
     "obsolete_progress", "superseded_terminal",
     "prereq_status_unapplied", "takeover_or_canceled", "content_owner_changed", "delegate_not_ours",
     "issue_closed", "updated_after_source", "human_routing_change",
-    "unlinked_content_required", "not_applied",
+    "unlinked_content_required", "not_applied", "retired", "retired_unsettled",
     # status skip
     "same_state", "human_started_state", "app_not_last_mover", "no_state_mapping",
     # delegate recovery / delegate write
@@ -425,11 +425,9 @@ _IGNORED = frozenset({"scope_fenced", "unbound_issue", "not_session_event", "own
 _REFUSED = frozenset({"stamp_missing", "scope_refused", "invalid_payload"})
 
 
-def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[str], Any] | None = None,
-            reason: str | None = None) -> Any:
+def webhook(event: Any, delivery: Any, result: Any = None, *, bound: Callable[[str], Any] | None = None) -> Any:
     """Log one consumed delivery. Per line only for session events and bound issues; the rest is counted."""
-    taken_outcome, taken = take()
-    reason = reason or taken
+    taken_outcome, reason = take()
     event = event if isinstance(event, dict) else {}
     kind = f"{event.get('type')}.{event.get('action')}" if event.get("type") else None
     session = event.get("agentSession") if isinstance(event.get("agentSession"), dict) else {}

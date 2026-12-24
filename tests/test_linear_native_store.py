@@ -95,21 +95,42 @@ class NativeStoreTests(unittest.TestCase):
         again = Store(self.path)
         self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")], settled)
 
-    def test_chat_replies_from_an_older_build_stay_valid_history(self):
+    def test_chat_replies_from_an_older_build_stay_history_and_unsent_ones_are_settled(self):
         """The chat is gone. A reply it sent must not turn into a held delivery: that kept its session from ever
-        counting as answered."""
+        counting as answered. One it never sent (a question nobody waits on) is not sent now."""
         self.bind()
-        for at, (row_id, kind) in enumerate((("note", "thought"), ("answer", "response"))):
+        def reply(row_id, state, kind="thought", **fields):
             payload = {"id": row_id, "issue_id": "issue-1", "session_id": "session-1", "native_reply_version": 1,
-                       "content_action": True, "unlinked_content": True, "enqueued_at": 100 + at,
-                       "requester_sessions": {"issue-1": "session-1"}, "content": {"type": kind, "body": "text"},
-                       "write_started": True, "applied": 1}
+                       "content_action": True, "unlinked_content": True, "enqueued_at": 100,
+                       "requester_sessions": {"issue-1": "session-1"}, "content": {"type": kind, "body": "text"}, **fields}
             with self.store._tx() as db:
-                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES (?,?,?,?,'sent')",
-                           (row_id, "activity", json.dumps(payload), 100))
-        self.assertEqual(self.store.due(200), [])  # Runs the hold scan too.
-        self.assertEqual([self.store.outbox_row(name)["hold_reason"] for name in ("note", "answer")], [None, None])
-        self.assertTrue(self.store.session_answered("issue-1", "session-1"))
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state) VALUES (?,?,?,?,?)",
+                           (row_id, "activity", json.dumps(payload), 100, state))
+        reply("sent", "sent", write_started=True, applied=1)
+        reply("queued", "pending", "elicitation", write_started=False)
+        reply("gave-up", "failed", "response", write_started=True)
+        reply("answer", "sent", "response", write_started=True, applied=1, enqueued_at=101)
+        reopened = Store(self.path)
+        self.assertEqual(reopened.due(200), [])  # Runs the hold scan too.
+        rows = {name: reopened.outbox_row(name) for name in ("sent", "queued", "gave-up", "answer")}
+        self.assertEqual({row["state"] for row in rows.values()}, {"sent"})
+        self.assertEqual({name for name, row in rows.items() if row["hold_reason"]}, set())
+        self.assertEqual({name for name, row in rows.items() if row["payload"].get("applied") == 0}, {"queued", "gave-up"})
+        self.assertTrue(reopened.session_answered("issue-1", "session-1"))
+
+    def test_a_store_too_old_for_this_version_is_refused_with_one_clear_error(self):
+        for table, column in (("outbox", "hold_reason"), ("work", "closed_at")):
+            with self.subTest(column=column):
+                path = self.path.with_name(f"{column}.db")
+                Store(path)
+                with sqlite3.connect(path) as db:
+                    for kind, name in db.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'index') "
+                                                 "AND sql IS NOT NULL").fetchall():
+                        db.execute(f"DROP {kind} {name}")
+                    db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                db.close()
+                with self.assertRaisesRegex(RuntimeError, f"{table} has no {column}.*previous plugin version once"):
+                    Store(path)
 
     def test_concurrent_unbound_stops_preserve_maximum_source_and_its_actor(self):
         barrier = threading.Barrier(4)

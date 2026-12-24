@@ -167,6 +167,11 @@ class Store:
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(SCHEMA)
             db.commit()
+            for table, needed in (("outbox", {"hold_reason"}), ("work", {"linear_session_id", "last_event_id", "closed_at"})):
+                missing = needed - {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if missing:
+                    raise RuntimeError(f"The Linear store {self.path} is too old for this plugin ({table} has no {', '.join(sorted(missing))}). "
+                                       "Nothing was sent. Start the previous plugin version once, then this one.")
             db.executescript(HOLD_TRIGGERS)
             self._current_trigger(db, "hold_inputs_outbox_update", HOLD_OUTBOX_UPDATE)
             db.executescript(QUIET_TRIGGERS)
@@ -185,7 +190,7 @@ class Store:
         step (or the repair one caused), a chat reply, a Linear project update and a plan written into the issue.
 
         Nothing sends, rereads or waits for these rows any more. A store with none is only read. A held row
-        is left for its operator; a failure here never blocks the store opening."""
+        is left for its operator; a failure here is logged and never blocks the store opening."""
         left = ("state IN ('pending','failed') AND hold_reason IS NULL AND json_type(payload,'$.applied') IS NULL "
                 "AND (kind='project_update' OR kind='comment' AND json_type(payload,'$.native_plan_section') IS NOT NULL "
                 "OR kind='activity' AND (json_type(payload,'$.worker_step')='object' "
@@ -195,8 +200,9 @@ class Store:
                 db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
                            "'$.outcome_reason','retired') WHERE " + left)
                 db.commit()
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
             db.rollback()
+            diag.warn("service.start", "failed", "retired_unsettled", exc=type(exc).__name__)
     @staticmethod
     def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
         """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
@@ -788,13 +794,16 @@ class Store:
         with self._tx() as db:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-intent:{key}",)).fetchone()
         return json.loads(row[0]) if row else None
-    def applied_stop(self, issue_id: str, task_id: str, since: int) -> float | None:
-        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``since``."""
+    def applied_stop(self, issue_id: str, task_id: str, park: Any) -> float | None:
+        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``park``.
+
+        A Stop whose first try failed early names no event; it is placed by the time it was pressed."""
         with self._tx() as db:
             return db.execute("SELECT MAX(json_extract(value,'$.payload.stamp'))/1000.0 FROM metadata WHERE key GLOB ? "
                               "AND json_extract(value,'$.state')='applied' AND json_extract(value,'$.payload.task_id')=? "
-                              "AND json_extract(value,'$.payload.expected_event_id')>=?",
-                              (f"native-intent:stop:{issue_id}:*", task_id, since)).fetchone()[0]
+                              "AND CASE WHEN json_extract(value,'$.payload.expected_event_id') IS NULL "
+                              "THEN json_extract(value,'$.payload.stamp')/1000.0>=? ELSE json_extract(value,'$.payload.expected_event_id')>=? END",
+                              (f"native-intent:stop:{issue_id}:*", task_id, park.created_at, park.id)).fetchone()[0]
     def record_unbound_stop(self, issue_id: str, source_ms: float, *, session_id: str,
                             activity_id: str, actor: str) -> dict[str, Any]:
         """Keep the newest authenticated Stop even across independent service instances."""
