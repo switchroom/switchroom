@@ -338,7 +338,8 @@ old scope or new post-Done native comment grants no such permission; explicitly 
 chat comments retain their separate content path.
 Attempted or legacy history keeps its original delivery boundary and UUID. These history
 writes never justify a later issue-version overwrite. Agent Session activities retain their
-existing advisory contract; unknown activity delivery requires inspection, not replay.
+existing advisory contract: a progress line gets one try, and a lost one holds nothing back. A question
+is sent again under the same id, which Linear accepts once, unless the work has moved on.
 If the entire outcome really is already complete, the agent can add `reconcile_complete: true`
 to that guarded outcome replacement after inspecting acceptance and evidence. The same UUID
 durably queues only its verified completion through the existing outbox, without another
@@ -366,7 +367,8 @@ because Linear offers no remote compare-and-swap for this update.
 
 Routing requests use the existing outbox and retain their UUID and preimage across restart.
 Reuse the exact request after a lost response: fresh desired-state readback can settle it
-without another mutation. A different remote delegate after an uncertain attempt holds the
+without another mutation. A send cut off by a gateway stop is made again only while the issue is
+exactly as it was read. A different remote delegate after an uncertain attempt holds the
 request for the existing `hermes linear status` / `resolve` workflow. It never resends blindly
 or clears an earlier uncertain effect. A newer request cannot bypass that hold.
 

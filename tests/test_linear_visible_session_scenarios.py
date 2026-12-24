@@ -124,6 +124,63 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.tried = []
         return patch.object(self.bridge.api, "transport", transport)
 
+    def failing_once(self, words, *, land=False):
+        """Linear's answer to the first write with these words is lost; with ``land`` it had already kept it."""
+        real, lost = self.authority.transport, []
+
+        def transport(url, body, headers):
+            if lost or b"mutation" not in body or words.encode() not in body:
+                return real(url, body, headers)
+            lost.append(words)
+            if land:
+                real(url, body, headers)
+            raise TimeoutError("timed out")
+        return patch.object(self.bridge.api, "transport", transport)
+
+    def shown(self):
+        """What the session shows: Linear keeps one activity per id."""
+        self.bridge.flush()
+        kept = {record["id"]: record["content"] for record in self.authority.activity_records}
+        return [(content["type"], content.get("body") or content.get("action")) for content in kept.values()]
+
+    async def test_a_question_whose_answer_from_linear_was_lost_is_shown_once_and_the_work_still_closes(self):
+        for land in (False, True):
+            with self.subTest(land=land):
+                await self.asyncSetUp()
+                task_id = await self.started()
+                with self.failing_once("Which colour?", land=land):
+                    self.block(task_id, "Which colour?")
+                self.later(61)
+                self.assertEqual([kind for kind, body in self.shown() if "Which colour?" in body], ["elicitation"])
+                await self.ingest(self.prompt("session-1", "answer-1", "Blue."))
+                self.finish(task_id)
+                self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
+    async def test_a_lost_question_is_not_asked_late_once_the_work_has_moved_on(self):
+        task_id = await self.started()
+        with self.failing_once("Which colour?"):
+            self.block(task_id, "Which colour?")
+        with self.board.conn() as conn:
+            self.assertTrue(kb.unblock_task(conn, task_id))
+        self.later(61)
+        self.reconcile()
+        self.assertFalse([body for _, body in self.shown() if "Which colour?" in body])
+        self.finish(task_id)
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
+    async def test_a_lost_progress_line_does_not_hold_back_the_closing_reply(self):
+        await self.ingest(self.threadless())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        with self.failing_once("Reading the ticket"):
+            self.event(task_id, "spawned", {"pid": 1})
+        self.assertNotIn(("action", "Started"), self.shown())
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=self.board.get(task_id).current_run_id, result="Counted."))
+        self.reconcile()
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
     def later(self, seconds):
         self.bridge.clock = lambda now=self.bridge.clock() + seconds: now
 
