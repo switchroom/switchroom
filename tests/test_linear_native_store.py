@@ -56,6 +56,45 @@ class NativeStoreTests(unittest.TestCase):
         self.assertIsNone(reopened.outbox_row("project")["hold_reason"])
         self.assertEqual(reopened.get("issue-1")["closed_at"], 50)
 
+    def test_opening_settles_what_nothing_sends_any_more(self):
+        """An older build's worker step, the repair one caused or its project update is never sent or waited for."""
+        self.bind()
+        content = {"type": "action", "action": "Working", "parameter": "in the terminal"}
+        def insert(row_id, state="pending", hold=None, **fields):
+            payload = {"issue_id": "issue-1", "session_id": "session-1", "task_id": "task-1", "ephemeral": True,
+                       "content": content, "enqueued_at": 100, **fields}
+            with self.store._tx() as db:
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state, hold_reason) VALUES (?,?,?,?,?,?)",
+                           (row_id, "activity", json.dumps(payload), 100, state, hold))
+        insert("queued", worker_step={"run_id": 1}, write_started=False)
+        insert("uncertain", worker_step={"run_id": 1}, write_started=True)
+        insert("timed-out", state="failed", worker_step={"run_id": 1}, write_started=True)
+        insert("repair", worker_step_repair=True, lifecycle_repair_of="uncertain", write_started=False,
+               content={"type": "elicitation", "body": "Choose a color."})
+        with self.store._tx() as db:
+            db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES ('project', 'project_update', ?, 0)",
+                       (json.dumps({"issue_id": "update:batch:project-1", "lines": {"OPS-1": "Done."}}),))
+            for name, state, started in (("plan", "pending", False), ("plan-started", "pending", True), ("plan-failed", "failed", True)):
+                db.execute("INSERT INTO outbox (id, kind, payload, next_at, state, attempts) VALUES (?, 'comment', ?, 0, ?, 1)",
+                           (name, json.dumps({"issue_id": "issue-1", "task_id": "task-1", "write_started": started,
+                                              "native_plan_section": {"steps": []}, "body": "**Plan and progress**"}), state))
+        insert("held", hold="Retained for explicit reconciliation", worker_step={"run_id": 1}, write_started=True)
+        insert("shown", state="sent", worker_step={"run_id": 1}, applied=1)
+        insert("note", write_started=False, native_progress=True)  # a worker's own heartbeat note
+        before = {name: self.store.outbox_row(name) for name in ("held", "shown", "note")}
+        reopened = Store(self.path)
+        for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed"):
+            with self.subTest(row=name):
+                row = reopened.outbox_row(name)
+                self.assertEqual((row["state"], row["payload"]["applied"]), ("sent", 0))
+                self.assertEqual(row["payload"]["outcome_reason"], "retired")
+        self.assertEqual({name: reopened.outbox_row(name) for name in before}, before)
+        self.assertEqual([row["id"] for row in reopened.due(200)], ["note"])
+        # Settled once: a second open changes nothing.
+        settled = [reopened.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")]
+        again = Store(self.path)
+        self.assertEqual([again.outbox_row(name) for name in ("queued", "uncertain", "timed-out", "repair", "project", "plan", "plan-started", "plan-failed")], settled)
+
     def test_chat_replies_from_an_older_build_stay_valid_history(self):
         """The chat is gone. A reply it sent must not turn into a held delivery: that kept its session from ever
         counting as answered."""

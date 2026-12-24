@@ -178,6 +178,25 @@ class Store:
                 pass  # Lookups stay correct, only slower, if a retained payload cannot be indexed.
             db.executescript(REOPEN_TRIGGERS)
             db.commit()
+            self._retire_unsent(db)
+    @staticmethod
+    def _retire_unsent(db: sqlite3.Connection) -> None:
+        """Settle, unsent, what an older build left queued for a sender that is gone: a delegated worker's live
+        step (or the repair one caused), a chat reply, a Linear project update and a plan written into the issue.
+
+        Nothing sends, rereads or waits for these rows any more. A store with none is only read. A held row
+        is left for its operator; a failure here never blocks the store opening."""
+        left = ("state IN ('pending','failed') AND hold_reason IS NULL AND json_type(payload,'$.applied') IS NULL "
+                "AND (kind='project_update' OR kind='comment' AND json_type(payload,'$.native_plan_section') IS NOT NULL "
+                "OR kind='activity' AND (json_type(payload,'$.worker_step')='object' "
+                "OR json_extract(payload,'$.worker_step_repair')=1 OR json_extract(payload,'$.native_reply_version')=1))")
+        try:
+            if db.execute("SELECT 1 FROM outbox WHERE " + left + " LIMIT 1").fetchone():
+                db.execute("UPDATE outbox SET state='sent', payload=json_set(payload,'$.applied',0,"
+                           "'$.outcome_reason','retired') WHERE " + left)
+                db.commit()
+        except sqlite3.Error:
+            db.rollback()
     @staticmethod
     def _current_trigger(db: sqlite3.Connection, name: str, sql: str) -> None:
         """Create trigger ``name`` as ``sql``, or replace an older build's definition of it, in one transaction.
