@@ -24,13 +24,14 @@ Dec 2026).
 `scripts/patch-honcho-first-turn-wait.py` removed the plugin's 2 s first-turn
 wait for the recall answer
 ([plastic-labs/honcho#1781](https://github.com/plastic-labs/honcho/issues/1781)).
-Dropped to align to stock (21 Dec 2026). Stock 1.3.3 no longer waits: the first
-turn asks in the background and the answer arrives on the second turn.
+Dropped to align to stock (21 Dec 2026). Stock 1.3.2 still waits up to 2 s on a
+session's first turn; the upstream issue stays open. With the faster recall
+server settings, the answer may now arrive within that wait.
 
 ## Not adopted: Honcho plugin recall query
 
 A patch that added the user's message and the chat's session to the plugin's
-automatic recall question was drafted but never shipped. Stock 1.3.3 still asks
+automatic recall question was drafted but never shipped. Stock 1.3.2 still asks
 a fixed question
 ([plastic-labs/honcho#1645](https://github.com/plastic-labs/honcho/issues/1645));
 dropped to stay on stock (21 Dec 2026) while stock recall is measured.

@@ -64,10 +64,10 @@ RUN cd /opt/hermes \
 COPY --chmod=0755 scripts/verify-honcho-runtime.py /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN set -eux; \
-    sha=cf6dc97c1a5863996815b2d78e6bc0138e6f2d55; \
+    sha=1502534a38ebde5fb5769eaa7c996718c252ba00; \
     archive=/tmp/honcho-plugin.tar.gz; \
     curl -fsSL --retry 3 "https://github.com/plastic-labs/honcho/archive/${sha}.tar.gz" -o "$archive"; \
-    printf '%s  %s\n' "577bfa2cd418b7ec16e56522ff87a4d7d89ff093646be38ed9348b13253edd58" "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' "0ce4f316b21702130f3b03de4a5eb3bd9047ceb630c7b1408a7eb43be163fc77" "$archive" | sha256sum -c -; \
     mkdir -p /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho; \
     tar -xzf "$archive" -C /tmp/honcho-plugin; \
     cp -a "/tmp/honcho-plugin/honcho-${sha}/hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/; \
