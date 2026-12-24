@@ -773,6 +773,9 @@ def register(ctx: Any) -> None:
     for event in ("on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
                   "on_kanban_task_updated", "on_kanban_dispatch_tick"):
         ctx.register_hook(event, native_hint)
+    # In a worker process: its real steps, for the Agent Session of the issue it works on.
+    from . import presence
+    ctx.register_hook("on_tool_start", presence.observer(lambda: paths()[0]))
     # A worker's CI / issue / delivery wait this bridge resumes is quiet board state (Core kanban_wait_claim).
     waits.register_wait_claim(ctx)
 

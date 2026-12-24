@@ -48,6 +48,8 @@ ACTIONS = frozenset({
     "work.closed",
     # a worker's checkpoint line sent to a Telegram or Slack chat following the card (checkpoints.py)
     "checkpoint.send",
+    # a worker's own step that could not be written to its task (presence.py)
+    "step.write",
 })
 OUTCOMES = frozenset({
     "received", "routed", "ignored", "deduped", "stale", "queued", "applied", "refused",
@@ -86,7 +88,8 @@ REASONS = frozenset({
     "delegation_started", "delegation_linked", "admission_declined", "admission_held", "admission_failed",
     "mention_conversation", "delegated_awaiting_session", "session_turn", "same_session",
     "session_adopted", "owner_session_live",
-    "finished_work_conversation", "sender_not_allowed", "board_unavailable", "bind_refused",
+    "finished_work_conversation", "sender_not_allowed", "board_unavailable", "bind_refused", "step_unwritten",
+    "session_address_missing", "session_address_rejected",
     "stopped_before_start",
     # a note on live work, a re-delegated Stop, one waker per task (HF-917)
     "question_answered", "stop_holds", "redelegated", "second_waker", "linear_subscription",
