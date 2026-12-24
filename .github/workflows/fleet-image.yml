@@ -414,6 +414,11 @@ jobs:
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
           assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
+          docker run --rm --network none --user 1000:1000 \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/plugins/model-providers/claude-acp,dst=/opt/hermes/plugins/model-providers/claude-acp,readonly" \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/scripts/verify-claude-native-tools.py,dst=/verify-claude-native-tools.py,readonly" \
+            --entrypoint python3 "$TEST_IMAGE" /verify-claude-native-tools.py /opt/hermes/plugins/model-providers/claude-acp/client.py
+          docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-codex-approvals.py
           python3 scripts/verify-container-start.py
           docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
           docker run --rm --entrypoint hermes "$TEST_IMAGE" --version
@@ -1068,6 +1073,11 @@ jobs:
           assert acp_review.claude_code_session_options(set())["allowDangerouslySkipPermissions"] is False
           assert acp_review.claude_code_session_options(set())["settings"]["disableRemoteControl"] is True
           '
+          docker run --rm --network none --user 1000:1000 \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/plugins/model-providers/claude-acp,dst=/opt/hermes/plugins/model-providers/claude-acp,readonly" \
+            --mount "type=bind,src=${GITHUB_WORKSPACE}/scripts/verify-claude-native-tools.py,dst=/verify-claude-native-tools.py,readonly" \
+            --entrypoint python3 "$TEST_IMAGE" /verify-claude-native-tools.py /opt/hermes/plugins/model-providers/claude-acp/client.py
+          docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-codex-approvals.py
           python3 scripts/verify-container-start.py
           docker run --rm --network none --user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-runtime-dir.py
           docker run --rm --entrypoint hermes "$TEST_IMAGE" --version

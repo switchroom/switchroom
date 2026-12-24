@@ -227,7 +227,9 @@ _NATIVE_TOOL_DENY = (
     # the SDK declarations (2.1.339 drops the ClaudeDesign union member, which stays
     # denied above; later changes are field docs and `leftOut`, `dates_notice`,
     # `updated_at`; 2.1.346 adds only `notText`, `part` and `endsWithFinalResponse` output fields and doc text; 2.1.347-2.1.351 add `created_this_turn` and `search` output/input fields, doc text, and drop the SendFeedback union member, which stays denied above; the 2.1.349 MCP event subscriptions add no declared native tool; 2.1.352-2.1.353 add only `branch`, `origin`, `reportsToCaller`, `openBlockers` and `endsTurnWhenAlone` fields and doc text, and 2.1.354 adds only the `stoppedByMessage` and `outsideLoop` output fields and doc text, with the ToolInputSchemas union and interface list unchanged; the 2.1.355-2.1.357 declarations are byte-identical to 2.1.354) and the runtime init tool list, identical to 2.1.337 and fully
-    # covered above. Anything not pre-allowed still fails closed under manual mode.
+    # covered above. This list is the only barrier for some of these tools: manual mode runs CronCreate,
+    # CronList, Skill, ScheduleWakeup and ListAgents without a permission request, so a name missing here is
+    # not refused later. scripts/verify-claude-native-tools.py compares the list with the bundled binary.
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
 _CONNECTOR_WILDCARD = "mcp__claude_ai_*"
