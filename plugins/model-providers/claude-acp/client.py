@@ -51,10 +51,10 @@ _BRIDGE_PREFIX = "mcp__hermes_bridge__"
 _CLAUDE_CODE_EXECUTABLE = "/opt/coding-clis/node_modules/.bin/claude"
 _CLAUDE_CODE_PACKAGE = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/package.json")
 _CLAUDE_SDK_TOOLS = Path("/opt/coding-clis/node_modules/@anthropic-ai/claude-code/sdk-tools.d.ts")
-# Reviewed 2.1.354 (latest and next channels; stable is 2.1.352). Opus 5.6 is the existing opus / opus[1m] slot.
+# Reviewed 2.1.357 (latest and next channels; stable is 2.1.352). Opus 5.6 is the existing opus / opus[1m] slot.
 # The adapter does not offer claude-opus-5-6. Do not add that API id as an alias.
-_REVIEWED_CLAUDE_CODE_VERSION = "2.1.354"
-_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5"
+_REVIEWED_CLAUDE_CODE_VERSION = "2.1.357"
+_REVIEWED_CLAUDE_EXECUTABLE_SHA256 = "13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62"
 _SESSION_PERMISSION_MODE = "default"  # never "auto" or "bypassPermissions"
 _REVIEWED_SDK_TOOLS_SHA256 = "3039a492acc7e9dbe37b4a6234d6a84b316cbaa8ce61107838032ee56b56fc73"
 _DISCOVERY_TOOLS = ("ToolSearch",)
@@ -221,12 +221,12 @@ _NATIVE_TOOL_DENY = (
     # Legacy tool name in the 2.1.337 executable (quoted literal absent in 2.1.332-2.1.336).
     "SlashCommand",
     "TodoRead",
-    # 2.1.339-2.1.354 add no native tool names. Claude Code compiles the executable
+    # 2.1.339-2.1.357 add no native tool names. Claude Code compiles the executable
     # ahead of time from 2.1.339, so the bundled JS no longer carries quoted tool
     # literals and a lexical diff cannot enumerate new handler names. Reviewed instead:
     # the SDK declarations (2.1.339 drops the ClaudeDesign union member, which stays
     # denied above; later changes are field docs and `leftOut`, `dates_notice`,
-    # `updated_at`; 2.1.346 adds only `notText`, `part` and `endsWithFinalResponse` output fields and doc text; 2.1.347-2.1.351 add `created_this_turn` and `search` output/input fields, doc text, and drop the SendFeedback union member, which stays denied above; the 2.1.349 MCP event subscriptions add no declared native tool; 2.1.352-2.1.353 add only `branch`, `origin`, `reportsToCaller`, `openBlockers` and `endsTurnWhenAlone` fields and doc text, and 2.1.354 adds only the `stoppedByMessage` and `outsideLoop` output fields and doc text, with the ToolInputSchemas union and interface list unchanged) and the runtime init tool list, identical to 2.1.337 and fully
+    # `updated_at`; 2.1.346 adds only `notText`, `part` and `endsWithFinalResponse` output fields and doc text; 2.1.347-2.1.351 add `created_this_turn` and `search` output/input fields, doc text, and drop the SendFeedback union member, which stays denied above; the 2.1.349 MCP event subscriptions add no declared native tool; 2.1.352-2.1.353 add only `branch`, `origin`, `reportsToCaller`, `openBlockers` and `endsTurnWhenAlone` fields and doc text, and 2.1.354 adds only the `stoppedByMessage` and `outsideLoop` output fields and doc text, with the ToolInputSchemas union and interface list unchanged; the 2.1.355-2.1.357 declarations are byte-identical to 2.1.354) and the runtime init tool list, identical to 2.1.337 and fully
     # covered above. Anything not pre-allowed still fails closed under manual mode.
 )
 _CONNECTOR_PREFIX = "mcp__claude_ai_"
@@ -1696,7 +1696,7 @@ class ClaudeACPClient:
                     request("session/set_model", {"sessionId": session_id, "modelId": model})
 
             # ACP starts sessions in `auto` (flag-tier settings.defaultMode is not
-            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.354 ends
+            # read, and `dontAsk` is not in the catalog). Claude Code 2.1.357 ends
             # headless runs with is_error when auto mode cannot check an action,
             # a hard failure on no-fallback profiles. Switch to Manual (`default`)
             # after any model switch (which can reset the mode); unlisted tools
