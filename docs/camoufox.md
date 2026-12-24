@@ -1,7 +1,8 @@
 # Camoufox on the Bot Desktop
 
-Every agent container can run [Camoufox](https://github.com/daijro/camoufox), a Firefox build with
-fingerprint protection, headed on its own Bot Desktop. Agents drive it with the official Nous
+Every agent container can run [Camoufox](https://github.com/daijro/camoucat), a Firefox build with
+fingerprint protection, headed on its own Bot Desktop. Its makers renamed it Camoucat at version 159;
+our paths, tools and settings keep the old name. Agents drive it with the official Nous
 `camofox` plugin (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, ...).
 Chromium `browser_exec` stays installed as the backup and for CDP-only work (`cdp()`, PDF printing,
 `browser_dialog`, Google sign-in mode). The two browsers do not share logins.
@@ -11,13 +12,13 @@ Chromium `browser_exec` stays installed as the backup and for CDP-only work (`cd
 | Piece | Where | Pin |
 | --- | --- | --- |
 | Bot Desktop (Xvnc, Xfce panel and window manager), Chromium, fonts, `en_AU.UTF-8` | apt layer in `Dockerfile` | Debian archive |
-| Camoufox 158.0.1-beta.41 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
+| Camoufox (Camoucat) 159.0-beta.48 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
 | camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, two downstream patches |
 | Service `camofox-browser` | s6 longrun, `docker/camofox-browser/service-run` | loopback `127.0.0.1:9377` |
 
 The downstream patch (`release/camofox-browser/official-camoufox.patch`) moves camofox-browser from
-`camoufox-js` (which stops at beta.31) to the maintainers' official `camoufox@0.5.9` npm package and
-the browser it is stamped with. The same change lives on the `official-camoufox` branch of the fork
+`camoufox-js` (which stops at beta.31) to the maintainers' official `camoucat@0.5.12` npm package (a
+wrapper of `camoucore@0.8.3`) and the browser it is stamped with. The same change lives on the `official-camoufox` branch of the fork
 [mekenthompson/camofox-browser](https://github.com/mekenthompson/camofox-browser) and is offered
 upstream as [jo-inc/camofox-browser#15715](https://github.com/jo-inc/camofox-browser/pull/15715).
 The image installs the published npm release plus this patch (and `stable-fingerprint.patch`, below), not the fork. Once a camofox-browser
@@ -38,7 +39,8 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
   and it stops the server when the screen stops or comes back on another display. A camofox tool
   call starts the screen and waits for the server. A REST client outside Hermes (a CLI, a cron
   script) must start the screen first, or it gets connection refused.
-- No telemetry: crash reports, Sentry and Prometheus are off; the default addon is not downloaded.
+- No telemetry: crash reports, Sentry and Prometheus are off, and so are the launcher's own anti-bot
+  reports (`CAMOUCAT_TELEMETRY=0`); the default addon is not downloaded.
 - Logins persist in `<HERMES_HOME>/camofox-browser/profiles`, on the profile volume, so they survive
   restarts and container recreates. camofox-browser writes them at a checkpoint: a graceful stop
   (SIGTERM), a session close, the hand-back checkpoint, and the plugin's periodic checkpoint
@@ -55,6 +57,10 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
   draws its fingerprint on its first launch after the upgrade, so a Google login made earlier needs
   one more sign-in. `CAMOFOX_FINGERPRINT_FILE` moves the file (or points several profiles at one
   identity); set it empty to get a new random fingerprint on every launch again. Idle-stop stays on.
+  The saved file does not fix everything: the browser version and the graphics card come from the release.
+  From version 159 a machine that renders in software reports `llvmpipe` instead of a drawn card
+  (upstream PR 1006), and the user agent says `Ubuntu`. Saved cookies survive that upgrade, but a site
+  sees changed hardware and can ask for a new sign-in.
 - The Camofox user id picks the browser profile (cookies, sign-ins). The browser tools take it from
   `CAMOFOX_USER_ID` (env or secret scope), else `browser.camofox.user_id`, else the shared default `hermes-agent`. When the
   default is in use the plugin logs one warning at start, and changes nothing: switching it would start a
