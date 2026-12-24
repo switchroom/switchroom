@@ -788,6 +788,13 @@ class Store:
         with self._tx() as db:
             row = db.execute("SELECT value FROM metadata WHERE key=?", (f"native-intent:{key}",)).fetchone()
         return json.loads(row[0]) if row else None
+    def applied_stop(self, issue_id: str, task_id: str, since: int) -> float | None:
+        """When (epoch seconds) a verified Stop was pressed on this task at or after its board event ``since``."""
+        with self._tx() as db:
+            return db.execute("SELECT MAX(json_extract(value,'$.payload.stamp'))/1000.0 FROM metadata WHERE key GLOB ? "
+                              "AND json_extract(value,'$.state')='applied' AND json_extract(value,'$.payload.task_id')=? "
+                              "AND json_extract(value,'$.payload.expected_event_id')>=?",
+                              (f"native-intent:stop:{issue_id}:*", task_id, since)).fetchone()[0]
     def record_unbound_stop(self, issue_id: str, source_ms: float, *, session_id: str,
                             activity_id: str, actor: str) -> dict[str, Any]:
         """Keep the newest authenticated Stop even across independent service instances."""

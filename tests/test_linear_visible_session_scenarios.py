@@ -329,6 +329,36 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.assertEqual(self.board.get(task_id).status, "triage")
         self.assertEqual(self.activities("session-1")[-1][1], NOTE_STOPPED)
 
+    async def test_a_stop_the_previous_version_left_only_in_the_store_still_holds(self):
+        """Before 24 December a Stop on work in triage was acknowledged and recorded here, with nothing on the board."""
+        task_id = await self.started()
+        self.block(task_id, "Which colour?")
+        await self.ingest(self.prompt("session-1", "answer-1", "Blue"))
+        with self.board.conn() as conn:
+            kb.claim_task(conn, task_id, claimer="native-test-worker")
+        self.block(task_id, "Which font?")
+        time.sleep(1.1)  # as above
+        before = time.time()
+        with patch.object(type(self.board), "comment", return_value=0):
+            self.stop("session-1", "stop-1")
+        self.assertFalse([body for body in self.comments(task_id) if "stopped by" in body])
+        self.bridge = Bridge(Store(self.bridge.store.path), self.authority.api(scope=None), self.board, profile="default")
+        self.bridge.profile_home, self.bridge.native_ingress = self.home, None
+        await self.ingest(self.prompt("session-1", "answer-2", "Serif"))
+        self.assertEqual(self.board.get(task_id).status, "triage")
+        self.assertEqual(self.activities("session-1")[-1][1], NOTE_STOPPED)
+        # Delegating it before the Stop decides nothing; delegating it again after the Stop resumes it.
+        await self.ingest(self.delegation("session-2", at=before - 0.5))
+        self.assertEqual(self.board.get(task_id).status, "triage")
+        await self.ingest(self.delegation("session-3", at=time.time() + 2))
+        self.assertEqual((self.board.get(task_id).status, self.tasks()), ("ready", [task_id]))
+        # That Stop is spent: the next question is answered as usual.
+        with self.board.conn() as conn:
+            kb.claim_task(conn, task_id, claimer="native-test-worker")
+        self.block(task_id, "Which size?")
+        await self.ingest(self.prompt("session-3", "answer-3", "Large"))
+        self.assertEqual(self.board.get(task_id).status, "ready")
+
     async def test_a_technical_problem_that_repeats_still_goes_to_an_operator(self):
         task_id = await self.started()
         with self.board.conn() as conn:

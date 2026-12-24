@@ -16,6 +16,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 from .api import markdown_matches, LinearAPI, LinearError, RateLimited, Throttled
 from .oauth import ReauthorizationRequired
@@ -2080,7 +2081,7 @@ class Bridge:
         if task.status not in ("blocked", "triage", "scheduled"):
             return False
         events = adapter.history(task.id, 0)
-        held, stop = self._held_by(adapter, task.id, events)
+        held, stop = self._held_by(adapter, task.id, events, issue_id)
         if held != "stop" or event_ms(event) < (int(stop.created_at) + 1) * 1000:
             return False
         park = next(item for item in reversed(events) if item.kind in WAIT_LIFECYCLE)
@@ -2088,12 +2089,13 @@ class Bridge:
         diag.evt("session.resume", "applied" if resumed else "skipped", "redelegated" if resumed else "native_changed",
                  iss=issue_id, task=task.id)
         return resumed
-    def _held_by(self, adapter, task_id: str, events: list):
+    def _held_by(self, adapter, task_id: str, events: list, issue_id: str):
         """What holds parked work: ("stop", the Stop's event) for a Linear Stop, ("question", the block) for a
         worker's question a person can answer (the session was shown it as Waiting on you or Paused),
         ("other", the park) for any other park, or (None, None) when nothing does.
 
-        A Stop on work already parked is a native comment with the Stop's reason (``Kanban.stop``)."""
+        A Stop on work already parked is a native comment with the Stop's reason (``Kanban.stop``). The version
+        before that left no comment on work in triage: there only the store has the Stop."""
         park = next((event for event in reversed(events) if event.kind in WAIT_LIFECYCLE), None)
         if park is None or park.kind not in ("blocked", "block_loop_detected", "scheduled"):
             return None, None
@@ -2112,6 +2114,9 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
+        pressed = self.store.applied_stop(issue_id, task_id, park.id)
+        if pressed is not None:
+            return "stop", SimpleNamespace(id=park.id, created_at=pressed)
         question = (park.kind in ("blocked", "block_loop_detected") and not reason.startswith(OWN) and reason != "initial_status"
                     and _block_message(payload, "blocked")[0] == "elicitation")
         return ("question" if question else "other"), park
@@ -2179,7 +2184,7 @@ class Bridge:
         events = adapter.history(task.id, 0)
         mine = next((event for event in reversed(events) if event.kind == "commented"
                      and native_event_payload(event).get("author") == note_author(marker)), None)
-        held, park = self._held_by(adapter, task.id, events)
+        held, park = self._held_by(adapter, task.id, events, issue_id)
         status = adapter.require_task(task.id).status
         if (held == "question" and status in ("blocked", "triage") and mine is not None and mine.id > park.id
                 and adapter.resume_wait(task.id, mine.id)):
