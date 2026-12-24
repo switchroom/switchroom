@@ -468,7 +468,16 @@ class SenderTests(unittest.TestCase):
                     bridge.flush()
                     [comment] = self.authority.comment_records.values()
                     self.assertIn("could not be processed for 24 hours", comment["body"])
+                    self.assertIn("delegate the issue" if action == "created" else "send it again", comment["body"])
                     self.assertNotIn("PINEAPPLE", comment["body"])
+
+    def test_a_stop_that_was_set_aside_says_the_work_may_still_run(self):
+        bridge = self.bridge()
+        self.park(bridge, "d1", self.event(USER, action="prompted", signal="stop"))
+        bridge.flush()
+        [comment] = self.authority.comment_records.values()
+        self.assertIn("Your Stop could not be processed", comment["body"])
+        self.assertIn("may still be running: press Stop again", comment["body"])
 
     def test_the_notice_checks_its_sender_again_as_it_goes_out(self):
         def list_changed():

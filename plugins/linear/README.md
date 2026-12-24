@@ -769,14 +769,11 @@ hermes linear status          # items needing an operator, then in-flight ones, 
 hermes linear status --all    # also every retained record that needs no action
 hermes linear status --json   # every item, with `act` marking the operator ones; exits 1 when any is set
 hermes linear resolve <row> applied|not_applied --evidence "verified remote outcome"
-hermes linear replay <delivery>
-hermes linear dismiss <delivery> --evidence "Linear already shows its answer"
 ```
 
-Resolution records inspected evidence; it does not mutate Linear. `dismiss` is for a parked
-delivery whose replay would only repeat an answer Linear already shows, such as a refusal: it
-records the evidence, keeps the inbox row unchanged, retires that delivery's unsent operator
-notice, and later blocks `replay` of it. A refusal to start is a final answer, so its delivery
+Resolution records inspected evidence; it does not mutate Linear. A parked
+delivery is listed with its attempts and stays as it is: once the cause
+is fixed, a person delegates the issue (or sends the message) again. A refusal to start is a final answer, so its delivery
 is consumed and a retried delivery never posts the same refusal twice. Do not infer cancellation or
 successful completion from a workflow label, an old comment or a lost response.
 
@@ -840,7 +837,7 @@ webhook never posts it twice. Then:
   different definition of done, an unclear earlier creation): the session gets that one plain
   answer and the delivery stays pending like an undecided start (below), so an operator's
   fix within the window still starts the work; after that it is parked without a second
-  notice.
+  notice, and the work needs a new delegation.
 - Stopped work delegated again by a person: the Stop is lifted and the same task continues
   (`session.resume applied redelegated`), guarded on the task's newest event. Delegating again
   is the way to resume Stopped work from Linear; only a delegation made after the Stop counts.
@@ -852,7 +849,7 @@ webhook never posts it twice. Then:
   notice is posted (once per session) and the delivery stays pending, so the inbox retries
   the same start. A retry never creates a second task. An undecided start that is still held
   ten minutes and at least five tries after it arrived is parked (`ingress.parked failed
-  admission_held`) and the session is told once; `hermes linear replay <delivery>` retries it.
+  admission_held`) and the session is told once; delegating the issue again tries again.
 
 A person's prompt or @mention on live work becomes one native comment on the bound task,
 in any unfinished status and with no event-ordering refusal; the worker reads it. The session
@@ -967,6 +964,6 @@ The client keeps one pause and budget file per profile, `<state_database>.rate-l
   or `TypeError`: a store guard or a bug) parks the delivery after three tries
   (`ingress.parked failed non_retryable`); anything else (Linear, the native receiver) keeps
   retrying for a day before it parks. When a parked delivery was a person's message or delegation, a
-  comment tells them and asks for an operator, but only while Linear still names them as its sender and
+  comment tells them to delegate, send or press Stop again, and to get an operator if that fails too, but only while Linear still names them as its sender and
   they are still allowed (checked again as it is sent). Any other parked delivery is only logged and
   listed by `hermes linear status`.

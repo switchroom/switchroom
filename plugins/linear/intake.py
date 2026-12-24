@@ -18,8 +18,8 @@ from .api import LinearError, RateLimited
 INTAKE_RETRY_S = 600.0
 INTAKE_TRIES = 5
 EARLY_S = 60.0
-START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. An operator "
-                "needs to check the agent's Linear inbox and retry it.")
+START_PARKED = ("This work still couldn't start, so the agent stopped retrying and nothing is running. Delegate "
+                "the issue again to try once more.")
 STARTING = "Got it. Checking the issue and any existing work now; updates will appear here."
 WAITING = "This work couldn't start yet. The agent retries on its own and updates appear here; nothing is running yet."
 WAITING_RATE = ("Linear is limiting requests right now, so this work hasn't started yet. The agent "

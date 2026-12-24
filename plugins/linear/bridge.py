@@ -5151,11 +5151,14 @@ class Bridge:
         session_id = (event.get("agentSession") or {}).get("id")
         if not person or not session_id or not self.sender_allowed(person):
             return
-        activity_id = (event.get("agentActivity") or {}).get("id") if event.get("action") == "prompted" else None
+        prompted, activity = event.get("action") == "prompted", event.get("agentActivity") or {}
+        activity_id = activity.get("id") if prompted else None
+        what, again = (("Stop", "The work may still be running: press Stop again.") if prompted and activity.get("signal") == "stop" else
+                       ("message to the agent", "Please send it again.") if prompted else
+                       ("request to the agent", "Please delegate the issue or mention the agent again."))
         self.store.enqueue_once("comment", {"issue_id": issue_id,
-            "body": ("Your message to the agent failed three times" if repeats else
-                     "Your message to the agent could not be processed for 24 hours") +
-                    ", so it was set aside. An operator needs to check the agent's Linear inbox and retry it.",
+            "body": f"Your {what} {'failed three times' if repeats else 'could not be processed for 24 hours'}, so it was "
+                    f"set aside. {again} If that fails too, an operator needs to check the agent's log.",
             "content_action": True, "unlinked_content": True, "sender_id": person,
             "requester_sessions": {issue_id: session_id},
             **({"requester_activities": {issue_id: activity_id}} if activity_id else {})}, marker, at=self.clock())

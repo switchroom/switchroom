@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import tempfile
 import time
 import unittest

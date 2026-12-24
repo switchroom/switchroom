@@ -584,7 +584,7 @@ class StatusTextTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.items = [
-            {"issue": "i-old", "ref": "r-old", "age_s": 3_000_000, "why": "Reconciled delivery history is retained",
+            {"issue": "i-old", "ref": "r-old", "age_s": 3_000_000, "why": "Kept as history; it will not be sent again",
              "action": ops.RETAINED, "act": False},
             {"issue": "i-act", "ref": "r-act", "age_s": 900_000, "why": "status write may or may not have reached Linear",
              "action": "Check the issue", "act": True},

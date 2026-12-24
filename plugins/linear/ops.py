@@ -10,8 +10,8 @@ from . import waits
 from .store import Store, advisory
 
 RESOLVE = "Check the issue in Linear, then: hermes linear resolve {id} applied|not_applied --evidence \"<what you saw>\""
-PARKED = ("Fix the logged cause, then: hermes linear replay {id}. If Linear already shows its answer and a replay would "
-          "only repeat it: hermes linear dismiss {id} --evidence \"<what you saw>\"")
+PARKED = ("The gateway log names the cause; fix it first. If the work is still wanted, delegate the issue again "
+          "(or send the message again) in Linear.")
 def held(write: dict[str, str], cause: str = "") -> str:
     return (f"An earlier {write['kind']} write ({write['id']}) may or may not have reached Linear{f' ({cause})' if cause else ''}; "
             "it holds this issue until reconciled. " + RESOLVE.format(id=write["id"]) + ".")
@@ -34,10 +34,6 @@ def needs_resolution(row: Any, payload: dict[str, Any]) -> bool:
     return (row["kind"] in ("status", "description", "delegate") and not payload.get("reconciliation") and
             (held_legacy or Store.uncertain(row, payload) and
              (row["state"] == "failed" or bool(payload.get("reconcile_required")))))
-
-def _dismissed(db: sqlite3.Connection) -> set[str]:
-    return {row["key"][len(Store.DISMISSED):] for row in
-            _rows(db, "SELECT key FROM metadata WHERE key LIKE ?", Store.DISMISSED + "%")}
 
 RETAINED = "Use a new authorized request for any further change."
 NOTHING = "Nothing to do."
@@ -169,20 +165,19 @@ def _parks(db: sqlite3.Connection, boards: Callable[[str], Path | None], now: fl
 def stuck(state: Path, ingress: Path, profile: str, now: float | None = None, *,
           boards: Callable[[str], Path | None] | None = None,
           board_names: Callable[[], list[str]] | None = None) -> list[dict[str, Any]]:
-    """Every item holding an issue or a delivery, oldest first. `act` marks the ones only an operator can clear."""
+    """Every item holding an issue or a delivery, oldest first. `act` marks the ones that need someone to act."""
     return _scan(state, ingress, profile, now, boards=boards, board_names=board_names)[0]
 
 def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
           boards: Callable[[str], Path | None] | None = None,
           board_names: Callable[[], list[str]] | None = None) -> tuple[list[dict[str, Any]], int]:
-    now, items, dismissed, aged = time.time() if now is None else now, [], set(), 0
+    now, items, aged = time.time() if now is None else now, [], 0
     def add(issue: str, ref: str, since: float, why: str, action: str, act: bool = False) -> None:
         items.append({"issue": issue or "-", "ref": ref, "age_s": max(0, int(now - since)), "why": why,
                       "action": action, "act": act})
     if state.is_file():
         with closing(_read(state)) as db:
             has_holds = any(row["name"] == "hold_reason" for row in _rows(db, "PRAGMA table_info(outbox)"))
-            dismissed = _dismissed(db)
             rows = _rows(db, "SELECT rowid AS seq, * FROM outbox WHERE state != 'sent' ORDER BY rowid")
             # The newest delegate this app verifiably set on each issue (a receipt or a matching readback).
             applied = {}
@@ -201,8 +196,8 @@ def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
                             raise
                         reason = "Unverified retained delivery needs migration and explicit reconciliation"
                 if reason:
-                    if payload.get("reconciliation"):
-                        add(issue, row["id"], since, "Reconciled delivery history is retained; automatic replay remains disabled",
+                    if payload.get("reconciliation") or payload.get("parked_delivery"):  # a notice about a set-aside request
+                        add(issue, row["id"], since, "Kept as history; it will not be sent again",
                             RETAINED)
                     else:
                         action = (RESOLVE.format(id=row["id"]) if row["kind"] in ("status", "description", "delegate") else
@@ -244,7 +239,7 @@ def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
                 _parks(db, boards, now, add, board_names, profile)
     if ingress.is_file():
         with closing(_read(ingress)) as db:
-            for row in _rows(db, "SELECT logical_agent, delivery_id, payload, received_at, status, attempts FROM deliveries WHERE "
+            for row in _rows(db, "SELECT delivery_id, payload, received_at, status, attempts FROM deliveries WHERE "
                              "profile = ? AND (status = 'failed' OR (status = 'pending' AND attempts > 0)) "
                              "ORDER BY received_at", profile):
                 try:
@@ -253,15 +248,9 @@ def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
                 except (ValueError, TypeError, AttributeError):
                     issue = ""
                 parked = row["status"] == "failed"
-                if parked and f"{row['logical_agent']}:{row['delivery_id']}" in dismissed:
-                    add(issue or "", row["delivery_id"], row["received_at"],
-                        f"Linear delivery parked after {row['attempts']} failed attempt(s) was dismissed by an operator; "
-                        "its history is retained", RETAINED)
-                    continue
                 add(issue or "", row["delivery_id"], row["received_at"],
                     f"Linear delivery {'parked' if parked else 'retrying'} after {row['attempts']} failed attempt(s)",
-                    PARKED.format(id=row["delivery_id"]) if parked
-                    else "Backing off; a restart retries it at once.", parked)
+                    PARKED if parked else "Backing off; a restart retries it at once.", parked)
     return sorted(items, key=lambda item: -item["age_s"]), aged
 
 def report(items: list[dict[str, Any]], *, show_all: bool = False, aged: int = 0) -> str:
@@ -289,38 +278,6 @@ def report(items: list[dict[str, Any]], *, show_all: bool = False, aged: int = 0
         lines.append(old)
     return "\n".join(lines)
 
-def _parked(ingress: Path, profile: str, delivery_id: str) -> str:
-    """The inbox marker of this profile's parked delivery, or empty."""
-    if not ingress.is_file():
-        return ""
-    with closing(_read(ingress)) as db:
-        row = db.execute("SELECT logical_agent FROM deliveries WHERE profile = ? AND delivery_id = ? AND status = 'failed'",
-                         (profile, delivery_id)).fetchone()
-    return f"{row['logical_agent']}:{delivery_id}" if row else ""
-
-def _was_dismissed(state: Path | None, marker: str) -> bool:
-    if not marker or state is None or not state.is_file():
-        return False
-    with closing(_read(state)) as db:
-        return marker in _dismissed(db)
-
-def replay(ingress: Path, profile: str, delivery_id: str, state: Path | None = None) -> bool:
-    """Give a parked delivery one more try; if it fails again it parks again, without a second alert.
-
-    A delivery an operator dismissed stays dismissed: replaying it would repeat its answered effect."""
-    if not ingress.is_file() or _was_dismissed(state, _parked(ingress, profile, delivery_id)):
-        return False
-    with closing(sqlite3.connect(ingress, timeout=10, isolation_level=None)) as db:
-        return bool(db.execute("UPDATE deliveries SET status = 'pending', attempts = 0 WHERE profile = ? AND "
-                               "delivery_id = ? AND status = 'failed'", (profile, delivery_id)).rowcount)
-
-def dismiss(state: Path, ingress: Path, profile: str, delivery_id: str, evidence: str, at: float | None = None) -> bool:
-    """Record that a parked delivery needs no replay (Linear already shows its answer) and retire its pending notice.
-
-    The inbox row is read, never changed; the record and the retired notice live in this profile's state."""
-    marker = _parked(ingress, profile, delivery_id)
-    return bool(marker) and Store(state).dismiss_parked(marker, evidence=evidence, at=time.time() if at is None else at)
-
 def setup(parser: Any) -> None:
     sub = parser.add_subparsers(dest="linear_command", required=True)
     status = sub.add_parser("status", help="List held Linear work and the next step")
@@ -330,10 +287,6 @@ def setup(parser: Any) -> None:
     resolve.add_argument("row_id")
     resolve.add_argument("outcome", choices=("applied", "not_applied"))
     resolve.add_argument("--evidence", required=True, help="What you checked in Linear")
-    sub.add_parser("replay", help="Retry one parked Linear delivery").add_argument("delivery_id")
-    dismiss_cmd = sub.add_parser("dismiss", help="Record that one parked Linear delivery needs no replay and retire its notice")
-    dismiss_cmd.add_argument("delivery_id")
-    dismiss_cmd.add_argument("--evidence", required=True, help="What you checked in Linear")
     inspect_work = sub.add_parser("inspect-work", help="Inspect current dispatcher-owned work; original requester unknown, grants no permissions")
     inspect_work.add_argument("--reference-json", required=True, help="Complete work_reference result's reference object")
 
@@ -352,22 +305,12 @@ def run(args: Any, state: Path, ingress: Path, profile: str, *, origin_settings:
         items, aged = _scan(state, ingress, profile, boards=native_boards, board_names=native_board_names)
         print(json.dumps(items, indent=2) if args.json else report(items, show_all=getattr(args, "all", False), aged=aged))
         return 1 if any(item["act"] for item in items) else 0
-    if args.linear_command == "resolve":
-        store = Store(state) if state.is_file() else None
-        if store:
-            store.delivery_allowed(args.row_id)  # Persist the same hold shown by the read-only status view.
-        row = store.outbox_row(args.row_id) if store else None
-        done = bool(row and needs_resolution(row, row["payload"]) and store.reconcile_terminal(
-            args.row_id, outcome=args.outcome, evidence=args.evidence, at=time.time()))
-        print(f"Recorded {args.outcome} for {args.row_id}; retained execution history will not be replayed." if done else
-              f"{args.row_id} does not need resolving now; see: hermes linear status")
-        return 0 if done else 1
-    if args.linear_command == "dismiss":
-        done = bool(args.evidence.strip()) and dismiss(state, ingress, profile, args.delivery_id, args.evidence)
-        print(f"Dismissed {args.delivery_id}; its history is kept and it will not be replayed." if done else
-              f"{args.delivery_id} is not a parked delivery for profile {profile} that needs dismissing; see: hermes linear status")
-        return 0 if done else 1
-    done = replay(ingress, profile, args.delivery_id, state)
-    print(f"Delivery {args.delivery_id} will be retried on the next tick." if done else
-          f"{args.delivery_id} is not a parked delivery for profile {profile}; see: hermes linear status")
+    store = Store(state) if state.is_file() else None
+    if store:
+        store.delivery_allowed(args.row_id)  # Persist the same hold shown by the read-only status view.
+    row = store.outbox_row(args.row_id) if store else None
+    done = bool(row and needs_resolution(row, row["payload"]) and store.reconcile_terminal(
+        args.row_id, outcome=args.outcome, evidence=args.evidence, at=time.time()))
+    print(f"Recorded {args.outcome} for {args.row_id}; retained execution history will not be replayed." if done else
+          f"{args.row_id} does not need resolving now; see: hermes linear status")
     return 0 if done else 1

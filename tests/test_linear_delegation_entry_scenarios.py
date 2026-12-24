@@ -679,7 +679,11 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tasks(), [])
         said = self.said("session-1")
         self.assertEqual(sum("still couldn't start" in body for body in said), 1, said)
-        self.assertIn("An operator needs to check", said[-1])
+        self.assertIn("Delegate the issue again", said[-1])
+        # Doing what it says starts the one task.
+        await self.ingest(self.delegation("session-2", at=time.time()), "again")
+        self.assertEqual(self.inbox_status("again"), "imported")
+        self.assertEqual(len(self.tasks()), 1)
 
     async def test_a_delegation_reassigned_while_it_starts_is_answered_once_and_consumed(self):
         # Decided, not transient: the delegate changed between the start's first read and its re-read.
