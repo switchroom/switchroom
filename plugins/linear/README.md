@@ -622,7 +622,7 @@ review with this profile as reviewer. Up to 20 parks per task, of any kind and i
 resumed on timeout, resume this way; a window is never shorter than 10 minutes.
 
 Only a Stop, an answer or follow-up this plugin delivered, a new park or block, an unblock or a
-release supersedes a wait. The worker's own notes and plan updates, other comments, links, edits,
+release supersedes a wait. The worker's own notes, other comments, links, edits,
 attachments, reassignment and the parking run winding down do not (they used to wedge parks for
 hours). A resume that raced such an event, or failed, is tried again at the next recheck; the
 event-guarded unblock never applies twice and the verdict is written once per park.

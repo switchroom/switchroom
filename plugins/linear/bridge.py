@@ -1719,9 +1719,9 @@ class Bridge:
         else:
             self.comment(row["issue_id"], body, row=row)
     @staticmethod
-    def _completion_batch(binding: dict, session_id: str | None = None) -> str:
+    def _completion_batch(binding: dict) -> str:
         # Task IDs are board-local. This is only a reporting batch key, never a worker identity.
-        return json.dumps([binding["profile"], binding["board"], session_id or binding["task_id"]], separators=(",", ":"))
+        return json.dumps([binding["profile"], binding["board"], binding["task_id"]], separators=(",", ":"))
     def _specialist_scope_active(self) -> bool:
         return getattr(self.api, "specialist_scope", None) is not None
     def _fence_scope_denial(self, issue_id: str, exc: LinearError) -> None:
@@ -4985,6 +4985,8 @@ class Bridge:
         if not self.store.delivery_allowed(row["id"]):
             raise SendDeferred
         payload, kind = row["payload"], row["kind"]
+        if payload.get("native_plan_section") is not None or payload.get("native_reply_version") == 1:
+            return diag.because("retired")  # an older build's plan or chat reply the store could not settle on opening
         attempted_progress = ((payload.get("native_progress") is True or payload.get("native_history") is True) and
                               (payload.get("write_started") is not False or row["attempts"]))
         if kind == "delegate":

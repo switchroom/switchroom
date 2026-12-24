@@ -921,9 +921,8 @@ class LinearAPI:
         _require_mutation_success(data, "issueUpdate")
         issue = data["issueUpdate"].get("issue")
         return issue if isinstance(issue, dict) else None
-    def replace_description(self, issue_id: str, expected: str, body: str, *, current: dict[str, Any] | None = None) -> None:
-        """``current`` is the caller's authoritative read of this issue, when it already made one."""
-        current = current if current is not None else self.issue(issue_id)
+    def replace_description(self, issue_id: str, expected: str, body: str) -> None:
+        current = self.issue(issue_id)
         if current.get("id") != issue_id:
             raise LinearError("Description target could not be verified", retryable=False)
         if markdown_matches(current.get("description"), body):
