@@ -13,7 +13,7 @@ import test_linear_delegation_entry_scenarios as entry_scenarios
 from test_linear_delegation_entry_scenarios import CORE, ISSUE
 from hermes_fleet_linear_plugin import diag, presence
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
-from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED
+from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED, RESTARTED_NOTICE
 from hermes_fleet_linear_plugin.store import Store
 
 if CORE is None:
@@ -123,6 +123,108 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
             return answer or (503, {}, b'{"errors": [{"message": "unavailable"}]}')
         self.tried = []
         return patch.object(self.bridge.api, "transport", transport)
+
+    def failing_once(self, words, *, land=False):
+        """Linear's answer to the first write with these words is lost; with ``land`` it had already kept it."""
+        real, lost = self.authority.transport, []
+
+        def transport(url, body, headers):
+            if lost or b"mutation" not in body or words.encode() not in body:
+                return real(url, body, headers)
+            lost.append(words)
+            if land:
+                real(url, body, headers)
+            raise TimeoutError("timed out")
+        return patch.object(self.bridge.api, "transport", transport)
+
+    def shown(self):
+        """What the session shows: Linear keeps one activity per id."""
+        self.bridge.flush()
+        kept = {record["id"]: record["content"] for record in self.authority.activity_records}
+        return [(content["type"], content.get("body") or content.get("action")) for content in kept.values()]
+
+    async def test_a_question_whose_answer_from_linear_was_lost_is_shown_once_and_the_work_still_closes(self):
+        for land in (False, True):
+            with self.subTest(land=land):
+                await self.asyncSetUp()
+                task_id = await self.started()
+                with self.failing_once("Which colour?", land=land):
+                    self.block(task_id, "Which colour?")
+                self.later(61)
+                self.assertEqual([kind for kind, body in self.shown() if "Which colour?" in body], ["elicitation"])
+                await self.ingest(self.prompt("session-1", "answer-1", "Blue."))
+                self.finish(task_id)
+                self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
+    async def test_a_lost_question_is_not_asked_late_once_the_work_has_moved_on(self):
+        task_id = await self.started()
+        with self.failing_once("Which colour?"):
+            self.block(task_id, "Which colour?")
+        with self.board.conn() as conn:
+            self.assertTrue(kb.unblock_task(conn, task_id))
+        self.later(61)
+        self.reconcile()
+        self.assertFalse([body for _, body in self.shown() if "Which colour?" in body])
+        self.finish(task_id)
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
+    async def test_a_late_question_is_not_asked_after_a_stop_a_close_or_a_handover(self):
+        """The person's word is the last one in the session: no "reply here and the agent continues" below it."""
+        def stop():
+            self.stop("session-1", "stop-1")
+
+        def close():
+            self.authority.issues[ISSUE]["state"] = {"id": "canceled", "name": "Canceled", "type": "canceled"}
+
+        def hand_over():
+            self.authority.issues[ISSUE]["delegate"] = {"id": "another-agent"}
+        for between, sent in ((stop, "lost"), (stop, "landed"), (stop, "not yet"), (close, "lost"), (hand_over, "lost")):
+            with self.subTest(between=between.__name__, sent=sent):
+                await self.asyncSetUp()
+                task_id = await self.started()
+                if sent == "not yet":  # its first send still waits for something else
+                    with self.board.conn() as conn:
+                        kb.block_task(conn, task_id, reason="Which colour?", kind="needs_input")
+                    self.bridge.pump_kanban()
+                    [question] = [row for row in self.bridge.store.pending() if row["kind"] == "activity"]
+                    self.bridge.store.defer_guarded(question["id"], self.bridge.clock())
+                else:
+                    with self.failing_once("Which colour?", land=sent == "landed"):
+                        self.block(task_id, "Which colour?")
+                between()
+                before = self.shown()
+                self.later(61)
+                self.reconcile()
+                self.assertEqual((self.shown(), self.bridge.store.pending()), (before, []))
+                self.assertEqual(before[-1][1].startswith("Stopped."), between is stop)
+                self.assertEqual(self.board.get(task_id).status, "blocked")
+
+    async def test_a_question_linear_refuses_does_not_hold_back_the_closing_reply(self):
+        real = self.authority.transport
+
+        def refused(url, body, headers):
+            if b"agentActivityCreate" in body and b"Which colour?" in body:
+                return 200, {}, b'{"errors": [{"message": "Invalid input", "extensions": {"code": "INVALID_INPUT"}}]}'
+            return real(url, body, headers)
+        task_id = await self.started()
+        with patch.object(self.bridge.api, "transport", refused):
+            self.block(task_id, "Which colour?")
+        await self.ingest(self.prompt("session-1", "answer-1", "Blue."))
+        self.finish(task_id)
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
+    async def test_a_lost_progress_line_does_not_hold_back_the_closing_reply(self):
+        await self.ingest(self.threadless())
+        task_id = self.assert_one_owner()
+        with self.board.conn() as conn:
+            self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+        with self.failing_once("Reading the ticket"):
+            self.event(task_id, "spawned", {"pid": 1})
+        self.assertNotIn(("action", "Started"), self.shown())
+        with self.board.conn() as conn:
+            self.assertTrue(kb.complete_task(conn, task_id, expected_run_id=self.board.get(task_id).current_run_id, result="Counted."))
+        self.reconcile()
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
 
     def later(self, seconds):
         self.bridge.clock = lambda now=self.bridge.clock() + seconds: now
@@ -374,6 +476,69 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
                          (int(event["webhookTimestamp"] // 1000), task_id, stopped))
         await self.ingest(self.prompt("session-3", "answer-3", "Large"))
         self.assertEqual(self.board.get(task_id).status, "ready")
+
+    def restarted(self, task_id, times):
+        """The gateway was restarted under the worker, as the core records it; nothing has read it yet."""
+        with self.board.conn() as conn, kb.write_txn(conn):
+            kb._append_event(conn, task_id, "spawned", {"pid": 100})
+            for pid in range(times):
+                kb._append_event(conn, task_id, "crashed", {"exit_code": 130, "owner_interrupted": True, "retry_status": "ready"})
+                kb._append_event(conn, task_id, "spawned", {"pid": 101 + pid})
+
+    async def test_a_worker_picked_up_after_a_restart_says_so_once_in_the_session(self):
+        """The gateway's own stop cut the worker short; the core records that and starts the same task again."""
+        task_id, restarts = await self.started(), lambda: [b for _, b in self.activities("session-1") if b == RESTARTED_NOTICE]
+        interrupted = {"exit_kind": "nonzero_exit", "exit_code": 130, "owner_interrupted": True, "retry_status": "ready"}
+        self.event(task_id, "spawned", {"pid": 1})
+        self.event(task_id, "crashed", {"exit_kind": "nonzero_exit", "exit_code": 1, "retry_status": "ready"})
+        self.event(task_id, "spawned", {"pid": 2})
+        self.assertEqual(restarts(), [])  # a worker's own crash is not a restart
+        comments = self.on_issue()
+        self.event(task_id, "crashed", interrupted)
+        self.assertEqual(restarts(), [])  # nothing is carrying on yet
+        self.event(task_id, "spawned", {"pid": 3})
+        self.reconcile()
+        self.assertEqual(restarts(), [RESTARTED_NOTICE])
+        self.assertEqual((self.on_issue(), self.tasks()), (comments, [task_id]))
+        self.event(task_id, "crashed", interrupted)
+        self.event(task_id, "spawned", {"pid": 4})
+        self.assertEqual(len(restarts()), 2)  # each restart says it once
+        self.restarted(task_id, 3)
+        self.reconcile()
+        self.assertEqual(len(restarts()), 3)  # but several read in one pass say it once between them
+        # A Stop in Linear also ends a worker that way, but parks the task: delegating again says "Resumed" instead.
+        for kind, payload in (("blocked", {"reason": "Stopped by the user"}), ("crashed", interrupted), ("unblocked", {}), ("spawned", {"pid": 5})):
+            self.event(task_id, kind, payload)
+        self.assertEqual(len(restarts()), 3)
+
+    async def test_a_stop_pressed_before_the_restart_line_is_sent_has_the_last_word(self):
+        for held_by_a_retry in (False, True):  # or it waits behind the In Progress write, which Linear answered with a 503
+            with self.subTest(held_by_a_retry=held_by_a_retry):
+                await self.asyncSetUp()
+                down, send = [held_by_a_retry], self.bridge.api.transport
+
+                def transport(url, body, headers):
+                    if down[0] and "issueUpdate" in json.loads(body)["query"]:
+                        return 503, {}, json.dumps({"errors": [{"message": "service unavailable"}]}).encode()
+                    return send(url, body, headers)
+                self.bridge.api.transport = transport
+                await self.ingest(self.threadless())
+                task_id = self.assert_one_owner()
+                with self.board.conn() as conn:
+                    self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+                self.restarted(task_id, 1)
+                self.bridge.pump_kanban()  # one pass queues the line and In Progress
+                if held_by_a_retry:
+                    self.bridge.flush()
+                self.assertIn(RESTARTED_NOTICE, [row["payload"].get("content", {}).get("body") for row in self.bridge.store.pending()])
+                self.stop("session-1", "stop-1")
+                down[0], now = False, self.bridge.clock
+                for later in (0, 60, 3600):
+                    self.bridge.clock = lambda later=later: now() + later
+                    self.reconcile()
+                said = [body for _, body in self.activities("session-1")]
+                self.assertEqual((self.board.get(task_id).status, said.count(RESTARTED_NOTICE)), ("blocked", 0))
+                self.assertIn("Stopped", said[-1])
 
     async def test_a_technical_problem_that_repeats_still_goes_to_an_operator(self):
         task_id = await self.started()

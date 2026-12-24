@@ -475,7 +475,7 @@ class Store:
 
     def delegate_not_applied(self, row_id: str, *, started_before: bool | None,
                              attempt_id: str | None = None) -> bool:
-        """Only an affirmative HTTP rejection can undo this attempt's send marker."""
+        """Only an HTTP rejection, or an issue a cut-off send left untouched, can undo this attempt's send marker."""
         if started_before is not False:
             return False
         with self._tx() as db:
@@ -1373,6 +1373,8 @@ class Store:
                 "state IN ('pending','failed') AND json_extract(payload,'$.native_history')=1 "
                 "AND COALESCE(json_extract(payload,'$.ephemeral'),0)!=1 "
                 "AND json_type(payload,'$.applied') IS NULL AND json_extract(payload,'$.issue_id')=? "
+                # Its one try is over, or Linear or a guard refused it: it can neither be sent again nor land later.
+                f"AND NOT (state='failed' AND ({ADVISORY} OR kind='activity' AND json_extract(payload,'$.failure_kind')='rejected')) "
                 "AND ((kind='activity' AND json_extract(payload,'$.session_id')=?) OR "
                 "(kind='comment' AND json_extract(payload,'$.native_report_owner')=? "
                 "AND json_extract(payload,'$.native_issue_comment')=1 "

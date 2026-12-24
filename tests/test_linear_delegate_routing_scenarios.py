@@ -302,6 +302,50 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
         self.assertEqual(self.snapshot(), before)
 
+    def cut_off_mid_send(self):
+        """The gateway ends once the change is recorded as started, before the request reaches Linear."""
+        from hermes_fleet_linear_plugin.store import Store
+
+        class GatewayEnded(BaseException):
+            pass
+        self.link()
+        request, real = self.request(), self.bridge.api.transport
+        self.assertTrue(self.call(request)["ok"])
+
+        def transport(url, body, headers):
+            if b"mutation IssueUpdate" in body:
+                raise GatewayEnded
+            return real(url, body, headers)
+        with patch.object(self.bridge.api, "transport", transport), self.assertRaises(GatewayEnded):
+            self.bridge.flush(only_id=request["id"])
+        self.bridge.store = Store(self.bridge.store.path)
+        self.assertIs(self.bridge.store.outbox_row(request["id"])["payload"]["write_started"], True)
+        self.assertEqual((self.issue["delegate"]["id"], self.mutations()), (OTHER["id"], []))
+        return request
+
+    def test_a_delegate_change_cut_off_before_linear_got_it_is_sent_after_the_restart(self):
+        request = self.cut_off_mid_send()
+        self.assertEqual(self.bridge.flush(only_id=request["id"]), 1)
+        self.assertEqual((self.issue["delegate"]["id"], len(self.mutations())), (SELF, 1))
+        self.assertFalse(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
+    def test_a_cut_off_delegate_change_is_held_once_anything_on_the_issue_moved(self):
+        request = self.cut_off_mid_send()
+        self.fixture.clock.now += 5
+        self.remote.set_state("issue-1", "Todo")
+        self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
+        self.assertEqual((self.issue["delegate"]["id"], self.mutations()), (OTHER["id"], []))
+        self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
+    def test_an_overlapping_flush_does_not_repeat_a_delegate_change_that_went_unanswered(self):
+        request = self.cut_off_mid_send()
+        listed = [self.bridge.store.outbox_row(request["id"])]
+        self.bridge.store.retry(listed[0], self.bridge.clock(), "timed out")  # the other flush's own send, since this one listed it
+        with patch.object(self.bridge.store, "due", lambda now: [listed.pop()] if listed else []):
+            self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
+        self.assertEqual((self.issue["delegate"]["id"], self.mutations()), (OTHER["id"], []))
+        self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
     def test_changed_local_binding_after_inspection_refuses_without_native_effect(self):
         self.link()
         request = self.request()

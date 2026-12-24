@@ -15,6 +15,7 @@ import urllib.parse
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -609,6 +610,7 @@ NOTE_EMPTY = "This message had no text, so nothing was passed to the agent."
 NOTE_HELD = ("Your note couldn't be passed to the agent's work, so nothing changed. An operator needs to check the "
              "task on the agent's board.")
 RESUMED_NOTICE = "Resumed: the agent continues the stopped work on this issue; updates appear here."
+RESTARTED_NOTICE = "The agent was restarted and is carrying on with this work."
 # The one response that ends a session whose issue was closed in Linear and whose work ended here (Bridge._close_work).
 # A response, not a thought: Linear shows a session as active until a response, so a thought left it on "Thinking...".
 CLOSED_NOTICE = ("Closed in Linear ({state}): the agent stopped this work and archived its task unfinished. "
@@ -1601,6 +1603,7 @@ class Bridge:
         self._dirty: dict[str, float] = {}  # issue id -> earliest time its coalesced recheck may run
         self._rechecked_at: dict[str, float] = {}
         self._pump_authorized: dict[str, float] = {}  # issue id -> when its cached specialist-scope proof expires
+        self._sending = threading.local()  # .row: the queued write whose requester session is bound in this thread
         # (issue id, Agent Session id) of a session start in progress -> _decline answered it.
         self.session_notices: dict[tuple[str, str], bool] = {}
         diag.configure(agent=self.ingress_profile, profile=profile)
@@ -1725,6 +1728,13 @@ class Bridge:
         return getattr(self.api, "specialist_scope", None) is not None
     def _fence_scope_denial(self, issue_id: str, exc: LinearError) -> None:
         if self._specialist_scope_active() and issue_id and exc.authoritative_issue_id == issue_id:
+            row = getattr(self._sending, "row", None)
+            session = row and (row["payload"].get("requester_sessions") or {}).get(issue_id)
+            # The cause tells a refused session from a refused team or project, which always fences.
+            if (session and isinstance(exc.__cause__, LinearError) and
+                    session != ((self.store.get(issue_id) or {}).get("owner_ref") or session)):
+                row["former_session"] = True  # the work reports to another session now: only this write fails
+                return
             self._pump_authorized.pop(issue_id, None)
             self.store.fence_scope(issue_id, "permanent specialist authorization denial", at=self.clock())
             self._park_fenced(issue_id)
@@ -1785,8 +1795,11 @@ class Bridge:
     @contextmanager
     def _outbox_requester_scope(self, row):
         if (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session":
-            with self.api.requester_session(row["payload"].get("requester_sessions") or {},
-                    activity_id=row["payload"].get("requester_activities") or None): yield
+            prior, self._sending.row = getattr(self._sending, "row", None), row
+            try:
+                with self.api.requester_session(row["payload"].get("requester_sessions") or {},
+                        activity_id=row["payload"].get("requester_activities") or None): yield
+            finally: self._sending.row = prior
         else: yield
     def _authorize_outbox_effect(self, row: dict[str, Any]) -> bool:
         if not self._specialist_scope_active(): return True
@@ -2012,8 +2025,10 @@ class Bridge:
         Done as its only response), because a ``response`` would close it at once (HF-630). A
         session the work already reports to is never taken over while it may still be open, so
         the new session gets the answer as a response, which ends it; the owner session stays
-        open (HF-917 R1.1). Finished work, record_done and specialist
-        ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
+        open (HF-917 R1.1). Finished work and record_done get the plain answer. So does specialist
+        ``agent_session`` scope, whose owner session authorizes effects, unless this session resumes a Stop
+        or finds the work moving with its session ended: it may then take over, and its verified requester (any
+        allowed person) authorizes them. An old session that may still be open keeps the work even then.
         """
         if not row or (row.get("owner_ref") != session_id and (self._release_closed(row) or self._release_gone(row))):
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
@@ -2041,14 +2056,16 @@ class Bridge:
                   ((self._finished_notice(row) if status == "done" else None) or
                    _same_work_notice(status, created.get("origin") == "chat", recorded)) if created
                   else _existing_work_notice(status))
-        if (not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
-                or (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"):
+        ended = not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
+        resumed = not ended and not not_started and self._resume_stopped(event, issue_id, row)
+        owner = row.get("owner_ref") or ""
+        if (ended or not resumed and (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
+                # An earlier delivery of this request may have lifted the Stop and been cut off before the takeover.
+                and (not owner or status not in ("ready", "running", "review") or not self.store.session_answered(issue_id, owner))):
             self._decline(issue_id, session_id, notice, activity_id=session_id)
             return diag.evt("session.reuse", "applied", "assignment_echo", **fields) or True
-        resumed = not not_started and self._resume_stopped(event, issue_id, row)
         if resumed:
             status, notice = self.native_status(issue_id).get("status"), RESUMED_NOTICE
-        owner = row.get("owner_ref") or ""
         if not owner or self.store.session_answered(issue_id, owner):
             source = "chat" if created.get("origin") == "chat" else ""
             body = (RESUMED_NOTICE if resumed else NOT_STARTED[not_started] if not_started else
@@ -2113,7 +2130,8 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
-        # A Stop is never applied in the same second as a resume, so one pressed by then is spent.
+        # Board events keep whole seconds, so a resume ends every Stop up to the end of its own second. No Stop
+        # is lost: this rule is for a card parked again, and no worker asks a new question within a second of resuming.
         resumed = max((int(event.created_at) + 1 for event in events if event.kind in STOP_SUPERSEDERS), default=0)
         pressed = self.store.applied_stop(issue_id, task_id, park.id, max(park.created_at, resumed))
         if pressed is not None:
@@ -2136,7 +2154,7 @@ class Bridge:
         with self.api.requester_session(session_id, activity_id=activity) if scoped else nullcontext():
             return self._noted(issue_id, session_id, activity_id, body)
     def _noted(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
-        if not self.authorize_specialist_effect(issue_id):
+        if not self._require_effect(issue_id):  # one failed read is retried: False would make a mention a delegation
             return False
         with self.lock(issue_id):
             row = self.store.get(issue_id)
@@ -3219,7 +3237,13 @@ class Bridge:
             # Desired-state readback settles a lost response without another mutation.
             return diag.skip("already_delegate")
         if payload.get("write_started") is not False:
-            self._hold_terminal(row, "Prior delegate change is uncertain; inspect Linear before another mutation")
+            # The gateway ended mid-send (no attempt was recorded). An issue still exactly as it was read
+            # never got the change, so it is sent now; anything else is uncertain.
+            untouched = (not (self.store.outbox_row(row["id"]) or row)["attempts"] and  # read now: another flush may have sent it
+                         current.get("updatedAt") == payload.get("expected_updated_at") and
+                         (current.get("delegate") or {}).get("id") == payload.get("expected_delegate_id"))
+            if not (untouched and self.store.delegate_not_applied(row["id"], started_before=False)):
+                self._hold_terminal(row, "Prior delegate change is uncertain; inspect Linear before another mutation")
         try:
             self._delegate_preflight(payload)
         except LinearError as exc:
@@ -3846,6 +3870,15 @@ class Bridge:
             return None
         return next((event for event in reversed(adapter.history(task.id, 0))
                      if event.kind == "claimed" and getattr(event, "run_id", None) == task.current_run_id), None)
+    def _after_restart(self, issue_id: str, task_id: str, spawned) -> bool:
+        """This worker replaces one its gateway interrupted, almost always by a restart.
+
+        A Stop in Linear parks the task in between, so it does not count. Stopping the worker's own session does
+        count: the core records that the same way and starts the task again. A hard kill leaves no such record."""
+        before = [event for event in self._binding_adapter(issue_id).history(task_id, 0) if event.id < spawned.id]
+        gap = list(takewhile(lambda event: event.kind != "spawned", reversed(before)))
+        return (any(event.kind == "crashed" and native_event_payload(event).get("owner_interrupted") is True for event in gap)
+                and not any(event.kind in WAIT_LIFECYCLE for event in gap))
     def _task_event(self, row: dict[str, Any], event, task_status: str,
                     captured: dict[tuple[str, str], int]) -> None:
         payload, issue_id = native_event_payload(event), row["issue_id"]
@@ -3923,6 +3956,10 @@ class Bridge:
             # Started is said once per binding, as a session step only: In Progress already
             # shows the start, so the issue thread gets no "Started" comment.
             writes = [self._progress_activity(row, route, "Started", "Reading the ticket")]
+        elif (event.kind == "spawned" and task_status not in NATIVE_PROGRESS_SUPERSEDED and row.get("owner_ref")
+              and self._after_restart(issue_id, row["task_id"], event)):
+            writes = [message("thought", RESTARTED_NOTICE)]
+            writes[0][1]["native_progress"] = True  # dropped unsent once a Stop or another restart overtakes it
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
             writes = self._step(row, route, payload.get("note"), int(event.created_at))
         elif event.kind == "commented" and (
@@ -4733,9 +4770,11 @@ class Bridge:
                             continue
                         payload = row["payload"]
                         missing = ((getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
-                                   and any(not (payload.get("requester_sessions") or {}).get(issue_id)
+                                   and any(row.get("former_session") or not (payload.get("requester_sessions") or {}).get(issue_id)
                                            for issue_id in self._outbox_scope_issue_ids(row)))
-                        reason = ("Missing persisted requester-session authority; operator reconciliation required"
+                        reason = ("Its Agent Session is no longer allowed and the work reports to another one; not sent"
+                                  if row.get("former_session") else
+                                  "Missing persisted requester-session authority; operator reconciliation required"
                                   if missing else "Specialist authorization unavailable or revoked; no write attempted")
                         checks = int(payload.get("authorization_checks", 0)) + 1
                         self.store.rewrite(row["id"], {**payload, "authorization_error": reason,
@@ -5008,7 +5047,11 @@ class Bridge:
                 self._hold_terminal(row, "Persisted status receipt no longer matches its reporting scope")
             return True  # The atomic mutation response already proves this effect; never send it again.
         self._require_outbox_native_scope(row)
-        if self._obsolete_native_progress(row):
+        # A question whose send was cut off or went unanswered is sent again under its own id, which Linear takes only
+        # once. Late, first or again, it is not asked when the work has moved on, been stopped, closed or handed over.
+        if self._obsolete_native_progress(row) or (kind == "activity" and payload.get("native_history") is True and (
+                attempted_progress or payload["content"]["type"] == "elicitation") and not presence.current(
+                    self, {**payload, "event_id": payload.get("native_history_event_id") or -1}, self.store.get(payload["issue_id"]))):
             return diag.because("obsolete_progress")
         if kind == "status":
             if payload.get("write_started") or (row["attempts"] and "write_started" not in payload):
@@ -5115,8 +5158,6 @@ class Bridge:
                 payload["issue_id"], payload["expected_description"], payload["body"]))
             return True
         elif kind == "activity":
-            if payload.get("native_history") is True and attempted_progress:
-                raise LinearError("Attempted native history activity requires exact delivery reconciliation", retryable=False)
             self._mutate_outbox(row["id"], lambda: self.api.create_activity(
                 row["id"], payload["session_id"], payload["content"], issue_id=payload["issue_id"],
                 # A step is queued as optional work, like any ephemeral line, but stays in the session.

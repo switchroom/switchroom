@@ -99,9 +99,11 @@ with adoption; attempted or uncertain provider identities retain their original 
 Native event capture verifies that its selected reporting owner is still current before
 advancing the reporting cursor. A
 session the work already reports to is never replaced while it may still be open (it must
-have had its final response); the new one only gets a thought. Finished work, `record_done`
-and `requester_basis: agent_session` scope (whose owner session authorizes effects) keep the
-plain response. Work that never gets a session keeps reporting as issue comments. Linear status comes from native execution (In Progress once a worker
+have had its final response); the new one only gets a thought. Finished work and `record_done`
+keep the plain response. So does `requester_basis: agent_session` scope, whose owner session
+authorizes effects, unless that session has ended and the new one lifts a Stop or finds the work
+moving again: any allowed person may take over this way, and their session authorizes effects
+from then on. Work that never gets a session keeps reporting as issue comments. Linear status comes from native execution (In Progress once a worker
 claims it). The asking chat is a native notify subscriber built like core `kanban_create`
 auto-subscribe from host-captured context, with the same key and the same stock `notify+wake`
 delivery: core's notifier posts its instant task notice in the chat's thread and then wakes
@@ -338,7 +340,10 @@ old scope or new post-Done native comment grants no such permission; explicitly 
 chat comments retain their separate content path.
 Attempted or legacy history keeps its original delivery boundary and UUID. These history
 writes never justify a later issue-version overwrite. Agent Session activities retain their
-existing advisory contract; unknown activity delivery requires inspection, not replay.
+existing advisory contract: a progress line that fails gets no second try (one cut off by a gateway stop
+may go again under its own id), and a lost one does not hold back the closing reply. A question
+is sent again under the same id, which Linear accepts once, unless the work has moved on, been
+stopped, closed or handed over. One Linear refuses does not hold back the closing reply either.
 If the entire outcome really is already complete, the agent can add `reconcile_complete: true`
 to that guarded outcome replacement after inspecting acceptance and evidence. The same UUID
 durably queues only its verified completion through the existing outbox, without another
@@ -366,7 +371,8 @@ because Linear offers no remote compare-and-swap for this update.
 
 Routing requests use the existing outbox and retain their UUID and preimage across restart.
 Reuse the exact request after a lost response: fresh desired-state readback can settle it
-without another mutation. A different remote delegate after an uncertain attempt holds the
+without another mutation. A send cut off by a gateway stop is made again only while the issue is
+exactly as it was read. A different remote delegate after an uncertain attempt holds the
 request for the existing `hermes linear status` / `resolve` workflow. It never resends blindly
 or clears an earlier uncertain effect. A newer request cannot bypass that hold.
 
@@ -773,7 +779,11 @@ hermes linear resolve <row> applied|not_applied --evidence "verified remote outc
 
 Resolution records inspected evidence; it does not mutate Linear. A parked
 delivery is listed with its attempts and stays as it is: once the cause
-is fixed, a person delegates the issue (or sends the message) again. A refusal to start is a final answer, so its delivery
+is fixed, a person delegates the issue (or sends the message) again. It stops needing an operator, and counts
+as history, 7 days after it arrived, or earlier once anything the same person sent later on that issue was handled.
+That can be a plain reply that started no work: only the alert goes quiet, so delegate the issue again if the work
+is still wanted. A parked Stop is outdated only by another Stop or a new session. A write that failed unsent is no
+longer listed one by one after 7 days, only counted; one held for a reason stays listed. A refusal to start is a final answer, so its delivery
 is consumed and a retried delivery never posts the same refusal twice. Do not infer cancellation or
 successful completion from a workflow label, an old comment or a lost response.
 
@@ -833,6 +843,8 @@ webhook never posts it twice. Then:
   Stop came first. The session gets that one plain answer, the delivery is consumed, and
   nothing is retried. A redelivery of the same session is answered once (`same_session`); an
   issue held for an operator (`scope_fenced`) gets no effect at all until it is resolved.
+  A message still queued for a session that is no longer allowed fails alone, without holding
+  the issue, once the work reports to another session.
 - An operator decision is needed (several tasks point at the issue, another agent's task, a
   different definition of done, an unclear earlier creation): the session gets that one plain
   answer and the delivery stays pending like an undecided start (below), so an operator's
