@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,9 +59,22 @@ class CodexApprovalsTests(unittest.TestCase):
         self.assertEqual(config, {"approvals_reviewer": "user"})
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         install = dockerfile.index("COPY --chmod=0444 docker/codex/config.toml /etc/codex/config.toml\n")
-        check = dockerfile.index("RUN python3 /opt/hermes-fleet/bin/verify-codex-approvals.py\n")
+        check = dockerfile.index("RUN runuser -u hermes -- python3 /opt/hermes-fleet/bin/verify-codex-approvals.py\n")
         self.assertLess(dockerfile.index("ln -s /opt/coding-clis/node_modules/.bin/codex /usr/local/bin/codex"), install)
         self.assertLess(install, check)
+
+    def test_a_copy_without_x_never_creates_its_directory(self) -> None:
+        """COPY --chmod=0444 made /etc/codex 0444 too, which locked every non-root user out of it."""
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        copies = [m for m in re.finditer(r"^COPY .*--chmod=0?([0-7]{3})\b.* (/\S+)$", dockerfile, re.M) if not int(m[1], 8) & 0o001]
+        self.assertTrue(copies)
+        for copy in copies:
+            with self.subTest(copy[2]):
+                self.assertIn(f"RUN install -d -m 0755 {Path(copy[2]).parent}\n", dockerfile[:copy.start()])
+
+    def test_both_image_gates_check_the_finished_image_as_the_agents_user(self) -> None:
+        workflow = (ROOT / ".github/workflows/fleet-image.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count('--user 1000:1000 --entrypoint python3 "$TEST_IMAGE" /opt/hermes-fleet/bin/verify-codex-approvals.py\n'), 2)
 
 
 if __name__ == "__main__":

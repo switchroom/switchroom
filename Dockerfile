@@ -265,9 +265,12 @@ RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no
 ENV CLAUDE_CODE_EXECUTABLE=/opt/coding-clis/node_modules/.bin/claude
 # Codex must not let a model approve its own request to leave the workspace-write sandbox (its default
 # since 0.180.0). The check asks the bundled binary, so a later release that changes this fails the bake.
+# COPY gives a directory it creates the file's mode, and one without x locks out the agents' user: Codex
+# then refuses to load any config. So the directory comes first, and the check runs as that user.
+RUN install -d -m 0755 /etc/codex
 COPY --chmod=0444 docker/codex/config.toml /etc/codex/config.toml
 COPY --chmod=0755 scripts/verify-codex-approvals.py /opt/hermes-fleet/bin/verify-codex-approvals.py
-RUN python3 /opt/hermes-fleet/bin/verify-codex-approvals.py
+RUN runuser -u hermes -- python3 /opt/hermes-fleet/bin/verify-codex-approvals.py
 COPY --chmod=0755 scripts/claude-acp-subscription /usr/local/bin/hermes-claude-acp-subscription
 COPY --chmod=0755 scripts/tooling-policy-hook /opt/hermes/bin/tooling-policy-hook
 # Per-profile tool lock reconcile (plan/apply/verify/audit), used by the persistent-agent-tools skill.

@@ -104,7 +104,7 @@ This workflow performs **no production deployment**. It does not modify profile 
 
 ## Codex approvals
 
-Since 0.180.0 Codex picks an automatic reviewer for `workspace-write` sessions on the OpenAI provider, so a model can approve a command that asks to leave the sandbox. The image sets `approvals_reviewer = "user"` in `/etc/codex/config.toml`, which keeps the earlier behaviour: `codex exec` refuses such a request. A profile's own `config.toml` or a command flag still overrides it. `scripts/verify-codex-approvals.py` asks the bundled binary during the bake and fails it if a workspace-write thread resolves to any other reviewer.
+Since 0.180.0 Codex picks an automatic reviewer for `workspace-write` sessions on the OpenAI provider, so a model can approve a command that asks to leave the sandbox. The image sets `approvals_reviewer = "user"` in `/etc/codex/config.toml`, which keeps the earlier behaviour: `codex exec` refuses such a request. A profile's own `config.toml` or a command flag still overrides it. `scripts/verify-codex-approvals.py` asks the bundled binary during the bake, as the agents' user, and fails it if a workspace-write thread resolves to any other reviewer. To run it in a live agent, use `docker exec -u 1000`: as root it would miss a config folder that agents cannot open.
 
 ## Claude ACP compatibility
 
