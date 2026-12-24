@@ -775,7 +775,11 @@ hermes linear resolve <row> applied|not_applied --evidence "verified remote outc
 
 Resolution records inspected evidence; it does not mutate Linear. A parked
 delivery is listed with its attempts and stays as it is: once the cause
-is fixed, a person delegates the issue (or sends the message) again. A refusal to start is a final answer, so its delivery
+is fixed, a person delegates the issue (or sends the message) again. It stops needing an operator, and counts
+as history, 7 days after it arrived, or earlier once anything the same person sent later on that issue was handled.
+That can be a plain reply that started no work: only the alert goes quiet, so delegate the issue again if the work
+is still wanted. A parked Stop is outdated only by another Stop or a new session. A write that failed unsent is no
+longer listed one by one after 7 days, only counted; one held for a reason stays listed. A refusal to start is a final answer, so its delivery
 is consumed and a retried delivery never posts the same refusal twice. Do not infer cancellation or
 successful completion from a workflow label, an old comment or a lost response.
 
