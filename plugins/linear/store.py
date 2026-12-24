@@ -1373,7 +1373,8 @@ class Store:
                 "state IN ('pending','failed') AND json_extract(payload,'$.native_history')=1 "
                 "AND COALESCE(json_extract(payload,'$.ephemeral'),0)!=1 "
                 "AND json_type(payload,'$.applied') IS NULL AND json_extract(payload,'$.issue_id')=? "
-                f"AND NOT (state='failed' AND {ADVISORY}) "  # its one try is over: it can neither be sent nor land later
+                # Its one try is over, or Linear or a guard refused it: it can neither be sent again nor land later.
+                f"AND NOT (state='failed' AND ({ADVISORY} OR kind='activity' AND json_extract(payload,'$.failure_kind')='rejected')) "
                 "AND ((kind='activity' AND json_extract(payload,'$.session_id')=?) OR "
                 "(kind='comment' AND json_extract(payload,'$.native_report_owner')=? "
                 "AND json_extract(payload,'$.native_issue_comment')=1 "

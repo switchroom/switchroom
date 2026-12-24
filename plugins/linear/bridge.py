@@ -3239,7 +3239,8 @@ class Bridge:
         if payload.get("write_started") is not False:
             # The gateway ended mid-send (no attempt was recorded). An issue still exactly as it was read
             # never got the change, so it is sent now; anything else is uncertain.
-            untouched = (not row["attempts"] and current.get("updatedAt") == payload.get("expected_updated_at") and
+            untouched = (not (self.store.outbox_row(row["id"]) or row)["attempts"] and  # read now: another flush may have sent it
+                         current.get("updatedAt") == payload.get("expected_updated_at") and
                          (current.get("delegate") or {}).get("id") == payload.get("expected_delegate_id"))
             if not (untouched and self.store.delegate_not_applied(row["id"], started_before=False)):
                 self._hold_terminal(row, "Prior delegate change is uncertain; inspect Linear before another mutation")
@@ -5018,9 +5019,6 @@ class Bridge:
             return bool(states)  # A new lifecycle comment needs its actual producing event.
         # A phase can leave and return to the same status, including review -> implementation.
         # Only unattempted generated progress is coalesced; authored checkpoints keep history.
-        return self._overtaken(payload)
-    def _overtaken(self, payload: dict[str, Any]) -> bool:
-        source = payload.get("native_history_event_id") or 0
         return any(event.id > source and event.kind in NATIVE_PHASE_EVENTS
                    for event in self._binding_adapter(payload["issue_id"]).history(payload["task_id"], source))
     def _send(self, row: dict[str, Any]) -> bool:
@@ -5049,10 +5047,11 @@ class Bridge:
                 self._hold_terminal(row, "Persisted status receipt no longer matches its reporting scope")
             return True  # The atomic mutation response already proves this effect; never send it again.
         self._require_outbox_native_scope(row)
-        # A question whose send was cut off or went unanswered is sent again under its own id, which Linear takes
-        # only once; landed or not, one the work has moved past is not asked late.
-        if self._obsolete_native_progress(row) or (kind == "activity" and payload.get("native_history") is True
-                                                   and attempted_progress and self._overtaken(payload)):
+        # A question whose send was cut off or went unanswered is sent again under its own id, which Linear takes only
+        # once. Late, first or again, it is not asked when the work has moved on, been stopped, closed or handed over.
+        if self._obsolete_native_progress(row) or (kind == "activity" and payload.get("native_history") is True and (
+                attempted_progress or payload["content"]["type"] == "elicitation") and not presence.current(
+                    self, {**payload, "event_id": payload.get("native_history_event_id") or -1}, self.store.get(payload["issue_id"]))):
             return diag.because("obsolete_progress")
         if kind == "status":
             if payload.get("write_started") or (row["attempts"] and "write_started" not in payload):

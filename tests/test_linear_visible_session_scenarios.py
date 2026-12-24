@@ -168,6 +168,51 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.finish(task_id)
         self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
 
+    async def test_a_late_question_is_not_asked_after_a_stop_a_close_or_a_handover(self):
+        """The person's word is the last one in the session: no "reply here and the agent continues" below it."""
+        def stop():
+            self.stop("session-1", "stop-1")
+
+        def close():
+            self.authority.issues[ISSUE]["state"] = {"id": "canceled", "name": "Canceled", "type": "canceled"}
+
+        def hand_over():
+            self.authority.issues[ISSUE]["delegate"] = {"id": "another-agent"}
+        for between, sent in ((stop, "lost"), (stop, "landed"), (stop, "not yet"), (close, "lost"), (hand_over, "lost")):
+            with self.subTest(between=between.__name__, sent=sent):
+                await self.asyncSetUp()
+                task_id = await self.started()
+                if sent == "not yet":  # its first send still waits for something else
+                    with self.board.conn() as conn:
+                        kb.block_task(conn, task_id, reason="Which colour?", kind="needs_input")
+                    self.bridge.pump_kanban()
+                    [question] = [row for row in self.bridge.store.pending() if row["kind"] == "activity"]
+                    self.bridge.store.defer_guarded(question["id"], self.bridge.clock())
+                else:
+                    with self.failing_once("Which colour?", land=sent == "landed"):
+                        self.block(task_id, "Which colour?")
+                between()
+                before = self.shown()
+                self.later(61)
+                self.reconcile()
+                self.assertEqual((self.shown(), self.bridge.store.pending()), (before, []))
+                self.assertEqual(before[-1][1].startswith("Stopped."), between is stop)
+                self.assertEqual(self.board.get(task_id).status, "blocked")
+
+    async def test_a_question_linear_refuses_does_not_hold_back_the_closing_reply(self):
+        real = self.authority.transport
+
+        def refused(url, body, headers):
+            if b"agentActivityCreate" in body and b"Which colour?" in body:
+                return 200, {}, b'{"errors": [{"message": "Invalid input", "extensions": {"code": "INVALID_INPUT"}}]}'
+            return real(url, body, headers)
+        task_id = await self.started()
+        with patch.object(self.bridge.api, "transport", refused):
+            self.block(task_id, "Which colour?")
+        await self.ingest(self.prompt("session-1", "answer-1", "Blue."))
+        self.finish(task_id)
+        self.assertEqual((self.shown()[-1][0], self.bridge.store.pending()), ("response", []))
+
     async def test_a_lost_progress_line_does_not_hold_back_the_closing_reply(self):
         await self.ingest(self.threadless())
         task_id = self.assert_one_owner()

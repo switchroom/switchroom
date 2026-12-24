@@ -337,6 +337,15 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertEqual((self.issue["delegate"]["id"], self.mutations()), (OTHER["id"], []))
         self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
 
+    def test_an_overlapping_flush_does_not_repeat_a_delegate_change_that_went_unanswered(self):
+        request = self.cut_off_mid_send()
+        listed = [self.bridge.store.outbox_row(request["id"])]
+        self.bridge.store.retry(listed[0], self.bridge.clock(), "timed out")  # the other flush's own send, since this one listed it
+        with patch.object(self.bridge.store, "due", lambda now: [listed.pop()] if listed else []):
+            self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
+        self.assertEqual((self.issue["delegate"]["id"], self.mutations()), (OTHER["id"], []))
+        self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
     def test_changed_local_binding_after_inspection_refuses_without_native_effect(self):
         self.link()
         request = self.request()

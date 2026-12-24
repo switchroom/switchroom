@@ -340,8 +340,10 @@ old scope or new post-Done native comment grants no such permission; explicitly 
 chat comments retain their separate content path.
 Attempted or legacy history keeps its original delivery boundary and UUID. These history
 writes never justify a later issue-version overwrite. Agent Session activities retain their
-existing advisory contract: a progress line gets one try, and a lost one does not hold back the closing reply. A question
-is sent again under the same id, which Linear accepts once, unless the work has moved on.
+existing advisory contract: a progress line that fails gets no second try (one cut off by a gateway stop
+may go again under its own id), and a lost one does not hold back the closing reply. A question
+is sent again under the same id, which Linear accepts once, unless the work has moved on, been
+stopped, closed or handed over. One Linear refuses does not hold back the closing reply either.
 If the entire outcome really is already complete, the agent can add `reconcile_complete: true`
 to that guarded outcome replacement after inspecting acceptance and evidence. The same UUID
 durably queues only its verified completion through the existing outbox, without another
