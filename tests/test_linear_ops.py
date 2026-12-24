@@ -123,6 +123,73 @@ class LinearOperatorTests(unittest.TestCase):
         with closing(sqlite3.connect(self.inbox)) as db:
             self.assertEqual(db.execute("SELECT status, attempts FROM deliveries").fetchone(), ("failed", 104))
 
+    def inbox_row(self, delivery, *, at, status="failed", person="user-1", issue="issue-2", action="created", signal=None, kind="AgentSessionEvent"):
+        event = {"type": kind, "action": action, "agentSession": {"id": "s", "creatorId": "user-1", "issue": {"id": issue}}}
+        if action == "prompted":
+            event["agentActivity"] = {"id": delivery, "userId": person, **({"signal": signal} if signal else {})}
+        else:
+            event["agentSession"]["creatorId"] = person
+        route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
+        IngressStore(self.inbox).enqueue(route, delivery, json.dumps(event).encode())
+        with closing(sqlite3.connect(self.inbox)) as db, db:
+            db.execute("UPDATE deliveries SET status = ?, attempts = 9, received_at = ? WHERE delivery_id = ?", (status, at, delivery))
+
+    def parked(self, ref="parked-1", now=2000):
+        """(needs someone, why, next step) of one parked delivery; the inbox itself never changes."""
+        item = next(i for i in ops.stuck(self.state, self.inbox, "default", now=now) if i["ref"] == ref)
+        with closing(sqlite3.connect(self.inbox)) as db:
+            self.assertEqual(db.execute("SELECT status FROM deliveries WHERE delivery_id = ?", (ref,)).fetchone(), ("failed",))
+        return item["act"], item["why"], item["action"]
+
+    def test_a_parked_delivery_stops_needing_someone_after_seven_days(self):
+        self.inbox_row("parked-1", at=1000)
+        self.assertTrue(self.parked(now=1000 + ops.AGE_LIMIT - 1)[0])
+        act, why, action = self.parked(now=1000 + ops.AGE_LIMIT)
+        self.assertEqual((act, action), (False, ops.NOTHING))
+        self.assertIn("more than 7 days ago", why)
+        code, text = self.cli("status")  # the real clock: decades later
+        self.assertEqual(code, 0, text)
+        self.assertIn("1 retained record(s), no action needed", text)
+        self.assertIn("parked-1", self.cli("status", "--all")[1])
+
+    def test_an_unreadable_parked_delivery_ages_out_too(self):
+        route = Route("default", "default", "/webhook/default", self.home / "unused", self.inbox)
+        IngressStore(self.inbox).enqueue(route, "parked-1", b"[]")
+        with closing(sqlite3.connect(self.inbox)) as db, db:
+            db.execute("UPDATE deliveries SET status = 'failed', attempts = 9, received_at = 1000")
+        self.assertTrue(self.parked()[0])
+        self.assertFalse(self.parked(now=1000 + ops.AGE_LIMIT)[0])
+
+    def test_a_later_handled_request_by_the_same_person_settles_a_parked_one(self):
+        self.inbox_row("parked-1", at=1000)
+        for name, fields in {"earlier": {"at": 900}, "still waiting": {"at": 1100, "status": "pending"},
+                             "another issue": {"at": 1100, "issue": "issue-3"}, "someone else": {"at": 1100, "person": "user-2"},
+                             "an edit of the issue": {"at": 1100, "kind": "Issue"}}.items():
+            with self.subTest(name):
+                self.inbox_row(name, **{"status": "imported", **fields})
+                self.assertTrue(self.parked()[0])
+        self.inbox_row("again", at=1200, status="imported")
+        act, why, _ = self.parked()
+        self.assertFalse(act)
+        self.assertIn("a later request was handled", why)
+
+    def test_a_parked_stop_asks_for_stop_again_and_a_plain_reply_does_not_settle_it(self):
+        self.inbox_row("parked-1", at=1000, action="prompted", signal="stop")
+        self.assertIn("press Stop again", self.parked()[2])
+        self.assertNotIn("delegate", self.parked()[2])
+        self.inbox_row("reply", at=1100, status="imported", action="prompted")
+        self.assertTrue(self.parked()[0])
+        self.inbox_row("stop-2", at=1200, status="imported", action="prompted", signal="stop")
+        self.assertFalse(self.parked()[0])
+
+    def test_a_delivery_dismissed_by_the_previous_version_stays_dismissed(self):
+        self.inbox_row("parked-1", at=1000)
+        with closing(sqlite3.connect(self.state)) as db, db:  # what `hermes linear dismiss` recorded
+            db.execute("INSERT INTO metadata (key, value) VALUES ('dismissed-delivery:default:parked-1', '{}')")
+        act, why, action = self.parked()
+        self.assertEqual((act, action), (False, ops.NOTHING))
+        self.assertIn("dismissed by an operator", why)
+
     def delegate(self, issue, target, *, state, receipt=False):
         self.store.bind_native(issue, f"native-{issue}", "default", "default", at=0)
         row = self.store.enqueue("delegate", {"id": str(uuid.uuid4()), "issue_id": issue, "content_action": True,

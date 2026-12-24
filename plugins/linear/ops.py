@@ -6,12 +6,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
-from . import waits
+from . import senders, waits
 from .store import Store, advisory
 
 RESOLVE = "Check the issue in Linear, then: hermes linear resolve {id} applied|not_applied --evidence \"<what you saw>\""
-PARKED = ("The gateway log names the cause; fix it first. If the work is still wanted, delegate the issue again "
-          "(or send the message again) in Linear.")
+PARKED = "The gateway log names the cause; fix it first. If "
+PARKED_REQUEST = PARKED + "the work is still wanted, delegate the issue again (or send the message again) in Linear."
+PARKED_STOP = PARKED + "the work should still stop, press Stop again in Linear."
 def held(write: dict[str, str], cause: str = "") -> str:
     return (f"An earlier {write['kind']} write ({write['id']}) may or may not have reached Linear{f' ({cause})' if cause else ''}; "
             "it holds this issue until reconciled. " + RESOLVE.format(id=write["id"]) + ".")
@@ -162,6 +163,29 @@ def _parks(db: sqlite3.Connection, boards: Callable[[str], Path | None], now: fl
                     why += " (no Linear issue)"
                 add(issue, ref, since, why, STUCK_PARK if late else "Resumes by itself when that is done.", late)
 
+def _event(payload: Any) -> tuple[dict[str, Any], str, bool]:
+    """(event, issue ID, whether it is a Stop) of one inbox row; empty when its body is unreadable."""
+    try:
+        event = json.loads(payload)
+        issue = ((event.get("agentSession") or {}).get("issue") or {}).get("id") or (event.get("data") or {}).get("id") or ""
+        return event, issue, (event.get("agentActivity") or {}).get("signal") == "stop"
+    except (ValueError, TypeError, AttributeError):
+        return {}, "", False
+
+def _asked_again(db: sqlite3.Connection, profile: str, parked: sqlite3.Row) -> bool:
+    """The same person's later request on this issue was handled. Only a Stop or a new session outdates a Stop."""
+    event, issue, stop = _event(parked["payload"])
+    person = issue and event.get("type") == "AgentSessionEvent" and senders.sender(event)
+    if not person:
+        return False
+    for row in _rows(db, "SELECT payload FROM deliveries WHERE profile = ? AND status = 'imported' AND received_at > ? "
+                         "AND instr(CAST(payload AS TEXT), ?)", profile, parked["received_at"], issue):
+        later, same, stopped = _event(row["payload"])
+        if (later.get("type") == "AgentSessionEvent" and same == issue and senders.sender(later) == person
+                and (not stop or stopped or later.get("action") == "created")):
+            return True
+    return False
+
 def stuck(state: Path, ingress: Path, profile: str, now: float | None = None, *,
           boards: Callable[[str], Path | None] | None = None,
           board_names: Callable[[], list[str]] | None = None) -> list[dict[str, Any]]:
@@ -171,12 +195,13 @@ def stuck(state: Path, ingress: Path, profile: str, now: float | None = None, *,
 def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
           boards: Callable[[str], Path | None] | None = None,
           board_names: Callable[[], list[str]] | None = None) -> tuple[list[dict[str, Any]], int]:
-    now, items, aged = time.time() if now is None else now, [], 0
+    now, items, aged, dismissed = time.time() if now is None else now, [], 0, set()
     def add(issue: str, ref: str, since: float, why: str, action: str, act: bool = False) -> None:
         items.append({"issue": issue or "-", "ref": ref, "age_s": max(0, int(now - since)), "why": why,
                       "action": action, "act": act})
     if state.is_file():
         with closing(_read(state)) as db:
+            dismissed = {row["key"] for row in _rows(db, "SELECT key FROM metadata WHERE key LIKE 'dismissed-delivery:%'")}
             has_holds = any(row["name"] == "hold_reason" for row in _rows(db, "PRAGMA table_info(outbox)"))
             rows = _rows(db, "SELECT rowid AS seq, * FROM outbox WHERE state != 'sent' ORDER BY rowid")
             # The newest delegate this app verifiably set on each issue (a receipt or a matching readback).
@@ -239,18 +264,19 @@ def _scan(state: Path, ingress: Path, profile: str, now: float | None = None, *,
                 _parks(db, boards, now, add, board_names, profile)
     if ingress.is_file():
         with closing(_read(ingress)) as db:
-            for row in _rows(db, "SELECT delivery_id, payload, received_at, status, attempts FROM deliveries WHERE "
+            for row in _rows(db, "SELECT logical_agent, delivery_id, payload, received_at, status, attempts FROM deliveries WHERE "
                              "profile = ? AND (status = 'failed' OR (status = 'pending' AND attempts > 0)) "
                              "ORDER BY received_at", profile):
-                try:
-                    event = json.loads(row["payload"])
-                    issue = ((event.get("agentSession") or {}).get("issue") or {}).get("id") or (event.get("data") or {}).get("id")
-                except (ValueError, TypeError, AttributeError):
-                    issue = ""
-                parked = row["status"] == "failed"
-                add(issue or "", row["delivery_id"], row["received_at"],
-                    f"Linear delivery {'parked' if parked else 'retrying'} after {row['attempts']} failed attempt(s)",
-                    PARKED if parked else "Backing off; a restart retries it at once.", parked)
+                _, issue, stop = _event(row["payload"])
+                parked, why = row["status"] == "failed", ""
+                if parked:  # nothing takes a parked row out of the inbox: it stops needing someone here
+                    why = ("dismissed by an operator" if f"dismissed-delivery:{row['logical_agent']}:{row['delivery_id']}" in dismissed else
+                           "more than 7 days ago" if now - row["received_at"] >= AGE_LIMIT else
+                           "a later request was handled" if _asked_again(db, profile, row) else "")
+                add(issue, row["delivery_id"], row["received_at"],
+                    f"Linear delivery {'parked' if parked else 'retrying'} after {row['attempts']} failed attempt(s)" + (f"; {why}" if why else ""),
+                    NOTHING if why else (PARKED_STOP if stop else PARKED_REQUEST) if parked else
+                    "Backing off; a restart retries it at once.", parked and not why)
     return sorted(items, key=lambda item: -item["age_s"]), aged
 
 def report(items: list[dict[str, Any]], *, show_all: bool = False, aged: int = 0) -> str:
