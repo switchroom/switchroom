@@ -2014,8 +2014,10 @@ class Bridge:
         Done as its only response), because a ``response`` would close it at once (HF-630). A
         session the work already reports to is never taken over while it may still be open, so
         the new session gets the answer as a response, which ends it; the owner session stays
-        open (HF-917 R1.1). Finished work, record_done and specialist
-        ``agent_session`` scope (whose owner session authorizes effects) get the plain answer.
+        open (HF-917 R1.1). Finished work and record_done get the plain answer. So does specialist
+        ``agent_session`` scope, whose owner session authorizes effects, unless this session resumes a Stop
+        or finds the work moving with its session ended: it may then take over, and its verified requester (any
+        allowed person) authorizes them. An old session that may still be open keeps the work even then.
         """
         if not row or (row.get("owner_ref") != session_id and (self._release_closed(row) or self._release_gone(row))):
             return diag.decision("session.start", self._start(event, issue, session_id, event_ms(event), f"linear:{issue['id']}",
@@ -2043,14 +2045,16 @@ class Bridge:
                   ((self._finished_notice(row) if status == "done" else None) or
                    _same_work_notice(status, created.get("origin") == "chat", recorded)) if created
                   else _existing_work_notice(status))
-        if (not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
-                or (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"):
+        ended = not task.get("linked") or (status in ("done", "archived") and not closing) or recorded
+        resumed = not ended and not not_started and self._resume_stopped(event, issue_id, row)
+        owner = row.get("owner_ref") or ""
+        if (ended or not resumed and (getattr(self.api, "specialist_scope", None) or {}).get("requester_basis") == "agent_session"
+                # An earlier delivery of this request may have lifted the Stop and been cut off before the takeover.
+                and (not owner or status not in ("ready", "running", "review") or not self.store.session_answered(issue_id, owner))):
             self._decline(issue_id, session_id, notice, activity_id=session_id)
             return diag.evt("session.reuse", "applied", "assignment_echo", **fields) or True
-        resumed = not not_started and self._resume_stopped(event, issue_id, row)
         if resumed:
             status, notice = self.native_status(issue_id).get("status"), RESUMED_NOTICE
-        owner = row.get("owner_ref") or ""
         if not owner or self.store.session_answered(issue_id, owner):
             source = "chat" if created.get("origin") == "chat" else ""
             body = (RESUMED_NOTICE if resumed else NOT_STARTED[not_started] if not_started else
@@ -2139,7 +2143,7 @@ class Bridge:
         with self.api.requester_session(session_id, activity_id=activity) if scoped else nullcontext():
             return self._noted(issue_id, session_id, activity_id, body)
     def _noted(self, issue_id: str, session_id: str, activity_id: str, body: str) -> bool:
-        if not self.authorize_specialist_effect(issue_id):
+        if not self._require_effect(issue_id):  # one failed read is retried: False would make a mention a delegation
             return False
         with self.lock(issue_id):
             row = self.store.get(issue_id)
