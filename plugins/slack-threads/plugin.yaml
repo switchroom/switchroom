@@ -1,6 +1,6 @@
 name: slack-threads
 kind: standalone
-version: 0.2.0
+version: 0.2.1
 description: "Slack thread hygiene on stock Hermes: drop the message_changed events Slack re-emits for a thread parent when a reply lands (so an old thread root is never answered again after a restart), and optionally keep @-mention gating for thread replies outside the channels where the agent follows its own threads (plugins.config.slack-threads.thread_participation_channels)."
 author: Hermes Fleet Contributors
 provides_hooks:
