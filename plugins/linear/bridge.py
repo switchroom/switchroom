@@ -2114,7 +2114,7 @@ class Bridge:
                          and str(native_event_payload(event).get("author") or "") in stops), None)
             if stop is not None:
                 return "stop", stop
-        pressed = self.store.applied_stop(issue_id, task_id, park.id)
+        pressed = self.store.applied_stop(issue_id, task_id, park)
         if pressed is not None:
             return "stop", SimpleNamespace(id=park.id, created_at=pressed)
         question = (park.kind in ("blocked", "block_loop_detected") and not reason.startswith(OWN) and reason != "initial_status"
