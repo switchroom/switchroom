@@ -11,14 +11,27 @@ Imports inside functions (lazy, optional seams) are not load-time requirements
 and are ignored. Optional provider hooks the plugin defines (``on_profile_*``,
 ``read_config_fields``) are called by core only when present, so they need no
 check here.
+
+It also fails when ``honcho_conclude``, the tool that deletes memories, changes
+its name or arguments. Deployments that ask a person before a memory is deleted
+match on those names in ``approvals.tools``; after a rename the rule matches
+nothing and deletions go through unasked.
 """
 from __future__ import annotations
 
 import ast
+import runpy
 import sys
 from pathlib import Path
 
 CORE_ROOTS = ("agent", "hermes_cli", "tools", "hermes_constants", "hermes_state_common")
+
+DELETE_TOOL = "honcho_conclude"
+# Plugin 1.3.3 deletes with ``delete_ids``; 1.3.2, the version to roll back to, with ``delete_id``.
+# Any other set of arguments needs a look at the ``approvals.tools`` rules before it is added here.
+DELETE_TOOL_ARGUMENTS = tuple(
+    frozenset({"conclusion", delete, "list", "query", "peer"}) for delete in ("delete_id", "delete_ids")
+)
 
 
 def _module_file(core: Path, module: str) -> Path | None:
@@ -65,6 +78,20 @@ def find_missing(plugin: Path, core: Path) -> list[str]:
     return missing
 
 
+def delete_tool_problem(plugin: Path) -> str | None:
+    """Why the baked deletion tool no longer matches the reviewed name and arguments, or None."""
+    source = plugin / "tool_schemas.py"
+    if not source.is_file():
+        return "tool_schemas.py is missing"
+    schemas = runpy.run_path(str(source)).get("ALL_TOOL_SCHEMAS") or []
+    found = [set(s["parameters"]["properties"]) for s in schemas if s["name"] == DELETE_TOOL]
+    if len(found) != 1:
+        return f"expected one {DELETE_TOOL} tool, found {len(found)}"
+    if found[0] not in DELETE_TOOL_ARGUMENTS:
+        return f"{DELETE_TOOL} now takes {', '.join(sorted(found[0]))}"
+    return None
+
+
 def main(argv: list[str]) -> int:
     plugin = Path(argv[1] if len(argv) > 1 else "/opt/hermes/plugins/memory/honcho")
     core = Path(argv[2] if len(argv) > 2 else "/opt/hermes")
@@ -77,7 +104,12 @@ def main(argv: list[str]) -> int:
         for line in missing:
             print(f"  {line}", file=sys.stderr)
         return 1
-    print("honcho plugin core seams: all module-level Agent imports resolve")
+    problem = delete_tool_problem(plugin)
+    if problem:
+        print(f"honcho plugin deletion tool changed: {problem}; an approvals.tools rule that asks before a memory is "
+              "deleted may no longer match. Review the rules, then update DELETE_TOOL_ARGUMENTS.", file=sys.stderr)
+        return 1
+    print("honcho plugin core seams: all module-level Agent imports resolve; deletion tool name and arguments as reviewed")
     return 0
 
 
