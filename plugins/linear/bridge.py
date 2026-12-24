@@ -3850,7 +3850,10 @@ class Bridge:
         return next((event for event in reversed(adapter.history(task.id, 0))
                      if event.kind == "claimed" and getattr(event, "run_id", None) == task.current_run_id), None)
     def _after_restart(self, issue_id: str, task_id: str, spawned) -> bool:
-        """This worker replaces one the gateway's own stop cut short. A person's Stop parks the task in between."""
+        """This worker replaces one its gateway interrupted, almost always by a restart.
+
+        A Stop in Linear parks the task in between, so it does not count. Stopping the worker's own session does
+        count: the core records that the same way and starts the task again. A hard kill leaves no such record."""
         before = [event for event in self._binding_adapter(issue_id).history(task_id, 0) if event.id < spawned.id]
         gap = list(takewhile(lambda event: event.kind != "spawned", reversed(before)))
         return (any(event.kind == "crashed" and native_event_payload(event).get("owner_interrupted") is True for event in gap)
@@ -3935,6 +3938,7 @@ class Bridge:
         elif (event.kind == "spawned" and task_status not in NATIVE_PROGRESS_SUPERSEDED and row.get("owner_ref")
               and self._after_restart(issue_id, row["task_id"], event)):
             writes = [message("thought", RESTARTED_NOTICE)]
+            writes[0][1]["native_progress"] = True  # dropped unsent once a Stop or another restart overtakes it
         elif event.kind == "heartbeat" and task_status not in NATIVE_PROGRESS_SUPERSEDED:
             writes = self._step(row, route, payload.get("note"), int(event.created_at))
         elif event.kind == "commented" and (

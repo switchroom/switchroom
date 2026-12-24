@@ -375,6 +375,14 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         await self.ingest(self.prompt("session-3", "answer-3", "Large"))
         self.assertEqual(self.board.get(task_id).status, "ready")
 
+    def restarted(self, task_id, times):
+        """The gateway was restarted under the worker, as the core records it; nothing has read it yet."""
+        with self.board.conn() as conn, kb.write_txn(conn):
+            kb._append_event(conn, task_id, "spawned", {"pid": 100})
+            for pid in range(times):
+                kb._append_event(conn, task_id, "crashed", {"exit_code": 130, "owner_interrupted": True, "retry_status": "ready"})
+                kb._append_event(conn, task_id, "spawned", {"pid": 101 + pid})
+
     async def test_a_worker_picked_up_after_a_restart_says_so_once_in_the_session(self):
         """The gateway's own stop cut the worker short; the core records that and starts the same task again."""
         task_id, restarts = await self.started(), lambda: [b for _, b in self.activities("session-1") if b == RESTARTED_NOTICE]
@@ -393,10 +401,42 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.event(task_id, "crashed", interrupted)
         self.event(task_id, "spawned", {"pid": 4})
         self.assertEqual(len(restarts()), 2)  # each restart says it once
-        # A person's Stop also ends a worker that way, but parks the task: delegating again says "Resumed" instead.
+        self.restarted(task_id, 3)
+        self.reconcile()
+        self.assertEqual(len(restarts()), 3)  # but several read in one pass say it once between them
+        # A Stop in Linear also ends a worker that way, but parks the task: delegating again says "Resumed" instead.
         for kind, payload in (("blocked", {"reason": "Stopped by the user"}), ("crashed", interrupted), ("unblocked", {}), ("spawned", {"pid": 5})):
             self.event(task_id, kind, payload)
-        self.assertEqual(len(restarts()), 2)
+        self.assertEqual(len(restarts()), 3)
+
+    async def test_a_stop_pressed_before_the_restart_line_is_sent_has_the_last_word(self):
+        for held_by_a_retry in (False, True):  # or it waits behind the In Progress write, which Linear answered with a 503
+            with self.subTest(held_by_a_retry=held_by_a_retry):
+                await self.asyncSetUp()
+                down, send = [held_by_a_retry], self.bridge.api.transport
+
+                def transport(url, body, headers):
+                    if down[0] and "issueUpdate" in json.loads(body)["query"]:
+                        return 503, {}, json.dumps({"errors": [{"message": "service unavailable"}]}).encode()
+                    return send(url, body, headers)
+                self.bridge.api.transport = transport
+                await self.ingest(self.threadless())
+                task_id = self.assert_one_owner()
+                with self.board.conn() as conn:
+                    self.assertIsNotNone(kb.claim_task(conn, task_id, claimer="native-test-worker"))
+                self.restarted(task_id, 1)
+                self.bridge.pump_kanban()  # one pass queues the line and In Progress
+                if held_by_a_retry:
+                    self.bridge.flush()
+                self.assertIn(RESTARTED_NOTICE, [row["payload"].get("content", {}).get("body") for row in self.bridge.store.pending()])
+                self.stop("session-1", "stop-1")
+                down[0], now = False, self.bridge.clock
+                for later in (0, 60, 3600):
+                    self.bridge.clock = lambda later=later: now() + later
+                    self.reconcile()
+                said = [body for _, body in self.activities("session-1")]
+                self.assertEqual((self.board.get(task_id).status, said.count(RESTARTED_NOTICE)), ("blocked", 0))
+                self.assertIn("Stopped", said[-1])
 
     async def test_a_technical_problem_that_repeats_still_goes_to_an_operator(self):
         task_id = await self.started()
