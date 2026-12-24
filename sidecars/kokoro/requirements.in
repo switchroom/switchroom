@@ -4,13 +4,16 @@
 faster-whisper==1.2.1
 # CTranslate2 is faster-whisper's CUDA engine. Pinned directly so a bump is
 # deliberate: 4.9.x still dlopens libcublas.so.12 (CUDA 12 / cuDNN 9).
-ctranslate2==4.9.2
-huggingface_hub==0.25.2
-requests==2.32.3
+ctranslate2==4.9.4
+# av 19 dropped the metadata_errors option that faster-whisper 1.2.1 passes, so every
+# transcription fails with a TypeError. Lift this with the next faster-whisper release.
+av==18.1.1
+huggingface_hub==2.8.0
+requests==2.34.2
 kokoro-onnx==0.6.1
 misaki==0.9.4
 num2words==0.5.14
-spacy==3.8.7
-click==8.1.7
+spacy==3.8.21
+click==8.5.1
 numpy>=2.0.2
 https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl

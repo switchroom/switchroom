@@ -90,9 +90,9 @@ RUN set -eux; \
 # in transitively, but huggingface_hub>=1.0 migrated off requests (httpx)
 # and no longer does — so on a clean image the model-load path dies with
 # `ModuleNotFoundError: No module named 'requests'` (bug #2706). Pin
-# `requests` explicitly. huggingface_hub is also pinned (0.25.2 still hard-
-# depends on requests) to keep the resolved download API stable; Dependabot
-# bumps all three.
+# `requests` explicitly. huggingface_hub is also pinned to keep the resolved
+# download API stable. So is `av`, which faster-whisper leaves open upwards:
+# av 19 breaks its decode_audio (test_audio_decode.py). Dependabot bumps all four.
 # kokoro-onnx is the Kokoro TTS engine on the ONNX runtime path — it avoids
 # torch entirely (pulling onnxruntime + numpy + phonemizer-fork +
 # espeakng-loader), which is materially lighter than the torch-based
