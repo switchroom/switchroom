@@ -364,10 +364,14 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.assertEqual(self.board.get(task_id).status, "triage")
         await self.ingest(self.delegation("session-3", at=time.time() + 2))
         self.assertEqual((self.board.get(task_id).status, self.tasks()), ("ready", [task_id]))
-        # That Stop is spent: the next question is answered as usual.
+        # That Stop is spent: the next question is answered as usual, even if all of it fell in the Stop's second.
+        stopped = self.board.history(task_id, 0)[-1].id - 1
         with self.board.conn() as conn:
             kb.claim_task(conn, task_id, claimer="native-test-worker")
         self.block(task_id, "Which size?")
+        with self.board.conn() as conn, kb.write_txn(conn):
+            conn.execute("UPDATE task_events SET created_at=? WHERE task_id=? AND id>?",
+                         (int(event["webhookTimestamp"] // 1000), task_id, stopped))
         await self.ingest(self.prompt("session-3", "answer-3", "Large"))
         self.assertEqual(self.board.get(task_id).status, "ready")
 
