@@ -73,10 +73,11 @@ def check_install(lock_path: Path, server: Path) -> dict:
     executable = os.environ.get("CAMOUFOX_EXECUTABLE") or lock["executable"]
     if not os.access(executable, os.X_OK):
         fail(f"{executable} is not executable")
-    if (server / "node_modules" / "camoufox-js").exists():
-        fail("camoufox-js is installed; the patched server must use the official camoufox package")
-    pkg = json.loads((server / "node_modules" / "camoufox" / "package.json").read_text())
-    return {"camoufox": f"{version['version']}-{version['build']}", "camoufox_npm": pkg["version"],
+    for old in ("camoufox-js", "camoufox"):
+        if (server / "node_modules" / old).exists():
+            fail(f"{old} is installed; the patched server must use the official camoucat package")
+    pkg = json.loads((server / "node_modules" / "camoucat" / "package.json").read_text())
+    return {"camoufox": f"{version['version']}-{version['build']}", "camoucat_npm": pkg["version"],
             "attestation": provenance["attestation"]}
 
 

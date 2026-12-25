@@ -132,9 +132,10 @@ ENV LANG=en_AU.UTF-8 \
     LANGUAGE=en_AU:en \
     BH_TAB_MARKER=0
 
-# Camoufox, pinned and attested (release/camoufox.lock.json), unpacked once into /opt/camoufox,
+# Camoufox (its releases are named Camoucat since 159), pinned and attested
+# (release/camoufox.lock.json), unpacked once into /opt/camoufox,
 # never into the per-profile tool store. The release archive bundles its fonts and default addons;
-# version.json (what the official camoufox package's fetcher writes beside a build) comes from the lock.
+# version.json (what the official camoucat package's fetcher writes beside a build) comes from the lock.
 # The Sigstore build attestation is verified whenever the build has a GitHub token (CI always does);
 # the bake verifier refuses an image whose marker does not say "verified".
 COPY release/camoufox.lock.json /opt/hermes-fleet/release/camoufox.lock.json
@@ -160,7 +161,7 @@ RUN --mount=type=secret,id=github_token,required=false set -eu; \
     unzip -q "$archive" -d /opt/camoufox; \
     rm -f "$archive" /tmp/fetch-pinned-release-asset.sh; \
     chmod -R a+rX,go-w /opt/camoufox; \
-    test -x /opt/camoufox/camoufox-bin; \
+    test -x /opt/camoufox/camoucat-bin; \
     grep -qx "Version=$(field version)-$(field build)" /opt/camoufox/application.ini; \
     python3 -c 'import json,sys; l=json.load(open(sys.argv[1]))["camoufox"]; json.dump({"version": l["version"], "build": l["build"], "prerelease": False, "asset_id": l["asset_id"], "asset_size": l["size"], "sha256": l["sha256"], "interface": l["interface"]}, open("/opt/camoufox/version.json", "w")); print()' "$lock"; \
     chmod 0444 /opt/camoufox/version.json; \
@@ -174,7 +175,7 @@ RUN --mount=type=secret,id=github_token,required=false set -eu; \
 # camofox-browser, the REST server the official camofox plugin drives: the integrity-pinned npm
 # tarball (no repository fork) plus the registered downstream patches (release/camoufox.lock.json),
 # installed from a committed lock with no install scripts. Telemetry and the default-addon download
-# are disabled by the service, which also points it at /opt/camoufox. The official camoufox package
+# are disabled by the service, which also points it at /opt/camoufox. The official camoucat package
 # generates fingerprints from fpgen's model, which it would download on first launch; it is baked
 # here, sha256-checked against the pin fpgen-js ships and the lock, so a launch needs no network.
 COPY release/camofox-browser/ /tmp/camofox-browser-release/
@@ -192,8 +193,10 @@ RUN set -eu; \
     cp /tmp/camofox-browser-release/package-lock.json package-lock.json; \
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
     test "$(node -p 'require("./package.json").version')" = "$(field version)"; \
-    test "$(node -p 'require("./node_modules/camoufox/package.json").version')" = "0.5.9"; \
+    test "$(node -p 'require("./node_modules/camoucat/package.json").version')" = "0.5.12"; \
+    test "$(node -p 'require("./node_modules/camoucore/package.json").version')" = "0.8.3"; \
     test ! -e node_modules/camoufox-js; \
+    test ! -e node_modules/camoufox; \
     node --check server.js; \
     node --check lib/stable-fingerprint.js; \
     model() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["camofox_browser"]["fingerprint_model"][sys.argv[2]])' "$lock" "$1"; }; \
