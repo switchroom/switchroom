@@ -35,15 +35,21 @@ class WorkerPrioritySdkTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home, self.managed = Path(tmp.name, "home"), Path(tmp.name, "managed")
+        self.home.mkdir()
+        self.managed.mkdir()
+        # The plugin reads plugins.config through Hermes' own loader, so point that at the scratch files.
+        env = mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home), "HERMES_MANAGED_DIR": str(self.managed)})
+        env.start()
+        self.addCleanup(env.stop)
         self.module = load_plugin()
 
-    def configure(self, value):
+    def configure(self, value, folder=None):
         """Write the setting where deployments keep it: plugins.config.<id>.worker_nice."""
-        self.write({"plugins": {"config": {"kanban-worker-priority": {"worker_nice": value}}}})
+        self.write({"plugins": {"config": {"kanban-worker-priority": {"worker_nice": value}}}}, folder)
 
-    def write(self, config):
-        (self.home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")  # JSON is YAML
+    def write(self, config, folder=None):
+        ((folder or self.home) / "config.yaml").write_text(json.dumps(config), encoding="utf-8")  # JSON is YAML
 
     def host(self, **settings):
         from hermes_sdk.testing import FakeServices, TestHost
@@ -75,6 +81,12 @@ class WorkerPrioritySdkTests(unittest.TestCase):
         self.configure(10)
         self.assertEqual(self.reniced(worker_nice=7), [(os.PRIO_PGRP, 4242, 7)])
         self.assertEqual(self.reniced(worker_nice=0), [])
+
+    def test_a_value_only_in_the_managed_file_counts(self):
+        self.configure(10, self.managed)
+        self.assertEqual(self.reniced(), [(os.PRIO_PGRP, 4242, 10)])
+        self.write({"plugins": {"enabled": ["kanban-worker-priority"]}})
+        self.assertEqual(self.reniced(), [(os.PRIO_PGRP, 4242, 10)])
 
     def test_unset_zero_and_invalid_leave_the_worker_alone(self):
         for value in (None, 0, 20, 25, -5, "abc", True, [1]):

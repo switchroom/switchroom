@@ -25,15 +25,16 @@ MAX_NICE = 19
 plugin = Plugin()
 
 
-def _original_setting(services: Services) -> object:
-    """``plugins.config.kanban-worker-priority.worker_nice`` from the profile's own config.yaml.
+def _original_setting() -> object:
+    """``plugins.config.kanban-worker-priority.worker_nice`` from Hermes' merged config.
 
     SDK gap: ``services.settings`` reads ``plugins.entries.<id>.settings`` and has no route to
-    ``plugins.config.<id>``, where this setting has always lived.
+    ``plugins.config.<id>``, where this setting has always lived. Hermes' own loader also covers a
+    value kept in the managed config file.
     """
-    from ruamel.yaml import YAML  # a core Hermes dependency
+    from hermes_cli.config import load_config_readonly
 
-    node: object = YAML(typ="safe").load((services.profile_home / "config.yaml").read_text(encoding="utf-8"))
+    node: object = load_config_readonly()
     for key in ("plugins", "config", PLUGIN_ID, "worker_nice"):
         node = node.get(key) if isinstance(node, Mapping) else None
     return node
@@ -44,7 +45,7 @@ def _configured_nice(services: Services) -> int:
     try:
         raw = services.settings.get("worker_nice")
         if raw is None:
-            raw = _original_setting(services)
+            raw = _original_setting()
         nice = 0 if isinstance(raw, bool) else int(raw or 0)  # type: ignore[call-overload]
     except Exception:  # unreadable config or not a number
         return 0

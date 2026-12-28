@@ -18,8 +18,8 @@ plugins:
 ```
 
 `plugins.entries.kanban-worker-priority.settings.worker_nice`, the plugin SDK's own settings location,
-works too and wins when both are set. The `plugins.config` form is read from the profile's own
-`config.yaml` only, so a value kept in a managed `/etc/hermes/config.yaml` must use the `entries` form.
+works too and wins when both are set. Either form can also live in the managed `/etc/hermes/config.yaml`.
 
 Out-of-range or non-integer values, non-POSIX hosts and a refused `setpriority` leave the worker
-untouched. The plugin is built on `hermes_sdk` and needs Hermes 1.1.0 or later.
+untouched. The plugin is built on `hermes_sdk` and needs Hermes 1.1.0 or later. Its one other Hermes
+import is `hermes_cli.config.load_config_readonly`, because the SDK cannot read `plugins.config`.
