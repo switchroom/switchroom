@@ -1,8 +1,9 @@
 name: claude-account-connectors
 kind: standalone
-version: 0.1.0
+version: 0.2.0
+requires_hermes: ">=1.1.0"
 description: Experimental, default-disabled Claude.ai connector discovery and one-use mediated calls
 author: Hermes Fleet Contributors
 provides_tools:
-  - claude_connector_search
   - claude_connector_call
+  - claude_connector_search

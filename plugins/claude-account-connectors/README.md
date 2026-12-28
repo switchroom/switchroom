@@ -18,8 +18,12 @@ These guarantees require qualification on the pinned native runtime. Posthoc res
 
 ## Configuration after qualification
 
-Install beside the Fleet ACP provider. Explicit plugin settings are `enabled: true`, `worker_model` (default `sonnet`; also `haiku`, `opus`, `opus[1m]`) and `timeout` (1–180 seconds, default 90). The setting is `worker_model`, not `model`: Hermes reserves `model`, `plugins`, `security` and `settings` as roots a plugin cannot use as a settings key, so a `model` key makes registration fail and neither tool loads. Registration reads settings through Hermes `ctx.get_config`; it never accepts a callable backend in configuration. The `claude_account_connectors` toolset must be selected for the intended surface. Enabling the plugin does not create connector grants or log in an account.
+Install beside the Fleet ACP provider. Explicit plugin settings are `enabled: true`, `worker_model` (default `sonnet`; also `haiku`, `opus`, `opus[1m]`) and `timeout` (1–180 seconds, default 90). The setting is `worker_model`, not `model`: Hermes reserves `model`, `plugins`, `security` and `settings` as roots a plugin cannot use as a settings key, so the plugin never reads a `model` key. Settings are read through the `hermes_sdk` settings service; configuration never accepts a callable backend. The `claude_account_connectors` toolset must be selected for the intended surface. Enabling the plugin does not create connector grants or log in an account.
+
+## Hermes interface
+
+`__init__.py` declares the plugin with the public `hermes_sdk` and needs Hermes 1.1.0 or newer. `plugin.py` holds the logic and imports nothing from Hermes. Stop comes from `ToolCall.interrupted`, which answers only for the thread running the tool call, so that thread polls it and passes the answer to the ACP client's other threads.
 
 ## Verification
 
-Run the canonical repository unittest suite, including `tests/test_claude_account_connectors.py`, then `python scripts/verify-public-tree.py`. Authenticated read-only acceptance must separately prove real discovery, exact read results, nonempty arguments, altered/repeated/other-connector rejection and cancellation. No send/post is necessary for read qualification; writes require separately authorized acceptance.
+Run the canonical repository unittest suite, including `tests/test_claude_account_connectors.py`. `tests/test_claude_acp_context.py` loads the plugin in a real Hermes checkout and presses Stop in both plugin isolation modes: `python scripts/run-linear-scenarios.py --agent-source <checkout> --pattern test_claude_acp_context.py`. Then `python scripts/verify-public-tree.py`. Authenticated read-only acceptance must separately prove real discovery, exact read results, nonempty arguments, altered/repeated/other-connector rejection and cancellation. No send/post is necessary for read qualification; writes require separately authorized acceptance.

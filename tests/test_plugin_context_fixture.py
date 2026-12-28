@@ -5,7 +5,7 @@ Three guards:
 * the fixture's key table behaves as core documents it, whichever validator it picked;
 * when ``hermes_cli`` is importable, the vendored copy and the real validator agree on every key,
   so the copy cannot drift in an environment that has core;
-* every literal key a public plugin passes to ``get_config`` / ``set_config`` is valid, so the
+* every literal key a public plugin passes to ``get_config`` / ``set_config`` or ``.settings.get`` is valid, so the
   failure mode that kept a deployed profile's connectors from loading cannot recur through another plugin.
 """
 
@@ -79,35 +79,16 @@ class FixtureContractTests(unittest.TestCase):
         self.assertEqual(fixture._PLUGIN_SETTING_RESERVED_ROOTS, plugins_state._PLUGIN_SETTING_RESERVED_ROOTS)
         self.assertEqual(fixture._PLUGIN_SETTING_SEGMENT_RE.pattern, plugins_state._PLUGIN_SETTING_SEGMENT_RE.pattern)
 
-    def test_the_context_reads_settings_then_the_legacy_subtree_and_records_rejections(self) -> None:
-        context = fixture.RealContractContext(
-            "demo", {"enabled": True, "retry": {"policy": "fast"}}, legacy_config={"old": 1, "enabled": False})
-        self.assertIs(context.get_config("enabled"), True)  # settings win over the legacy subtree
-        self.assertEqual(context.get_config("retry.policy"), "fast")
-        self.assertEqual(context.get_config("old"), 1)
-        self.assertEqual(context.get_config("missing", "dflt"), "dflt")
-        self.assertEqual(context.get_config("retry.missing", 7), 7)
-        with self.assertRaises(ValueError):
-            context.get_config("model", "sonnet")  # the HF-793 call: a default must not rescue it
-        self.assertEqual(context.rejected, ["model"])
-
-    def test_register_tool_records_and_refuses_malformed_or_duplicate_tools(self) -> None:
-        context = fixture.RealContractContext("demo")
-        handler = lambda args, **kwargs: "{}"  # noqa: E731
-        context.register_tool(name="t", toolset="ts", schema={"type": "object"}, handler=handler)
-        self.assertEqual(context.tools["t"]["toolset"], "ts")
-        with self.assertRaises(ValueError):
-            context.register_tool(name="t", toolset="ts", schema={"type": "object"}, handler=handler)
-        with self.assertRaises(ValueError):
-            context.register_tool(name="u", toolset="", schema={"type": "object"}, handler=handler)
-        with self.assertRaises(ValueError):
-            context.register_tool(name="v", toolset="ts", schema={"type": "object"}, handler=None)
-
 
 class PublicPluginKeyTests(unittest.TestCase):
     """Static guard: literal settings keys in public plugin source are valid under core's contract."""
 
     SKIP_PARTS = {"tests", "evals", "__pycache__", "node_modules"}
+
+    @staticmethod
+    def sdk_settings(func: ast.Attribute) -> bool:
+        """``<services>.settings.get`` and ``.set``, the hermes_sdk spelling of the same read and write."""
+        return func.attr in {"get", "set"} and isinstance(func.value, ast.Attribute) and func.value.attr == "settings"
 
     def literal_keys(self):
         for path in sorted((ROOT / "plugins").rglob("*.py")):
@@ -116,13 +97,13 @@ class PublicPluginKeyTests(unittest.TestCase):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr in {"get_config", "set_config"}
+                        and (node.func.attr in {"get_config", "set_config"} or self.sdk_settings(node.func))
                         and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
                     yield path.relative_to(ROOT), node.lineno, node.args[0].value
 
     def test_every_literal_plugin_settings_key_is_valid_for_core(self) -> None:
         seen = list(self.literal_keys())
-        self.assertTrue(seen, "the scan found no get_config calls; the guard is not looking at the plugins")
+        self.assertTrue(seen, "the scan found no settings reads; the guard is not looking at the plugins")
         self.assertIn("worker_model", {key for _, _, key in seen})
         for path, line, key in seen:
             with self.subTest(path=str(path), line=line, key=key):
