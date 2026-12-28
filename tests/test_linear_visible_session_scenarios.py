@@ -15,6 +15,7 @@ from hermes_fleet_linear_plugin import diag, presence
 from hermes_fleet_linear_plugin.api import LinearError, RateLimited
 from hermes_fleet_linear_plugin.bridge import Bridge, NOTE_RESUMED, NOTE_STOPPED, RESTARTED_NOTICE
 from hermes_fleet_linear_plugin.store import Store
+from linear_fake_api import drop_row
 
 if CORE is None:
     from hermes_cli import kanban_db as kb
@@ -337,7 +338,7 @@ class VisibleSession(entry_scenarios.DelegationEntryScenarios):
         self.bridge.pump_kanban()
         self.assertEqual(self.bridge.store.get(ISSUE)["last_event_id"], self.board.history(task_id, 0)[-1].id)
         self.assertEqual(self.steps(), [])
-        self.bridge.store.drop(row["id"])  # the status settles: the question goes at once, on no backoff
+        drop_row(self.bridge.store, row["id"])  # the status settles: the question goes at once, on no backoff
         self.block(task_id, "Which colour?")
         self.assertEqual([kind for kind, body in self.activities("session-1") if "Which colour" in (body or "")], ["elicitation"])
 

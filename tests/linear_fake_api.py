@@ -409,6 +409,27 @@ def put_work(store, issue_id, origin, owner_ref, *, task_id=None, project_id=Non
                    (issue_id, origin, owner_ref, task_id, project_id, last_updated_at))
 
 
+def queue_report(bridge, kind, issue_id, **payload) -> str:
+    """Queue one status or comment report as the bridge does: authorized, on the bound task, with its route."""
+    if not bridge.authorize_specialist_effect(issue_id):
+        return ""
+    row = bridge.store.get(issue_id)
+    if row and row.get("origin") == "native":
+        bridge._native_effect_task(issue_id)
+    return bridge.store.enqueue(kind, {"issue_id": issue_id, **payload, **bridge._alert_route(row)}, at=bridge.clock())
+
+
+def drop_row(store, row_id) -> None:
+    with store._tx() as db:
+        db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+
+
+def set_work(store, issue_id, **fields) -> None:
+    with store._tx() as db:
+        db.execute(f"UPDATE work SET {', '.join(f'{name} = ?' for name in fields)} WHERE issue_id = ?",
+                   (*fields.values(), issue_id))
+
+
 def add_checkpoint(kb, conn, task_id, author, body):
     """A checkpoint as this plugin stores it: Core's own comment, marked in the plugin's table (checkpoints.write)."""
     import uuid

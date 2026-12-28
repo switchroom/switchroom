@@ -22,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import canonical_uuid4, load_plugin, put_work
+from linear_fake_api import canonical_uuid4, load_plugin, put_work, queue_report
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin.api import LinearError  # noqa: E402
@@ -347,7 +347,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.seed_kanban_work()
         other = "issue-other"
         self.authority.issues[other] = issue_record(id=other)
-        row_id = self.bridge.status(ISSUE, "in_progress")
+        row_id = queue_report(self.bridge, "status", ISSUE, state="in_progress")
         original = self.api.issue
         calls = 0
         def redirected(ref):
@@ -915,8 +915,6 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         pending_id = self.store.enqueue("comment", {"issue_id": ISSUE, "body": "saved"}, at=1)
         pending = self.store.outbox_row(pending_id)
         self.store.fence_scope(ISSUE, "permanent denial", at=2)
-        with self.assertRaises(ValueError):
-            self.store.update(ISSUE, owner_ref="changed", last_event_id=9)
         self.assertFalse(self.store.enqueue("status", {"issue_id": ISSUE, "state": "done"}, at=3))
         self.assertFalse(self.store.enqueue_once("comment", {"issue_id": ISSUE}, "marker", at=3))
         self.assertEqual(self.store.get(ISSUE), saved)
@@ -965,15 +963,12 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.store.retry(before[pending_id], 20)
         self.store.report(pending_id)
         self.store.rewrite(pending_id, {"issue_id": ISSUE, "body": "changed"}, 20)
-        self.store.drop(pending_id)
         self.assertEqual(self.store.revive_failed(20), 0)
         for ident, row in before.items():
             self.assertEqual(self.store.outbox_row(ident), row)
 
     def test_bridge_effect_helpers_refuse_fence_between_resolution_and_commit(self):
         for name, invoke, method in (
-            ("status", lambda ident: self.bridge.status(ident, "in_progress"), "enqueue"),
-            ("comment", lambda ident: self.bridge.comment(ident, "body"), "enqueue"),
             ("activity", lambda ident: self.bridge.activity(ident, SESSION, "response", "body"), "enqueue"),
         ):
             ident = f"issue-{name}"
@@ -1012,7 +1007,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         self.assertEqual({key: value for key, value in held.items() if key != "hold_reason"},
                          {key: value for key, value in before.items() if key != "hold_reason"})
         self.assertEqual(self.authority.mutations, [])
-        current = self.bridge.comment(ISSUE, "Current verified native result")
+        current = queue_report(self.bridge, "comment", ISSUE, body="Current verified native result")
         self.assertEqual(self.store.outbox_row(current)["payload"]["task_id"], task_id)
         self.assertEqual(self.bridge.flush(), 1)
         self.assertEqual(self.store.outbox_row(current)["state"], "sent")
@@ -1070,11 +1065,7 @@ class LinearSpecialistAuthorizationTests(unittest.TestCase):
         task_id = self.seed_kanban_work()
         row = self.store.get(ISSUE)
         before = self.store.get(ISSUE)
-        update = self.store.update
-        def fence_then_update(*args, **kwargs):
-            self.store.fence_scope(ISSUE, "permanent denial", at=2)
-            return update(*args, **kwargs)
-        self.store.update = fence_then_update
+        self.store.fence_scope(ISSUE, "permanent denial", at=2)
         self.bridge._stop(row, SESSION, "requester", 3)
         self.assertEqual(self.kanban.tasks[task_id].status, "ready")
         self.assertEqual(self.store.get(ISSUE), before)
@@ -1477,7 +1468,7 @@ class SessionRequesterTests(unittest.TestCase):
         self.assertGreater(self.bridge.flush(), 0)
         self.assertTrue(self.authority.mutations)
         self.authority.issues[ISSUE]["delegate"] = {"id": VIEWER}
-        self.bridge.comment(ISSUE, "Synthetic result")
+        queue_report(self.bridge, "comment", ISSUE, body="Synthetic result")
         self.authority.sessions[SESSION]["creator"] = {"id": "foreign"}
         before = list(self.authority.mutations)
         self.bridge.flush()
@@ -1561,7 +1552,7 @@ class SessionRequesterTests(unittest.TestCase):
                     return 401, {}, b"{}"
             return original(url, body, headers)
         self.api.transport = transport
-        self.bridge.comment(ISSUE, "must not send after revocation")
+        queue_report(self.bridge, "comment", ISSUE, body="must not send after revocation")
         self.bridge.flush()
         self.assertEqual(len(attempts), 1)
         self.assertEqual(self.authority.mutations, [])

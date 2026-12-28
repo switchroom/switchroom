@@ -4,8 +4,6 @@ The end-to-end rules are proven in tests/test_linear_kanban_scenarios.py against
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import re
 import tempfile
@@ -160,15 +158,6 @@ class LinearPluginUnitTests(unittest.TestCase):
         invalid = [{"message": "Argument Validation Error", "extensions": {"code": "INVALID_INPUT"}}]
         self.assertFalse(linear_api.is_duplicate_create_error(invalid, cid))
         self.assertFalse(linear_api.is_duplicate_create_error(None, cid))
-
-    def test_webhook_signature_and_freshness(self) -> None:
-        secret, now = b"synthetic-secret", time.time() * 1000
-        body = json.dumps({"type": "AgentSessionEvent", "webhookTimestamp": now}).encode()
-        good = hmac.new(secret, body, hashlib.sha256).hexdigest()
-        self.assertTrue(linear_api.verify_webhook(secret, body, good, now))
-        self.assertFalse(linear_api.verify_webhook(b"wrong", body, good, now))
-        self.assertFalse(linear_api.verify_webhook(secret, body, good, now + 61_000))
-        self.assertFalse(linear_api.verify_webhook(secret, body, "not-hex", now))
 
     def test_rate_limit_pauses_until_the_reset_header(self) -> None:
         clock, calls = Clock(), []

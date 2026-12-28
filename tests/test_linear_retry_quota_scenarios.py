@@ -108,7 +108,7 @@ class RetryQuotaScenarios(unittest.TestCase):
                             elif action == "specialist":
                                 case.reporter.authorize_specialist_effect(native.ISSUE)
                             else:
-                                case.reporter.me()
+                                case.reporter.api.viewer_id()
                     self.assertEqual(case.reporter.store.get(native.ISSUE), case.before)
                     self.assertEqual(case.reporter.store.native_binding(native.ISSUE), case.binding)
                     self.assertIsNone(case.reporter.store.native_intent(f"comment:{native.ISSUE}:quota-request"))

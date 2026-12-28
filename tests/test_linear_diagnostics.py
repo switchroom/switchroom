@@ -91,10 +91,10 @@ class FieldSafetyTests(DiagCase):
 
     def test_unknown_keys_are_dropped_and_known_ids_are_shortened(self) -> None:
         diag.remember({"id": ISSUE, "identifier": "ABC-584", "title": BODY})
-        line = diag.render("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK,
+        line = diag.render("status.write", "refused", "human_routing_change", iss=ISSUE, task=TASK,
                            sess="9f8e7d6c-1111-4222-8333-444455556666", row="93ff1e7f-aaaa-4bbb-8ccc-dddd",
                            attempt=0, ms=12.7, body=BODY, title=BODY, state="blocked")
-        self.assertEqual(line, "linear.evt action=status.write outcome=refused reason=updated_after_source "
+        self.assertEqual(line, "linear.evt action=status.write outcome=refused reason=human_routing_change "
                                "issue=ABC-584 iss=0a1b2c3d task=t_1234abcd sess=9f8e7d6c row=93ff1e7f "
                                "attempt=0 ms=12 state=blocked")
 
@@ -137,8 +137,8 @@ class FieldSafetyTests(DiagCase):
                         profile="default")
         with patch.object(bridge, "handle_webhook", return_value=None):
             bridge.drain_ingress(inbox)
-        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE)
-        diag.evt("status.write", "refused", "updated_after_source", iss=other)
+        diag.evt("status.write", "refused", "human_routing_change", iss=ISSUE)
+        diag.evt("status.write", "refused", "human_routing_change", iss=other)
         read, delivered = self.capture.lines()[-2:]
         self.assertIn(" issue=ABC-584 iss=0a1b2c3d", read)  # from the issue read
         self.assertIn(" issue=ABC-7 iss=ffffffff", delivered)  # from the delivered webhook
@@ -163,16 +163,16 @@ class VolumeTests(DiagCase):
 
     def test_repeated_refusal_is_hourly_and_applied_is_never_deduped(self) -> None:
         for _ in range(30):
-            diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)
+            diag.evt("status.write", "refused", "human_routing_change", iss=ISSUE, task=TASK)
             diag.evt("status.write", "applied", "-", iss=ISSUE, task=TASK)
             self.now[0] += 60
         lines = self.capture.lines(logging.INFO)
         self.assertEqual(sum("outcome=refused" in line for line in lines), 1)
         self.assertEqual(sum("outcome=applied" in line for line in lines), 30)
 
-    def test_transition_logs_not_running_once(self) -> None:
+    def test_transition_logs_a_repeated_skip_once(self) -> None:
         for _ in range(1800):
-            diag.transition("delegate.write", "skipped", "not_running", key=ISSUE, iss=ISSUE, task=TASK)
+            diag.transition("delegate.write", "skipped", "human_delegate", key=ISSUE, iss=ISSUE, task=TASK)
         self.assertEqual(len(self.capture.lines()), 1)
         diag.transition("delegate.write", "queued", "binding_recovery", key=ISSUE, iss=ISSUE)
         self.assertEqual(len(self.capture.lines()), 2)
@@ -189,15 +189,15 @@ class VolumeTests(DiagCase):
     def test_a_line_held_by_the_hourly_cap_keeps_its_suppressed_count(self) -> None:
         # R2 F22: the limiter reset a key before the cap dropped its line, so the count was lost.
         for _ in range(6):  # written once, then five repeats inside the hour
-            diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)
+            diag.evt("status.write", "refused", "human_routing_change", iss=ISSUE, task=TASK)
             self.now[0] += 10
         self.now[0] = 1000.0 + 3600  # a new hour, filled to the cap by other issues
         for index in range(diag.PER_ISSUE_CAP):
             diag.evt("status.write", "applied", "-", iss=f"{index:08x}")
         self.now[0] += 100
-        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)  # held by the cap
+        diag.evt("status.write", "refused", "human_routing_change", iss=ISSUE, task=TASK)  # held by the cap
         self.now[0] += 3600  # the cap lifts
-        diag.evt("status.write", "refused", "updated_after_source", iss=ISSUE, task=TASK)
+        diag.evt("status.write", "refused", "human_routing_change", iss=ISSUE, task=TASK)
         refusals = [line for line in self.capture.lines() if "outcome=refused" in line]
         self.assertEqual(len(refusals), 2)
         self.assertNotIn("suppressed=", refusals[0])

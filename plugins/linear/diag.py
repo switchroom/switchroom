@@ -9,7 +9,7 @@ does not match is written as ``?``.
 Lines go to the ``hermes_plugins.linear`` logger, so core handlers, rotation
 and redaction apply and they also reach ``gateway.log``. Format::
 
-    linear.evt action=status.write outcome=refused reason=updated_after_source agent=a profile=p issue=ABC-1 ...
+    linear.evt action=status.write outcome=refused reason=human_routing_change agent=a profile=p issue=ABC-1 ...
 
 Volume rules: WARNING at most once per 15 min per (action, reason, issue); a
 repeated non-applied INFO decision at most once per 60 min; and per-issue INFO
@@ -61,17 +61,17 @@ REASONS = frozenset({
     # status refusal (_send / may_write)
     "obsolete_progress", "superseded_terminal",
     "prereq_status_unapplied", "takeover_or_canceled", "content_owner_changed", "delegate_not_ours",
-    "issue_closed", "updated_after_source", "human_routing_change",
+    "issue_closed", "human_routing_change",
     "unlinked_content_required", "not_applied", "retired", "retired_unsettled",
     # status skip
     "same_state", "human_started_state", "app_not_last_mover", "no_state_mapping",
     # delegate recovery / delegate write
-    "session_owned", "agent_session_scope", "binding_mismatch", "already_decided", "not_running",
+    "session_owned", "agent_session_scope", "binding_mismatch", "already_decided",
     "human_delegate", "human_edit", "moot_before_write", "binding_recovery", "already_delegate",
     "task_finished", "claim_unconsumed", "no_human_fence", "effect_unresolved", "chat_route_retry",
     # outbox
     "rate_limited", "retryable_http", "non_retryable", "auth_unavailable", "scope_denied",
-    "give_up_24h", "reconciliation_blocked", "uncertain_terminal", "uncertain_prior",
+    "give_up_24h", "uncertain_terminal",
     "requester_session_missing", "advisory_dropped", "exception",
     # webhook
     "activation_cutoff", "superseded", "scope_fenced", "scope_refused", "unbound_issue",
@@ -95,11 +95,11 @@ REASONS = frozenset({
     # a person closed the bound issue in Linear (HF-917)
     "closed_in_linear",
     # stop
-    "unbound_recorded", "not_native", "not_delegate", "stale_order", "no_current_run",
+    "unbound_recorded", "not_native", "not_delegate", "stale_order",
     "already_stopped", "block_failed", "unverified",
     # service / api / config
     "shutdown", "crash", "identity_unavailable", "socket_owned", "tick_exception", "duplicate_create",
-    "readback_differs", "id_reused", "hourly_cap", "internal_wording", "budget_deferred",
+    "readback_differs", "id_reused", "hourly_cap", "budget_deferred",
     # tool replies (chat.py codes)
     "request_refused", "service_unavailable", "context_unavailable", "unsupported_action",
     "authorization_unavailable", "native_scope_refused", "cron_scope_refused", "description_conflict",
@@ -114,7 +114,6 @@ REASONS = frozenset({
 })
 _OPEN_REASON = re.compile(r"(?:native|graphql)_[a-z0-9_]{1,32}")
 
-_INT = re.compile(r"-?[0-9]{1,12}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 _HEX8 = re.compile(r"[0-9a-f]{8}")
 # Belt and braces: a value that looks like key material is dropped even if its pattern would allow it.

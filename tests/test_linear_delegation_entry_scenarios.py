@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin
+from linear_fake_api import load_plugin, queue_report, set_work
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
 CORE = None
@@ -707,7 +707,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.scoped(USER)
                     self.allowed.discard("user-2")
-                    self.bridge.status(ISSUE, "in_progress")
+                    queue_report(self.bridge, "status", ISSUE, state="in_progress")
                 self.bridge.clock = lambda: time.time() + 60
                 self.bridge.flush()
                 self.assertTrue(self.bridge.store.scope_fenced(ISSUE))
@@ -1485,7 +1485,7 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
     async def test_a_note_older_than_the_last_update_is_still_passed_on(self):
         await self.ingest(self.delegation())
         task_id = self.assert_one_owner()
-        self.bridge.store.update(ISSUE, last_updated_at=(time.time() + 60) * 1000)
+        set_work(self.bridge.store, ISSUE, last_updated_at=(time.time() + 60) * 1000)
         await self.ingest(self.prompt("session-1", "n1", "Use blue."), "note")
         self.assertEqual(self.comments(task_id), ["Use blue."])
 
