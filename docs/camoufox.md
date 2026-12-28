@@ -28,6 +28,20 @@ Debian packages (the desktop, Chromium, fonts, runtime libraries) are not versio
 from the digest-pinned parent's Debian release and are covered by the image scans, like the rest of
 the apt layer. Everything fetched from outside Debian is pinned by digest.
 
+## Version 159: the decision and how to go back
+
+Every agent moves to Camoufox 159 (Ken, 28 December 2026, 15:57 Melbourne time), with upstream's stock
+behaviour: on a machine that renders in software, each saved identity now reports `llvmpipe` instead of
+a drawn graphics card. The accepted cost is that some sites may ask for a new sign-in. We do not try to
+keep the old graphics card.
+
+To go back to 158.0.1-beta.41, revert the change that introduced 159 (HF-1015) and let the image publish
+and roll out as usual. That restores the browser pin (`release/camoufox.lock.json`), the `camoufox` npm
+package and lockfile, both downstream patches, the Dockerfile steps and their checks; reverting only the
+lock file is not enough, because the launcher package changed name. Saved logins and
+`browser-fingerprint.json` stay on the profile volume. In a test on a throwaway profile with a local
+site, a profile opened in 159 and then in 158 again was still signed in and had its old identity.
+
 ## The service
 
 - Binds `127.0.0.1` only and requires the per-container access key in
