@@ -23,22 +23,48 @@ PLUGIN = ROOT / "plugins" / "kokoro-voice" / "__init__.py"
 TOKEN = "fake-token"
 
 
-def load_plugin():
-    agent = types.ModuleType("agent")
-    tts = types.ModuleType("agent.tts_provider")
-    stt = types.ModuleType("agent.transcription_provider")
+def sdk_modules(is_silent=None, strip_silence_marker=None) -> dict[str, types.ModuleType]:
+    """Stand-ins for the parts of ``hermes_sdk`` the plugin uses: the unit lane has no Agent source.
+    ``test_plugin_core_imports`` resolves the real names against the pinned Agent."""
 
     class TTSProvider:  # the pinned Agent base: class attributes, overridable
         streams_pcm = False
         stream_sample_rate = None
 
-    setattr(tts, "TTSProvider", TTSProvider)
-    setattr(stt, "TranscriptionProvider", type("TranscriptionProvider", (), {}))
+    class Plugin:
+        def __init__(self) -> None:
+            self.providers: list = []
+            self.handlers: list = []
+
+        def provider(self, provider):
+            self.providers.append(provider)
+            return provider
+
+        def on(self, hook, **options):
+            def declare(handler):
+                self.handlers.append((hook, handler, options))
+                return handler
+            return declare
+
+    def module(name, **attrs):
+        made = types.ModuleType(name)
+        vars(made).update(attrs)
+        return made
+
+    return {
+        "hermes_sdk": module("hermes_sdk", Plugin=Plugin, HookContext=object, ModelOutput=object),
+        "hermes_sdk.hooks": module("hermes_sdk.hooks", model=types.SimpleNamespace(output="transform_llm_output")),
+        "hermes_sdk.platform": module("hermes_sdk.platform", is_silent=is_silent, strip_silence_marker=strip_silence_marker),
+        "hermes_sdk.providers": module("hermes_sdk.providers", TTSProvider=TTSProvider,
+                                       TranscriptionProvider=type("TranscriptionProvider", (), {})),
+    }
+
+
+def load_plugin():
     spec = importlib.util.spec_from_file_location("public_kokoro_voice", PLUGIN)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, {"agent": agent, "agent.tts_provider": tts,
-                                       "agent.transcription_provider": stt, spec.name: module}):
+    with mock.patch.dict(sys.modules, {**sdk_modules(), spec.name: module}):
         spec.loader.exec_module(module)
     return module
 

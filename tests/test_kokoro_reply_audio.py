@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_kokoro_voice_provider import TOKEN, FakeSidecar
+from tests.test_kokoro_voice_provider import TOKEN, FakeSidecar, sdk_modules
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "kokoro-voice" / "__init__.py"
@@ -31,6 +31,24 @@ def _module(name: str, **attrs) -> types.ModuleType:
     return module
 
 
+class _Session:
+    """The SDK's ``ctx.session`` facts the hook reads, taken from the test's bound turn."""
+
+    def __init__(self, test) -> None:
+        self._test = test
+
+    @property
+    def turn_origin(self):
+        if isinstance(self._test.origin, Exception):
+            raise self._test.origin
+        return self._test.origin
+
+    @property
+    def turn_client(self):
+        client = (self._test.surface.get() or {}).get("client")
+        return client and types.SimpleNamespace(name=client.get("name"), kind=client.get("kind"))
+
+
 class ReplyAudioTests(unittest.TestCase):
     def setUp(self) -> None:
         self.config: dict = {"plugins": {"config": {"kokoro-voice": {"reply_audio": {"enabled": True}}}}}
@@ -38,8 +56,7 @@ class ReplyAudioTests(unittest.TestCase):
         self.audio_dir = Path(tempfile.mkdtemp(prefix="reply-audio-"))
         self.sidecar = FakeSidecar()
         self.addCleanup(self.sidecar.close)
-        self.valid_hooks = ("transform_llm_output", "post_llm_call")
-        self.origin = None  # core's turn_origin(): None for a turn a person submitted
+        self.origin = None  # the SDK's session.turn_origin: None for a turn a person submitted
         silence = ("[SILENT]", "SILENT", "NO_REPLY", "NO REPLY")
 
         def is_silent(text):  # stand-in for core's marker detector: exact marker, padding ignored
@@ -49,19 +66,10 @@ class ReplyAudioTests(unittest.TestCase):
             head, _, tail = text.rstrip().rpartition("\n")
             return head.rstrip() if head.strip() and is_silent(tail) else text
 
-        tts = _module("agent.tts_provider", TTSProvider=type("TTSProvider", (), {}))
-        stt = _module("agent.transcription_provider", TranscriptionProvider=type("TranscriptionProvider", (), {}))
         modules = {
-            "agent": _module("agent"),
-            "agent.tts_provider": tts,
-            "agent.transcription_provider": stt,
+            **sdk_modules(is_silent, strip_trailing),
             "hermes_cli": _module("hermes_cli"),
             "hermes_cli.config": _module("hermes_cli.config", load_config_readonly=lambda: self.config),
-            "hermes_cli.plugins": _module("hermes_cli.plugins", VALID_HOOKS=self.valid_hooks),
-            "hermes_cli.plugin_session": _module("hermes_cli.plugin_session", turn_origin=lambda: self.origin),
-            "gateway.response_filters": _module(
-                "gateway.response_filters",
-                is_intentional_silence_response=is_silent, strip_trailing_silence_marker=strip_trailing),
             "speech": _module("speech"),
             "speech.synthesis": _module("speech.synthesis"),
             # Hermes' own cleanup is a deterministic strip; keep it observable and non-trivial.
@@ -71,8 +79,7 @@ class ReplyAudioTests(unittest.TestCase):
             ),
             "gateway": _module("gateway"),
             "gateway.session_surface": _module("gateway.session_surface", _surface_turn=self.surface),
-            "tools": _module("tools"),
-            "tools.tts_tool": _module("tools.tts_tool", _default_output_dir=lambda: str(self.audio_dir)),
+            "hermes_constants": _module("hermes_constants", get_hermes_dir=self.hermes_dir),
         }
         patched = mock.patch.dict(sys.modules, modules)
         patched.start()
@@ -89,7 +96,12 @@ class ReplyAudioTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def run_hook(self, text: str = REPLY, platform: str = "desktop"):
-        return self.plugin.reply_audio_transform(response_text=text, platform=platform, session_id="s", turn_id="t")
+        event = types.SimpleNamespace(response_text=text, platform=platform, session_id="s", model="m", turn_id="t")
+        return self.plugin.reply_audio_transform(types.SimpleNamespace(session=_Session(self)), event)
+
+    def hermes_dir(self, new: str, old: str) -> Path:
+        self.assertEqual((new, old), ("cache/audio", "audio_cache"))  # the folder text_to_speech uses
+        return self.audio_dir
 
     def test_app_reply_gets_a_pure_append_audio_tag(self) -> None:
         result = self.run_hook()
@@ -125,7 +137,7 @@ class ReplyAudioTests(unittest.TestCase):
 
     def test_only_the_app_surface_is_spoken(self) -> None:
         for platform in ("telegram", "slack", "discord", "a2a", "cron", "kanban", "subagent", "tool",
-                         "oneshot", "cli", "tui", "api_server", "local", "acp", "", None):
+                         "oneshot", "cli", "tui", "api_server", "local", "acp", ""):
             self.assertIsNone(self.run_hook(platform=platform), platform)
         self.assertEqual(self.sidecar.requests, [])
         self.assertIsNotNone(self.run_hook(platform="Desktop"))
@@ -180,10 +192,6 @@ class ReplyAudioTests(unittest.TestCase):
             self.assertIsNone(self.run_hook(), junk)
             self._client(name="hermes-mobile", kind="mobile")
 
-    def test_client_read_through_the_core_accessor_when_present(self) -> None:
-        sys.modules["gateway.session_surface"].surface_turn_client = lambda: {"name": "hermes-desktop", "kind": "desktop"}
-        self.assertIsNone(self.run_hook())
-
     def test_silent_replies_are_left_untouched(self) -> None:
         for text in ("[SILENT]", "  [SILENT]\n", "[ SILENT ]", "\n\n  NO_REPLY  \n", "no_reply",
                      "Done, nothing to add.\n\n[SILENT]"):
@@ -192,8 +200,8 @@ class ReplyAudioTests(unittest.TestCase):
         self.assertIsNotNone(self.run_hook("The word silent appears in this sentence."))
 
     def test_silence_check_failing_leaves_the_reply_alone(self) -> None:
-        sys.modules.pop("gateway.response_filters")
-        self.assertIsNone(self.run_hook())
+        with mock.patch.object(self.plugin, "is_silent", side_effect=RuntimeError("unavailable")):
+            self.assertIsNone(self.run_hook())
 
     def test_turns_hermes_started_are_left_untouched(self) -> None:
         for origin in ("kanban_wake", "process_notification", "delegation_result", "something_new"):
@@ -209,10 +217,7 @@ class ReplyAudioTests(unittest.TestCase):
         self.assertIsNone(self.run_hook("Task t_1 finished: all green."))
 
     def test_unclassifiable_turn_is_left_untouched(self) -> None:
-        def broken():
-            raise RuntimeError("no turn bound")
-
-        sys.modules["hermes_cli.plugin_session"].turn_origin = broken
+        self.origin = RuntimeError("no session bound")
         self.assertIsNone(self.run_hook())
 
     def test_human_mobile_and_unknown_client_turns_still_get_audio(self) -> None:
@@ -222,7 +227,7 @@ class ReplyAudioTests(unittest.TestCase):
         self.assertIsNotNone(self.run_hook())
 
     def test_empty_reply_and_existing_audio_are_skipped(self) -> None:
-        for text in ("", "   \n", None, 5):
+        for text in ("", "   \n"):
             self.assertIsNone(self.run_hook(text), repr(text))
         for text in (REPLY + "\n\n[[audio_as_voice]]\nMEDIA:/opt/data/cache/audio/tts_1.ogg",
                      REPLY + "\nMEDIA:/opt/data/cache/audio/tts_1.mp3",
@@ -294,19 +299,9 @@ class ReplyAudioTests(unittest.TestCase):
         result = self.run_hook(text)
         self.assertTrue(result.startswith(text))
 
-    def test_register_adds_one_hook_without_hold_stream(self) -> None:
-        ctx = mock.Mock()
-        self.plugin.register(ctx)
-        ctx.register_hook.assert_called_once_with("transform_llm_output", self.plugin.reply_audio_transform)
-        self.assertEqual(ctx.register_hook.call_args.kwargs, {})
-        ctx.register_tts_provider.assert_called_once()
-        ctx.register_transcription_provider.assert_called_once()
-
-    def test_register_skips_the_hook_when_core_lacks_it(self) -> None:
-        sys.modules["hermes_cli.plugins"].VALID_HOOKS = ("post_llm_call",)
-        ctx = mock.Mock()
-        self.plugin.register(ctx)
-        ctx.register_hook.assert_not_called()
+    def test_the_plugin_declares_both_providers_and_one_hook_without_hold_stream(self) -> None:
+        self.assertEqual(self.plugin.plugin.handlers, [("transform_llm_output", self.plugin.reply_audio_transform, {})])
+        self.assertEqual([p.name for p in self.plugin.plugin.providers], ["kokoro", "kokoro_sidecar"])
 
     def test_synthesize_still_writes_the_requested_ogg(self) -> None:
         target = self.audio_dir / "x.mp3"

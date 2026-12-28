@@ -28,10 +28,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import types
 import unittest
 import unittest.mock
 from pathlib import Path
+
+from tests.test_kokoro_voice_provider import load_plugin as load_kokoro_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -200,10 +201,6 @@ class KokoroCpuSidecarTests(unittest.TestCase):
         self.assertIn("gpus: all", docs)
 
 
-class _StubProvider:
-    pass
-
-
 class _KokoroServer(http.server.BaseHTTPRequestHandler):
     calls: list[tuple[str, str, dict]] = []
 
@@ -238,19 +235,7 @@ class KokoroVoicePluginOpenAIModeTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        tts = types.ModuleType("agent.tts_provider")
-        tts.TTSProvider = _StubProvider
-        stt = types.ModuleType("agent.transcription_provider")
-        stt.TranscriptionProvider = _StubProvider
-        cls._saved = {name: sys.modules.get(name) for name in ("agent", "agent.tts_provider",
-                                                                "agent.transcription_provider")}
-        sys.modules.setdefault("agent", types.ModuleType("agent"))
-        sys.modules["agent.tts_provider"] = tts
-        sys.modules["agent.transcription_provider"] = stt
-        spec = importlib.util.spec_from_file_location("kokoro_voice_under_test",
-                                                      ROOT / "plugins" / "kokoro-voice" / "__init__.py")
-        cls.plugin = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.plugin)
+        cls.plugin = load_kokoro_plugin()
         cls.server = http.server.ThreadingHTTPServer(("localhost", 0), _KokoroServer)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -259,11 +244,6 @@ class KokoroVoicePluginOpenAIModeTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
-        for name, module in cls._saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
     def setUp(self) -> None:
         _KokoroServer.calls = []

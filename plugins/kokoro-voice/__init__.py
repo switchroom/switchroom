@@ -38,8 +38,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.tts_provider import TTSProvider
-from agent.transcription_provider import TranscriptionProvider
+from hermes_sdk import HookContext, ModelOutput, Plugin
+from hermes_sdk.hooks import model
+from hermes_sdk.platform import is_silent, strip_silence_marker
+from hermes_sdk.providers import TranscriptionProvider, TTSProvider
+
+plugin = Plugin()
 
 DEFAULT_VOICE = "af_heart"
 DEFAULT_SPEED = 1.1
@@ -330,7 +334,6 @@ class KokoroSidecarSTTProvider(TranscriptionProvider):
 # --- Reply audio -------------------------------------------------------------------------
 
 PLUGIN_ID = "kokoro-voice"
-HOOK = "transform_llm_output"
 # Surfaces that are a human app chat. ``agent.platform`` of a Desktop or mobile app session is the
 # frozen launch policy's platform, ``desktop``; Telegram, Slack, A2A, cron, Kanban, sub-agents and
 # the CLI/TUI carry their own names and are never in this set.
@@ -352,7 +355,10 @@ _SENTENCE_END_RE = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
 
 
 def _reply_audio_settings() -> tuple[bool, int, frozenset[str]]:
-    """``(enabled, max_seconds, clients)`` from ``plugins.config.kokoro-voice.reply_audio``; off by default."""
+    """``(enabled, max_seconds, clients)`` from ``plugins.config.kokoro-voice.reply_audio``; off by default.
+
+    SDK gap: ``ctx.services.settings`` reads ``plugins.entries.<id>``, not ``plugins.config.<id>`` where
+    this setting lives, so it would read as off. Hermes' own reader is on its supported-import list."""
     try:
         from hermes_cli.config import load_config_readonly
 
@@ -374,31 +380,23 @@ def _reply_audio_settings() -> tuple[bool, int, frozenset[str]]:
     return True, int(min(MAX_MAX_SECONDS, max(MIN_MAX_SECONDS, raw))), clients
 
 
-def _turn_client_kind() -> str:
+def _turn_client_kind(ctx: HookContext) -> str:
     """The declared kind of the client that submitted this turn, ``unknown`` when it named none.
     A self-declared label (never authentication); here it only decides whether a clip is useful."""
     try:
-        from gateway import session_surface
-
-        reader = getattr(session_surface, "surface_turn_client", None)
-        if reader is not None:
-            client = reader()
-        else:
-            client = (session_surface._surface_turn.get() or {}).get("client")
-        kind = str((client or {}).get("kind") or "").strip().lower()
+        client = ctx.session.turn_client
+        kind = str((client.kind if client is not None else "") or "").strip().lower()
         return kind if kind in CLIENT_KINDS else "unknown"
     except Exception:
         return "unknown"
 
 
-def _is_machinery_turn() -> bool:
+def _is_machinery_turn(ctx: HookContext) -> bool:
     """True when Hermes itself started this turn (a Kanban wake, a background process notice, an async
-    delegation result) or core cannot say who did. Core names the producer as ``turn_origin()``; a
+    delegation result) or core cannot say who did. Core names the producer as ``turn_origin``; a
     turn a person submitted has none. Fails closed: with no answer the reply is left untouched."""
     try:
-        from hermes_cli.plugin_session import turn_origin
-
-        return turn_origin() is not None
+        return ctx.session.turn_origin is not None
     except Exception:
         return True
 
@@ -408,16 +406,17 @@ def _is_silent_reply(text: str) -> bool:
     suppresses the first outright and strips the second, and either stops matching once a ``MEDIA:``
     line follows it. Uses core's own detector; fails closed when it is unavailable."""
     try:
-        from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
-
-        return is_intentional_silence_response(text) or strip_trailing_silence_marker(text) != text
+        return is_silent(text) or strip_silence_marker(text) != text
     except Exception:
         return True
 
 
 def _is_voice_turn() -> bool:
     """True when the executing turn is spoken (voice mode or a live voice call): the app already
-    speaks that reply, so a second clip would be a duplicate. Read from the turn's own surface."""
+    speaks that reply, so a second clip would be a duplicate.
+
+    SDK gap: ``ctx.session`` has no voice flag and its ``surface`` is not ``voice-live`` in a live call,
+    so this still reads the turn's surface from a Hermes module that is not on the supported list."""
     try:
         from gateway import session_surface
 
@@ -442,15 +441,13 @@ def _cap_for_speech(text: str, max_seconds: int) -> str:
 
 
 def _output_dir() -> Path:
-    """The profile's audio output directory, the one ``text_to_speech`` writes into."""
-    try:
-        from tools.tts_tool import _default_output_dir
+    """The profile's audio output directory, the one ``text_to_speech`` writes into.
 
-        return Path(_default_output_dir())
-    except Exception:
-        from hermes_constants import get_hermes_dir
+    SDK gap: ``ctx.services.media_dir("audio")`` is ``cache/generated/audio``, which Hermes never
+    cleans up; here it deletes files older than a day. ``hermes_constants`` is on the supported-import list."""
+    from hermes_constants import get_hermes_dir
 
-        return Path(get_hermes_dir("cache/audio", "audio_cache"))
+    return Path(get_hermes_dir("cache/audio", "audio_cache"))
 
 
 def _render_within(text: str, timeout: float) -> bytes | None:
@@ -475,7 +472,9 @@ def _render_within(text: str, timeout: float) -> bytes | None:
     return outcome.get("audio")
 
 
-def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any) -> str | None:
+# No hold_stream: the text streams as usual and the audio tag is appended after it.
+@plugin.on(model.output)
+def reply_audio_transform(ctx: HookContext, event: ModelOutput) -> str | None:
     """``transform_llm_output``: append a Kokoro clip of an app chat's reply, or return None.
 
     A pure append (``response_text`` is the prefix of the result), so the text a client already
@@ -483,14 +482,15 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
     None, which leaves the reply untouched.
     """
     try:
+        response_text = event.response_text
         enabled, max_seconds, clients = _reply_audio_settings()
-        if not enabled or str(platform or "").strip().lower() not in APP_PLATFORMS:
+        if not enabled or event.platform.strip().lower() not in APP_PLATFORMS:
             return None
-        if _is_machinery_turn():
+        if _is_machinery_turn(ctx):
             return None
-        if _turn_client_kind() not in clients:
+        if _turn_client_kind(ctx) not in clients:
             return None
-        if not isinstance(response_text, str) or not response_text.strip():
+        if not response_text.strip():
             return None
         if _is_silent_reply(response_text):
             return None
@@ -498,6 +498,7 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
             return None
         if _is_voice_turn():
             return None
+        # SDK gap: no public spoken-text clean-up. This is the one ``text_to_speech`` uses.
         from speech.synthesis.text_normalize import prepare_spoken_text
 
         spoken = _cap_for_speech(prepare_spoken_text(response_text, max_chars=None), max_seconds)
@@ -515,13 +516,5 @@ def reply_audio_transform(response_text: Any = "", platform: Any = "", **_: Any)
         return None
 
 
-def register(ctx):
-    ctx.register_tts_provider(KokoroProvider())
-    ctx.register_transcription_provider(KokoroSidecarSTTProvider())
-    try:
-        from hermes_cli.plugins import VALID_HOOKS
-    except Exception:
-        VALID_HOOKS = (HOOK,)
-    if HOOK in VALID_HOOKS:
-        # No hold_stream: the text streams as usual and the audio tag is appended after it.
-        ctx.register_hook(HOOK, reply_audio_transform)
+plugin.provider(KokoroProvider())
+plugin.provider(KokoroSidecarSTTProvider())

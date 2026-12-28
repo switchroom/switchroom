@@ -1,5 +1,6 @@
 name: kokoro-voice
-version: 1.2.0
+version: 1.3.0
+requires_hermes: ">=1.1.0"
 description: Local Kokoro TTS and faster-whisper sidecar providers, plus opt-in reply audio for app chats.
 author: Hermes Fleet Contributors
 kind: backend
