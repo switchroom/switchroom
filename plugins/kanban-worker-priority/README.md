@@ -2,7 +2,7 @@
 
 Lowers the CPU priority of Kanban workers so chat replies win under contention.
 
-An owner-admitted managed worker (`agent.managed_worker`) is spawned by the gateway, not the dispatcher, so the hook never names it; the plugin reniced its own group when it loads inside a Kanban-bound managed worker.
+An owner-admitted managed worker (`agent.managed_worker`) is spawned by the gateway, not the dispatcher, so the hook never names it; the plugin renices its own group when it loads inside a Kanban-bound managed worker.
 
 Hermes fires `on_kanban_worker_spawned` with `worker_pid` after it spawns a worker with
 `start_new_session=True`. This plugin renices that worker's process group; the tests and builds
@@ -17,6 +17,9 @@ plugins:
       worker_nice: 10   # 0 or unset = unchanged, 1-19 = niceness
 ```
 
+`plugins.entries.kanban-worker-priority.settings.worker_nice`, the plugin SDK's own settings location,
+works too and wins when both are set. The `plugins.config` form is read from the profile's own
+`config.yaml` only, so a value kept in a managed `/etc/hermes/config.yaml` must use the `entries` form.
+
 Out-of-range or non-integer values, non-POSIX hosts and a refused `setpriority` leave the worker
-untouched. The plugin registers only when the running Core lists `on_kanban_worker_spawned` in
-`VALID_HOOKS`.
+untouched. The plugin is built on `hermes_sdk` and needs Hermes 1.1.0 or later.
