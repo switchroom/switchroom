@@ -15,7 +15,6 @@ import asyncio
 import json
 import logging
 import os
-import sqlite3
 import sys
 import tempfile
 import time
@@ -755,40 +754,36 @@ class DelegationEntryScenarios(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(failing, 4)
         self.assertEqual((self.comments(task_id), self.bridge.store.get(ISSUE)["owner_ref"]), (said, "session-1"))
 
-    async def test_an_old_plan_or_chat_reply_the_store_could_not_settle_is_never_posted(self):
-        """Opening the store settles both unsent. If the database is locked just then, sending refuses them instead."""
+    async def test_what_a_build_from_before_24_december_queued_is_never_posted(self):
+        """A restored backup can still hold these. Sending refuses each one, whether or not its send had started."""
         await self.ingest(self.delegation())
         task_id, store = self.assert_one_owner(), self.bridge.store
+        step = {"session_id": "session-1", "task_id": task_id, "ephemeral": True}
         rows = {"plan": ("comment", {"task_id": task_id, "body": "OLD PLAN", "native_plan_section": {"steps": []}}),
                 "reply": ("activity", {"session_id": "session-1", "native_reply_version": 1, "content_action": True,
                                        "unlinked_content": True, "requester_sessions": {ISSUE: "session-1"},
-                                       "content": {"type": "response", "body": "OLD REPLY"}})}
+                                       "content": {"type": "response", "body": "OLD REPLY"}}),
+                "step": ("activity", {**step, "worker_step": {"run_id": 1},
+                                      "content": {"type": "action", "action": "OLD STEP", "parameter": "x"}}),
+                "repair": ("activity", {**step, "worker_step_repair": True,
+                                        "content": {"type": "elicitation", "body": "OLD REPAIR"}}),
+                "project": ("project_update", {"lines": {"OPS-1": "OLD UPDATE"}})}
         with store._tx() as db:
-            for row_id, (kind, payload) in rows.items():
-                db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, 0)", (row_id, kind, json.dumps(
-                    {"issue_id": ISSUE, "write_started": False, "enqueued_at": 1, **payload})))
-        settle = Store._retire_unsent
-
-        class Locked:
-            def __init__(self, db):
-                self.db = db
-
-            def execute(self, sql, *args):
-                if sql.startswith("UPDATE outbox"):
-                    raise sqlite3.OperationalError("database is locked")
-                return self.db.execute(sql, *args)
-
-            def __getattr__(self, name):
-                return getattr(self.db, name)
-
-        with (patch.object(Store, "_retire_unsent", staticmethod(lambda db: settle(Locked(db)))),
-              self.assertLogs(level="WARNING") as logs):
-            self.bridge.store = Store(store.path)
-        self.assertTrue([line for line in logs.output if "reason=retired_unsettled" in line and "OperationalError" in line], logs.output)
-        self.assertEqual({self.bridge.store.outbox_row(row_id)["state"] for row_id in rows}, {"pending"})
-        self.assertNotIn("OLD REPLY", self.said("session-1"))  # flushes the queue
-        self.assertFalse([c for c in self.authority.comment_records.values() if "OLD PLAN" in c["body"]])
-        self.assertEqual([(row["state"], row["payload"]["applied"]) for row in map(self.bridge.store.outbox_row, rows)], [("sent", 0)] * 2)
+            for name, (kind, payload) in rows.items():
+                for started in (False, True):
+                    db.execute("INSERT INTO outbox (id, kind, payload, next_at) VALUES (?, ?, ?, 0)", (f"{name}-{started}", kind,
+                        json.dumps({"issue_id": ISSUE, "write_started": started, "enqueued_at": 1, **payload})))
+        self.bridge.store = Store(store.path)
+        before = len(self.authority.mutations)
+        for _ in range(3):
+            self.bridge.flush()
+        self.assertNotIn("OLD ", json.dumps([self.authority.mutations[before:], self.said("session-1"),
+                                             list(self.authority.comment_records.values())], default=str))
+        for name in rows:
+            for started in (False, True):
+                with self.subTest(row=name, started=started):
+                    row = self.bridge.store.outbox_row(f"{name}-{started}")
+                    self.assertFalse(row["payload"].get("applied"), row)
 
     async def test_a_staged_task_with_no_redelivery_is_released_by_the_service_loop(self):
         from hermes_fleet_linear_plugin.bridge import TASK_BODY

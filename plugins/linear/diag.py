@@ -62,7 +62,7 @@ REASONS = frozenset({
     "obsolete_progress", "superseded_terminal",
     "prereq_status_unapplied", "takeover_or_canceled", "content_owner_changed", "delegate_not_ours",
     "issue_closed", "human_routing_change",
-    "unlinked_content_required", "not_applied", "retired", "retired_unsettled",
+    "unlinked_content_required", "not_applied", "retired",
     # status skip
     "same_state", "human_started_state", "app_not_last_mover", "no_state_mapping",
     # delegate recovery / delegate write

@@ -470,26 +470,12 @@ class BoundLinearAPI(LinearAPI):
                 if (not teams_allowed or {(issue.get("team") or {}).get("id"), (issue.get("team") or {}).get("key")} & teams_allowed)
                 and (not projects_allowed or (issue.get("project") or {}).get("id") in projects_allowed)], more
 
-    def create_project(self, client_id, name, team_ids, *, description=None):
-        if self.specialist_scope is not None:
-            raise LinearError("Project creation is outside specialist scope", retryable=False)
-        self.viewer_id()
-        resolved = [self._scoped_team(team_id)["id"] for team_id in team_ids]
-        return super().create_project(client_id, name, resolved, description=description)
-
     def _scoped_team(self, team_id):
         team = self.graphql("query Team($id: String!) { team(id: $id) { id key } }", {"id": team_id}).get("team")
         if (not isinstance(team, dict) or not team.get("id") or
                 (self.identity.get("teams") and not {team.get("id"), team.get("key")} & set(self.identity["teams"]))):
             raise LinearError("Linear team is outside configured scope", retryable=False)
         return team
-
-    def link_issue(self, issue_id, related_issue_id, relation):
-        if self.specialist_scope is not None:
-            raise LinearError("Issue linking is outside specialist scope", retryable=False)
-        self.viewer_id()
-        left, right = self.issue(issue_id), self.issue(related_issue_id)
-        return super().link_issue(left["id"], right["id"], relation)
 
 def _owns_gateway() -> bool:
     """Whether this process is the running gateway: Core grants its gateway runtime lock to one process.
