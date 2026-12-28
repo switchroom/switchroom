@@ -133,7 +133,8 @@ def _lanes_for(tests):
             lanes['linear'] = True
         if fnmatch.fnmatch(name, 'test_linear_origin*_native.py'):
             lanes['origin'] = True
-        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py', 'test_check_plugins.py'}:
+        if (name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py', 'test_check_plugins.py'}
+                or fnmatch.fnmatch(name, 'test_plugin_sdk_*.py')):
             lanes['acp'] = True
         if name in {'test_linear_native_work_journey.py', 'test_linear_worker_questions.py'}:
             lanes['journey'] = True
@@ -187,7 +188,7 @@ def select(paths, full=False, reason='changed paths', event='push', added=()):
                 units_full = True
     lanes = {lane: True for lane in LANES} if runtime_full else _lanes_for(tests)
     if any(p.startswith('plugins/') and p.endswith(('.py', '.yaml', '.yml')) for p in paths):
-        lanes['acp'] = True  # the Core-import guard and check-plugins.py read every plugin against the pinned Core
+        lanes['acp'] = True  # this lane tests every plugin against the pinned Core
     if units_full:
         tests = set(available)
     if runtime_full:

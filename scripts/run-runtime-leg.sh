@@ -44,7 +44,9 @@ for proof in "${proofs[@]}"; do
       "$venv/bin/python" scripts/run-linear-scenarios.py \
         --agent-source "$agent" --pattern test_plugin_core_imports.py
       "$venv/bin/python" scripts/run-linear-scenarios.py \
-        --agent-source "$agent" --pattern test_check_plugins.py ;;
+        --agent-source "$agent" --pattern test_check_plugins.py
+      "$venv/bin/python" scripts/run-linear-scenarios.py \
+        --agent-source "$agent" --pattern 'test_plugin_sdk_*.py' ;;
     journey)
       (cd "$agent" && python -m pm.build_env --source . \
         --out "$work/journey-env" --group dev --group test --extra all --ci)

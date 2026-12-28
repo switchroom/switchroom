@@ -7,7 +7,6 @@
   },
   "old_style": {
     "plugins/camoufox-desktop": "Being converted to hermes_sdk.",
-    "plugins/kanban-worker-priority": "Being converted to hermes_sdk.",
     "plugins/kokoro-voice": "Being converted to hermes_sdk.",
     "plugins/linear": "Stays on the native plugin API.",
     "plugins/onepassword-connect": "hermes_sdk has no login-backend route, so it stays on the native plugin API."
@@ -21,6 +20,7 @@
         "bots.desktop.{…}",
         "browser.desktop_profile.dock_exec_line",
         "browser.desktop_profile.dock_launch",
+        "browser.desktop_profile.profile_dir",
         "hermes_cli.config.load_config_readonly",
         "hermes_cli.middleware.VALID_MIDDLEWARE",
         "hermes_constants.get_hermes_dir",
@@ -30,10 +30,9 @@
       ]
     },
     "plugins/kanban-worker-priority": {
-      "why": "In use before the check existed.",
+      "why": "hermes_sdk cannot read a setting outside plugins.entries, and parsing config.yaml would miss managed values.",
       "names": [
-        "hermes_cli.config.load_config_readonly",
-        "hermes_cli.plugins.VALID_HOOKS"
+        "hermes_cli.config.load_config_readonly"
       ]
     },
     "plugins/kokoro-voice": {

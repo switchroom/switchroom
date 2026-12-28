@@ -3,7 +3,7 @@
 Core moves modules between releases (tools.interrupt folded into tools.context). A plugin
 that still imports the old path fails at call time, and some plugins turn that into a quiet
 ``no_execution`` instead of an error. This reads the plugin sources statically and checks each
-``tools``, ``agent``, ``gateway`` and ``hermes_cli`` import (and each imported name) against the
+import of a package in CORE_PACKAGES (and each imported name) against the
 Core checkout the real-Agent lane supplies in HERMES_AGENT_SRC.
 
 An import inside a ``try`` with an ImportError handler is an optional path: it may be missing,
@@ -20,7 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
-CORE_PACKAGES = ("tools", "agent", "gateway", "hermes_cli")
+CORE_PACKAGES = ("tools", "agent", "gateway", "hermes_cli", "hermes_sdk", "hermes_constants", "hermes_yaml",
+                 "bots", "browser", "cron", "model_tools", "persistence", "speech")
 
 SHIM = re.compile(r"moved to ``([\w.]+)``")
 
