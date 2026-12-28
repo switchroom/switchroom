@@ -12,59 +12,59 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any
+from collections.abc import Mapping
+
+from hermes_sdk import HookContext, Plugin, Services, SetupContext, kanban
+from hermes_sdk.hooks import WorkerSpawned
 
 logger = logging.getLogger(__name__)
 
 PLUGIN_ID = "kanban-worker-priority"
-HOOK = "on_kanban_worker_spawned"
 MAX_NICE = 19
 
+plugin = Plugin()
 
-def _configured_nice() -> int:
+
+def _original_setting() -> object:
+    """``plugins.config.kanban-worker-priority.worker_nice`` from Hermes' merged config.
+
+    SDK gap: ``services.settings`` reads ``plugins.entries.<id>.settings`` and has no route to
+    ``plugins.config.<id>``, where this setting has always lived. Hermes' own loader also covers a
+    value kept in the managed config file.
+    """
+    from hermes_cli.config import load_config_readonly
+
+    node: object = load_config_readonly()
+    for key in ("plugins", "config", PLUGIN_ID, "worker_nice"):
+        node = node.get(key) if isinstance(node, Mapping) else None
+    return node
+
+
+def _configured_nice(services: Services) -> int:
     """The validated niceness from the plugin config; 0 means leave the worker alone."""
     try:
-        from hermes_cli.config import load_config_readonly
-
-        plugins = (load_config_readonly() or {}).get("plugins") or {}
-        raw = ((plugins.get("config") or {}).get(PLUGIN_ID) or {}).get("worker_nice")
-    except Exception:
-        return 0
-    if isinstance(raw, bool):
-        return 0
-    try:
-        nice = int(raw or 0)
-    except (TypeError, ValueError):
+        raw = services.settings.get("worker_nice")
+        if raw is None:
+            raw = _original_setting()
+        nice = 0 if isinstance(raw, bool) else int(raw or 0)  # type: ignore[call-overload]
+    except Exception:  # unreadable config or not a number
         return 0
     return nice if 0 < nice <= MAX_NICE else 0
 
 
-def apply_worker_nice(pid: int, nice: int | None = None) -> int:
+def apply_worker_nice(pid: int, nice: int) -> int:
     """Renice the worker's process group to ``nice``; return the value applied (0 = untouched).
 
     The group is the worker and everything it started; the group form also covers every thread,
     which Linux nices per-thread.
     """
-    if not hasattr(os, "setpriority"):
-        return 0
-    if nice is None:
-        nice = _configured_nice()
-    if not 0 < nice <= MAX_NICE:
+    if not hasattr(os, "setpriority") or not 0 < nice <= MAX_NICE:
         return 0
     try:
         os.setpriority(os.PRIO_PGRP, pid, nice)
     except OSError:
         return 0
     return nice
-
-
-def _on_kanban_worker_spawned(worker_pid: int | None = None, **_: Any) -> None:
-    if not worker_pid:
-        return
-    try:
-        apply_worker_nice(int(worker_pid))
-    except Exception as exc:  # an observer must never break the dispatcher
-        logger.debug("kanban-worker-priority failed: %s", type(exc).__name__)
 
 
 def _is_kanban_managed_worker() -> bool:
@@ -79,18 +79,21 @@ def _is_kanban_managed_worker() -> bool:
     return name == "agent.managed_worker" and bool(os.environ.get("HERMES_KANBAN_TASK"))
 
 
-def register(ctx) -> None:
-    """Renice a Kanban managed worker's own group; register the observer when Core can fire it."""
+@plugin.setup
+def renice_managed_worker(ctx: SetupContext) -> None:
+    """Renice a Kanban managed worker's own group when the plugin loads inside it."""
     try:
         if _is_kanban_managed_worker():
-            apply_worker_nice(os.getpid())
+            apply_worker_nice(os.getpid(), _configured_nice(ctx.services))
     except Exception as exc:  # never break plugin loading
         logger.debug("%s: managed worker renice failed: %s", PLUGIN_ID, type(exc).__name__)
-    try:
-        from hermes_cli.plugins import VALID_HOOKS
-    except Exception:
-        VALID_HOOKS = ()
-    if HOOK not in VALID_HOOKS:
-        logger.warning("%s: core has no %s hook; worker priority is not applied", PLUGIN_ID, HOOK)
+
+
+@plugin.on(kanban.worker.spawned)
+def renice_spawned_worker(ctx: HookContext, event: WorkerSpawned) -> None:
+    if not event.worker_pid:
         return
-    ctx.register_hook(HOOK, _on_kanban_worker_spawned)
+    try:
+        apply_worker_nice(event.worker_pid, _configured_nice(ctx.services))
+    except Exception as exc:  # an observer must never break the dispatcher
+        logger.debug("%s failed: %s", PLUGIN_ID, type(exc).__name__)
