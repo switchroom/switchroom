@@ -507,17 +507,17 @@ class TabTests(Driver, unittest.TestCase):
             points = json.loads(run.call_args.args[0][3])["points"]
             self.assertEqual([[round(v) for v in p] for p in points], [expected], dpr)
 
-    def _vision(self, dpr):
-        """Two browser_vision calls whose camofox client fetches a 1427x760 screenshot, with a stand-in
-        Pillow that records the size asked for."""
+    def _vision(self, viewport, image=(1427, 760)):
+        """Two browser_vision calls whose camofox client fetches an ``image``-sized screenshot of a
+        ``viewport``-sized page, with a stand-in Pillow that records the size asked for."""
         client = sys.modules["plugins.camofox.camofox_client"]
         client.get_raw = lambda path, params=None, timeout=None: types.SimpleNamespace(
-            content=b"1427x760", headers={}, status_code=200)
+            content=b"%dx%d" % image, headers={}, status_code=200)
         sizes = []
 
         class Image:
             Resampling = types.SimpleNamespace(LANCZOS=1)
-            width, height = 1427, 760
+            size = image
 
             @classmethod
             def open(cls, data):
@@ -542,16 +542,23 @@ class TabTests(Driver, unittest.TestCase):
             return json.dumps({"success": True})
 
         with mock.patch.dict(sys.modules, {"PIL": pil}), \
-                mock.patch.object(self.tabs, "evaluate", lambda *a, **k: dpr):
+                mock.patch.object(self.tabs, "evaluate", lambda *a, **k: json.dumps(viewport)):
             for _ in range(2):  # the second call must not scale twice
                 self.run_wrapper("browser_vision", look, task_id=TASK)
         return seen, sizes
 
-    def test_vision_screenshot_is_in_the_same_css_pixels_as_the_pointer_tools(self):
-        self.assertEqual(self._vision(1.25), ([b"1142x608"] * 2, [(1142, 608)] * 2))
+    def test_vision_screenshot_is_resized_to_the_viewport(self):
+        self.assertEqual(self._vision((1142, 608)), ([b"1142x608"] * 2, [(1142, 608)] * 2))
 
-    def test_vision_screenshot_is_untouched_at_scale_1(self):
-        self.assertEqual(self._vision(1), ([b"1427x760"] * 2, []))
+    def test_vision_screenshot_follows_the_viewport_when_the_page_is_zoomed(self):
+        # 80% zoom on a 1.25 screen: devicePixelRatio is 1, but the image is still 1.25x the viewport.
+        self.assertEqual(self._vision((1428, 760), image=(1785, 950))[0], [b"1428x760"] * 2)
+
+    def test_vision_screenshot_is_untouched_when_it_already_matches_the_viewport(self):
+        self.assertEqual(self._vision((1427, 760)), ([b"1427x760"] * 2, []))
+
+    def test_vision_screenshot_is_untouched_when_the_viewport_is_nonsense(self):
+        self.assertEqual(self._vision((0, 608)), ([b"1427x760"] * 2, []))
 
     def test_click_at_falls_back_to_the_server_click_when_device_input_fails(self):
         self._device(returncode=1, stdout='{"ok": false, "error": "RuntimeError: cannot open X display :20"}')

@@ -582,13 +582,15 @@ def browser_tabs(args: dict, task_id: Optional[str], scrub: Callable[[str, list[
 _SCREENSHOT_PATH = re.compile(r"/tabs/([^/]+)/screenshot$")
 
 
-def _shrink(png: bytes, factor: float) -> bytes:
+def _resize(png: bytes, size: tuple[int, int]) -> Optional[bytes]:
+    """``png`` resized to ``size``, or None when it already is that size."""
     from PIL import Image  # a Hermes core dependency
 
     with Image.open(io.BytesIO(png)) as image:
+        if image.size == size:
+            return None
         out = io.BytesIO()
-        image.resize((round(image.width / factor), round(image.height / factor)),
-                     Image.Resampling.LANCZOS).save(out, "PNG")
+        image.resize(size, Image.Resampling.LANCZOS).save(out, "PNG")
     return out.getvalue()
 
 
@@ -599,14 +601,18 @@ def _in_css_pixels(get_raw: Callable[..., Any]) -> Callable[..., Any]:
         if match is None:
             return reply
         try:
-            dpr = float(evaluate((params or {})["userId"], urllib.parse.unquote(match[1]),
-                                 "window.devicePixelRatio", 5000))
-            if dpr == 1:
+            # The viewport itself, not devicePixelRatio: page zoom changes the ratio but not the image.
+            raw = evaluate((params or {})["userId"], urllib.parse.unquote(match[1]),
+                           "JSON.stringify([window.innerWidth, window.innerHeight])", 5000)
+            width, height = (int(v) for v in json.loads(raw))
+            if width <= 0 or height <= 0:
+                raise ValueError(f"viewport {width}x{height}")
+            png = _resize(reply.content, (width, height))
+            if png is None:
                 return reply
-            return types.SimpleNamespace(content=_shrink(reply.content, dpr), headers=reply.headers,
-                                         status_code=reply.status_code)
+            return types.SimpleNamespace(content=png, headers=reply.headers, status_code=reply.status_code)
         except Exception as exc:  # noqa: BLE001 - an unscaled screenshot beats none
-            logger.warning("camoufox-desktop: screenshot left in device pixels: %s", exc)
+            logger.warning("camoufox-desktop: screenshot left unscaled: %s", exc)
             return reply
 
     wrapper.css_pixels = True
@@ -614,8 +620,8 @@ def _in_css_pixels(get_raw: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def css_screenshots() -> None:
-    """The server screenshots in device pixels, but the pointer tools take CSS pixels (and the model is
-    told to read them off the screenshot). Shrink the image the camofox plugin fetches, once per module."""
+    """The server's screenshot is not in CSS pixels, but the pointer tools are (and the model is told to
+    read them off the screenshot). Resize the image the camofox plugin fetches to the viewport; wraps once."""
     for module in _modules("camofox_client"):
         get_raw = getattr(module, "get_raw", None)
         if callable(get_raw) and not getattr(get_raw, "css_pixels", False):
