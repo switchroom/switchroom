@@ -1301,9 +1301,8 @@ class Kanban:
         A second park on one task trips core's block-loop breaker, and a core with held cards leaves
         it in triage unless the caller says it is releasing that one card. Older cores have no such
         keyword."""
-        if "allow_loop_parked" in inspect.signature(self.kb.unblock_task).parameters:
-            return self.kb.unblock_task(conn, task_id, allow_loop_parked=True)
-        return self.kb.unblock_task(conn, task_id)
+        released = "allow_loop_parked" in inspect.signature(self.kb.unblock_task).parameters
+        return self.kb.unblock_task(conn, task_id, **({"allow_loop_parked": True} if released else {}))
 
     def block_scheduled_park(self, task_id: str, reason: str, expected_event_id: int) -> bool:
         """Hand a scheduled park to a person: a needs_input block while the park's newest event is
