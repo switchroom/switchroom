@@ -18,10 +18,12 @@ the same way the password scrub already reads it, and talks to the local service
 * keep-alive while a human holds the screen, so the server's idle reaper cannot close the tab under
   them, and closing the session group's untracked tabs when the session ends;
 * the empty first snapshot after navigate (the server navigates with ``waitUntil: 'commit'``);
-* naming the browser and the live tab in a screen handoff, with the Camoufox tab brought to front.
+* naming the browser and the live tab in a screen handoff, with the Camoufox tab brought to front;
+* one coordinate space for the pointer tools: CSS pixels, in the screenshot too (HF-1016).
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -32,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -574,6 +577,51 @@ def browser_tabs(args: dict, task_id: Optional[str], scrub: Callable[[str, list[
         return _fail(f"browser_tabs {action} failed: {type(exc).__name__}")
 
 
+# ---- screenshots in CSS pixels ----
+
+_SCREENSHOT_PATH = re.compile(r"/tabs/([^/]+)/screenshot$")
+
+
+def _shrink(png: bytes, factor: float) -> bytes:
+    from PIL import Image  # a Hermes core dependency
+
+    with Image.open(io.BytesIO(png)) as image:
+        out = io.BytesIO()
+        image.resize((round(image.width / factor), round(image.height / factor)),
+                     Image.Resampling.LANCZOS).save(out, "PNG")
+    return out.getvalue()
+
+
+def _in_css_pixels(get_raw: Callable[..., Any]) -> Callable[..., Any]:
+    def wrapper(path: str, params: Optional[dict] = None, timeout: Optional[int] = None) -> Any:
+        reply = get_raw(path, params=params, timeout=timeout)
+        match = _SCREENSHOT_PATH.search(path)
+        if match is None:
+            return reply
+        try:
+            dpr = float(evaluate((params or {})["userId"], urllib.parse.unquote(match[1]),
+                                 "window.devicePixelRatio", 5000))
+            if dpr == 1:
+                return reply
+            return types.SimpleNamespace(content=_shrink(reply.content, dpr), headers=reply.headers,
+                                         status_code=reply.status_code)
+        except Exception as exc:  # noqa: BLE001 - an unscaled screenshot beats none
+            logger.warning("camoufox-desktop: screenshot left in device pixels: %s", exc)
+            return reply
+
+    wrapper.css_pixels = True
+    return wrapper
+
+
+def css_screenshots() -> None:
+    """The server screenshots in device pixels, but the pointer tools take CSS pixels (and the model is
+    told to read them off the screenshot). Shrink the image the camofox plugin fetches, once per module."""
+    for module in _modules("camofox_client"):
+        get_raw = getattr(module, "get_raw", None)
+        if callable(get_raw) and not getattr(get_raw, "css_pixels", False):
+            module.get_raw = _in_css_pixels(get_raw)
+
+
 # ---- real pointer input (see trusted_input.py) ----
 
 TRUSTED_INPUT = Path(__file__).with_name("trusted_input.py")
@@ -613,7 +661,8 @@ def _run_trusted(action: str, session: dict[str, Any], points: list[tuple[float,
         ox, oy, dpr = json.loads(raw) if isinstance(raw, str) else (None, None, None)
         if not all(isinstance(v, (int, float)) for v in (ox, oy, dpr)) or dpr <= 0:
             return "window origin unavailable"
-        screen = [[ox + x * dpr, oy + y * dpr] for x, y in points]
+        # The window origin is in CSS pixels, like the points; X11 wants device pixels.
+        screen = [[(ox + x) * dpr, (oy + y) * dpr] for x, y in points]
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "HOME")}
         env["DISPLAY"] = display
         xauth = _xauthority()
@@ -781,5 +830,5 @@ def handoff_reason(reason: str, view: dict[str, str]) -> str:
 
 
 __all__ = ["ACTION_TOOLS", "BROWSER_TABS_DESCRIPTION", "adopt_focused_tab", "after_action", "before_action",
-           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_DESCRIPTION", "browser_drag", "BROWSER_DRAG_DESCRIPTION", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
+           "browser_tabs", "css_screenshots", "browser_click_at", "BROWSER_CLICK_AT_DESCRIPTION", "browser_drag", "BROWSER_DRAG_DESCRIPTION", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
            "remember", "settle_snapshot", "start_keepalive", "tracked_session"]

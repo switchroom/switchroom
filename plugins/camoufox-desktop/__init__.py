@@ -463,6 +463,8 @@ def _drive(tool_name: str, task_id: str, next_call: Callable[[], Forward]) -> tu
     if refused is not None:
         return Return(refused), ""
     before = tabs.before_action(tool_name, task_id)
+    if tool_name == "browser_vision":
+        tabs.css_screenshots()
     forward = next_call()
     if forward.lossy or isinstance(forward.value, Unavailable):
         tabs.remember(task_id)
