@@ -9,7 +9,9 @@ no-new-privileges (the workflow passes those flags). It proves, without the netw
   loopback with an access key, and refuses unauthenticated requests;
 * Camoufox opens HEADED on an X display (a private Xvnc, as the Bot Desktop uses) and renders one
   local page, which is snapshotted and screenshotted; its window is on the X display;
-* SIGTERM checkpoints the session's cookies to the persistent profile directory.
+* SIGTERM checkpoints the session's cookies to the persistent profile directory;
+* a login save that writes half a file and never finishes is abandoned: the next request gets a
+  fresh session with the last good saved logins, and that file is left as it was.
 
 Writes evidence (screenshot, service log, summary) to --out.
 """
@@ -38,6 +40,31 @@ MARKER = "hermes-fleet-camoufox-smoke"
 SMOKE_LANG = "en-AU"
 SMOKE_TZ = "Australia/Sydney"
 DISPLAY_NUM = 87
+# Preloaded into the server: while the switch file exists, a login save (Playwright's storageState)
+# writes half a file and never settles.
+HANG_PRELOAD = """\
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv[1] && process.argv[1].endsWith('server.js')) {
+  const { firefox } = require(path.join(process.env.CAMOFOX_SERVER_DIR, 'node_modules/playwright-core'));
+  const launch = firefox.launch;
+  firefox.launch = async function (...args) {
+    const browser = await launch.apply(this, args);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (...options) => {
+      const context = await newContext(...options);
+      const save = context.storageState.bind(context);
+      context.storageState = (opts = {}) => {
+        if (!fs.existsSync(process.env.SMOKE_HANG_SWITCH)) return save(opts);
+        if (opts.path) fs.writeFileSync(opts.path, '{"cookies": [');
+        return new Promise(() => {});
+      };
+      return context;
+    };
+    return browser;
+  };
+}
+"""
 
 
 def fail(message: str) -> None:
@@ -122,6 +149,55 @@ class _Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def check_hung_save(base: str, key: str, page: str, home: Path, switch: Path) -> dict:
+    """One identity's login save hangs; the identity must still be usable."""
+    user = {"userId": "smoke-hung", "sessionKey": "smoke", "url": page}
+    close = f"{base}/sessions/{user['userId']}"
+    profiles = home / "camofox-browser" / "profiles"
+    before = set(profiles.glob("*/storage-state.json"))
+    request(base + "/tabs", "POST", user, key=key, timeout=120)
+    request(close, "DELETE", key=key, timeout=60)
+    saved = set(profiles.glob("*/storage-state.json")) - before
+    if len(saved) != 1:
+        fail(f"closing a session did not save its logins: {saved}")
+    state = saved.pop()
+    good = state.read_bytes()
+
+    request(base + "/tabs", "POST", user, key=key, timeout=120)
+    switch.touch()
+
+    def close_session() -> None:
+        try:
+            request(close, "DELETE", key=key, timeout=90)
+        except OSError:
+            pass  # the tab request below is the assertion
+
+    closer = threading.Thread(target=close_session, daemon=True)
+    closer.start()
+    time.sleep(1)
+    started = time.monotonic()
+    try:
+        _, raw = request(base + "/tabs", "POST", user, key=key, timeout=60)
+    except OSError as exc:
+        fail(f"no new tab while a login save hangs: {exc}")
+    seconds = round(time.monotonic() - started, 1)
+    tab_id = json.loads(raw)["tabId"]
+    _, raw = request(f"{base}/tabs/{tab_id}/evaluate", "POST",
+                     {"userId": user["userId"], "expression": "document.cookie"}, key=key, timeout=60)
+    if MARKER not in json.loads(raw)["result"]:
+        fail("the fresh session did not get the last good saved logins")
+    closer.join(timeout=60)
+    if state.read_bytes() != good:
+        fail("a hung login save changed the last good saved logins file")
+    leftovers = [p.name for p in state.parent.iterdir() if ".tmp-" in p.name]
+    if leftovers:
+        fail(f"a hung login save left partial files behind: {leftovers}")
+    switch.unlink()
+    request(close, "DELETE", key=key, timeout=60)
+    json.loads(state.read_bytes())
+    return {"new_tab_seconds": seconds}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
@@ -162,8 +238,11 @@ def main() -> int:
     env = {k: v for k, v in os.environ.items() if not k.startswith("CAMOFOX_")}
     # The service derives the browser's locale and time zone from the container: LANG is the image's
     # en_AU.UTF-8, and TZ is set as a deployment's compose would.
+    switch = home / "hang-login-save"
+    preload = home / "hang-login-save.cjs"
+    preload.write_text(HANG_PRELOAD)
     env.update(HERMES_HOME=str(home), CAMOFOX_PORT="19377", CAMOFOX_SERVER_DIR=args.server_dir,
-               TZ=SMOKE_TZ)
+               TZ=SMOKE_TZ, NODE_OPTIONS=f"--require={preload}", SMOKE_HANG_SWITCH=str(switch))
     log = open(out / "camofox-browser.log", "w")
     service = subprocess.Popen([args.service], env=env, stdout=log, stderr=subprocess.STDOUT)
     base = "http://127.0.0.1:19377"
@@ -226,6 +305,7 @@ def main() -> int:
         if MARKER not in tree:
             fail("no Camoufox window with the test page title on the X display (not headed?)")
         summary["headed_window"] = True
+        summary["hung_login_save"] = check_hung_save(base, key, page, home, switch)
         _, raw = request(base + "/health", timeout=5)
         summary["health"] = {k: v for k, v in json.loads(raw).items() if k in ("browserConnected", "activeTabs")}
     finally:
@@ -238,7 +318,7 @@ def main() -> int:
         httpd.shutdown()
         xvnc.terminate()
     states = list((home / "camofox-browser" / "profiles").glob("*/storage-state.json"))
-    if not states or MARKER not in states[0].read_text():
+    if len(states) < 2 or any(MARKER not in state.read_text() for state in states):
         fail("SIGTERM did not checkpoint the session cookies to the profile directory")
     summary["checkpoint"] = True
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

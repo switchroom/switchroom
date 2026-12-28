@@ -41,10 +41,12 @@ class LockTests(unittest.TestCase):
         self.assertEqual((s["package"], s["version"]), ("@askjo/camofox-browser", "1.19.0"))
         self.assertTrue(s["tarball"].startswith("https://registry.npmjs.org/@askjo/camofox-browser/-/"))
         self.assertRegex(s["integrity"], r"^sha512-[A-Za-z0-9+/]{86}==$")
-        patch, stable = s["patches"]
+        patch, stable, bounded = s["patches"]
         self.assertEqual(patch["id"], "official-camoufox")
         self.assertEqual(stable["id"], "stable-fingerprint")
         self.assertTrue((ROOT / stable["file"]).is_file())
+        self.assertEqual(bounded["id"], "bounded-checkpoint")
+        self.assertTrue((ROOT / bounded["file"]).is_file())
         self.assertTrue((ROOT / patch["file"]).is_file())
         # The same change, offered upstream (docs/camoufox.md): drop the patch once a release has it.
         self.assertEqual(patch["upstream"], "https://github.com/jo-inc/camofox-browser/pull/15715")
@@ -242,6 +244,7 @@ class ImageTests(unittest.TestCase):
             "/opt/camoufox/.hermes-fleet-provenance.json", "/usr/share/icons/hicolor/${size}x${size}/apps/camoufox.png",
             "git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch",
             "git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch",
+            "git apply --whitespace=nowarn /tmp/camofox-browser-release/bounded-checkpoint.patch",
             "npm ci --omit=dev --ignore-scripts", "test ! -e node_modules/camoufox-js",
             "COPY docker/s6-rc.d/camofox-browser/ /etc/s6-overlay/s6-rc.d/camofox-browser/",
             "COPY docker/s6-rc.d/user/contents.d/camofox-browser",

@@ -190,6 +190,7 @@ RUN set -eu; \
     cd /opt/camofox-browser; \
     git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch; \
     git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch; \
+    git apply --whitespace=nowarn /tmp/camofox-browser-release/bounded-checkpoint.patch; \
     cp /tmp/camofox-browser-release/package-lock.json package-lock.json; \
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
     test "$(node -p 'require("./package.json").version')" = "$(field version)"; \
