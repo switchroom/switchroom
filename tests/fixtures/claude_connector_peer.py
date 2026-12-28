@@ -1,5 +1,6 @@
 """No credentials or business operations: deterministic connector ACP peer."""
 import json
+from pathlib import Path
 import sys
 
 NAME = 'mcp__claude_ai_Example__read'
@@ -10,6 +11,10 @@ call_id = 'native-1'
 
 def send(data):
     print(json.dumps(data), flush=True)
+
+def stall():
+    # Say the call is in flight, then answer nothing: only Stop can end it.
+    Path(sys.argv[2]).touch()
 
 def event(name, identity, kind, **data):
     update = {'sessionUpdate': kind, 'toolCallId': identity,
@@ -29,6 +34,9 @@ for line in sys.stdin:
     result = {}
     if m.get('id') in {'native-1', 'native-2'} and method is None:
         allowed = m['result']['outcome'].get('optionId') == 'yes'
+        if sys.argv[1] == 'stall_after':
+            stall()
+            continue
         expected = m['id'] == 'native-1'
         assert allowed == expected
         event(NAME, m['id'], 'tool_call_update', status='completed' if allowed else 'failed', rawOutput={'value': 42} if allowed else {'denied': True})
@@ -54,6 +62,9 @@ for line in sys.stdin:
         result = {}
     elif method == 'session/prompt':
         prompt_id = m['id']
+        if sys.argv[1] == 'stall_before':
+            stall()
+            continue
         if sys.argv[1] == 'no_execution':
             send({'method': 'session/update', 'params': {'sessionId': sid, 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Tool succeeded, I promise.'}}}})
         else:

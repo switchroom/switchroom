@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import importlib.util
 import json
 from pathlib import Path
@@ -30,20 +31,22 @@ def _refs(result):
                    and isinstance(row.get('tool_name'), str) and _REF.fullmatch(row['tool_name'])})
 
 
-def _capture_cancel_event():
-    # Capture host identity before ACP moves work onto its own thread. Never
-    # accept cancellation authority from tool arguments or another session.
-    try:
-        from tools.context import acting_for_tid, is_thread_interrupted
-    except ImportError:  # cores before tools/interrupt.py folded into tools/context.py
-        from tools.interrupt import acting_for_tid, is_thread_interrupted
-    tids = (threading.get_ident(), acting_for_tid.get())
+class HostCancelEvent(threading.Event):
+    """Hermes' Stop as the event the ACP client polls.
 
-    class HostCancelEvent(threading.Event):
-        def is_set(self):
-            return super().is_set() or any(is_thread_interrupted(tid) for tid in tids)
+    `interrupted` answers for the thread running the tool call, so only that thread asks. The ACP
+    client also reads this event on its own pipe threads; the tool thread's poll sets it for them.
+    Cancellation never comes from tool arguments or another session.
+    """
+    def __init__(self, interrupted):
+        super().__init__()
+        self._interrupted = interrupted
+        self._owner = threading.get_ident()
 
-    return HostCancelEvent()
+    def is_set(self):
+        if not super().is_set() and threading.get_ident() == self._owner and self._interrupted():
+            self.set()
+        return super().is_set()
 
 
 class NativeGate:
@@ -147,6 +150,7 @@ class NativeGate:
         return {'status': 'no_execution', 'retry': False}
 
 
+@functools.cache
 def _load_acp():
     path = Path(__file__).resolve().parents[1] / 'model-providers/claude-acp/client.py'
     spec = importlib.util.spec_from_file_location('_fleet_connector_acp', path)
@@ -185,7 +189,7 @@ class NativeBackend:
                 return True
         return False
 
-    def run(self, query=None, tool=None, arguments=None):
+    def run(self, query=None, tool=None, arguments=None, *, interrupted=bool):
         if tool is not None and not self.authorized(tool):
             return {'status': 'denied', 'retry': False, 'reason': 'profile_policy'}
         gate = NativeGate(tool, arguments, self.authorized)
@@ -218,10 +222,9 @@ class NativeBackend:
         usage = None
         error = None
         try:
-            cancel_event = _capture_cancel_event()
             response = client._create_sync(model=self.model,
                 messages=[{'role': 'user', 'content': canonical(payload)}], tools=[], timeout=self.timeout,
-                _cancel_event=cancel_event)
+                _cancel_event=HostCancelEvent(interrupted))
             raw_usage = response.usage
             usage = {key: getattr(raw_usage, key, None) for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')}
         except Exception as exc:
@@ -243,36 +246,16 @@ class ConnectorTools:
     def __init__(self, backend=None):
         self.backend = backend or NativeBackend()
 
-    def claude_connector_search(self, query):
+    def claude_connector_search(self, query, *, interrupted=bool):
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
             return {'status': 'invalid_input', 'retry': False}
-        return self.backend.run(query=query)
+        return self.backend.run(query=query, interrupted=interrupted)
 
-    def claude_connector_call(self, tool, arguments):
+    def claude_connector_call(self, tool, arguments, *, interrupted=bool):
         if not isinstance(tool, str) or not _REF.fullmatch(tool) or not isinstance(arguments, dict):
             return {'status': 'invalid_input', 'retry': False}
         try:
             canonical(arguments)
         except (ValueError, TypeError, RecursionError):
             return {'status': 'invalid_input', 'retry': False}
-        return self.backend.run(tool=tool, arguments=arguments)
-
-
-def register(ctx):
-    if ctx.get_config('enabled', False) is not True:
-        return
-    # Not 'model': Hermes reserves model/plugins/security/settings as roots for plugin-relative settings
-    # keys, so ctx.get_config('model') raises ValueError and register() would never finish (HF-793).
-    tools = ConnectorTools(NativeBackend(ctx.get_config('worker_model', 'sonnet'), ctx.get_config('timeout', 90)))
-    def search(args, **kwargs):
-        return json.dumps(tools.claude_connector_search((args or {}).get('query')))
-    def call(args, **kwargs):
-        args = args or {}
-        return json.dumps(tools.claude_connector_call(args.get('tool'), args.get('arguments')))
-    for name, handler, properties in [
-        ('claude_connector_search', search, {'query': {'type': 'string', 'maxLength': 2000}}),
-        ('claude_connector_call', call, {'tool': {'type': 'string'}, 'arguments': {'type': 'object'}}),
-    ]:
-        ctx.register_tool(name=name, toolset='claude_account_connectors',
-            schema={'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False},
-            handler=handler)
+        return self.backend.run(tool=tool, arguments=arguments, interrupted=interrupted)

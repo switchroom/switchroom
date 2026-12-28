@@ -1,9 +1,10 @@
-"""A plugin-context test double that enforces Hermes' real settings-key contract (HF-793).
+"""Hermes' real settings-key contract, for tests that run with or without Hermes (HF-793).
 
 Why this exists: ``claude-account-connectors`` called ``ctx.get_config('model', ...)`` for months while
 its tests passed, because the tests' fake context returned the default for any key. Hermes core
-rejects that key (``model`` is a reserved settings root), so ``register()`` raised on a real
-gateway and the plugin's tools never loaded. A fake that accepts what core rejects proves nothing.
+rejects that key (``model`` is a reserved settings root), so the plugin failed to load on a real
+gateway. ``hermes_sdk.testing.FakeSettings`` rejects it as well, but only where Hermes is installed; the
+static guard in ``tests/test_plugin_context_fixture.py`` also catches it in a plain checkout.
 
 The contract is core's ``hermes_cli.plugins_state._plugin_relative_segments``:
 
@@ -13,9 +14,7 @@ The contract is core's ``hermes_cli.plugins_state._plugin_relative_segments``:
   ``model``, ``plugins``, ``security``, ``settings`` (these are core config roots, so a plugin may
   not use them as the root of its own key).
 
-Violations raise ``ValueError`` (core also logs ``Rejected config path ...``). Values are read from
-``plugins.entries.<plugin_id>.settings`` and fall back to the legacy ``config`` subtree, as core's
-``PluginContext.get_config`` does.
+Violations raise ``ValueError`` (core also logs ``Rejected config path ...``).
 
 Validator source, in order of preference:
 
@@ -30,7 +29,7 @@ copy cannot silently drift in any environment that has core.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Mapping
+from typing import Callable
 
 # ---- faithful copy of hermes_cli/plugins_state.py (do not "improve"; mirror core) -----------------
 _PLUGIN_SETTING_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -62,50 +61,3 @@ def _real_relative_segments() -> Callable[[str], tuple[str, ...]] | None:
 REAL_RELATIVE_SEGMENTS = _real_relative_segments()
 VALIDATOR_SOURCE = "hermes_cli" if REAL_RELATIVE_SEGMENTS is not None else "vendored copy"
 plugin_relative_segments: Callable[[str], tuple[str, ...]] = REAL_RELATIVE_SEGMENTS or _vendored_relative_segments
-
-_UNSET = object()
-
-
-def _nested(root: object, segments: tuple[str, ...], default: Any) -> Any:
-    current = root
-    for segment in segments:
-        if not isinstance(current, Mapping) or segment not in current:
-            return default
-        current = current[segment]
-    return current
-
-
-class RealContractContext:
-    """Stands in for ``PluginContext``: real key validation, recorded tool registrations.
-
-    ``settings`` is the plugin's ``plugins.entries.<id>.settings`` mapping, ``legacy_config`` its old
-    ``config`` subtree. ``rejected`` lists every key core would have refused, in call order, so a
-    test can assert on it even when the plugin swallowed the error.
-    """
-
-    def __init__(self, plugin_id: str, settings: Mapping[str, Any] | None = None,
-                 legacy_config: Mapping[str, Any] | None = None) -> None:
-        self.plugin_id = plugin_id
-        self.settings = dict(settings or {})
-        self.legacy_config = dict(legacy_config or {})
-        self.rejected: list[Any] = []
-        self.tools: dict[str, dict[str, Any]] = {}
-
-    def get_config(self, key: str, default: Any = None) -> Any:
-        try:
-            segments = plugin_relative_segments(key)
-        except ValueError:
-            self.rejected.append(key)
-            raise
-        value = _nested(self.settings, segments, _UNSET)
-        if value is not _UNSET:
-            return value
-        return _nested(self.legacy_config, segments, default)
-
-    def register_tool(self, *, name: str, toolset: str, schema: Mapping[str, Any],
-                      handler: Callable[..., Any], **extra: Any) -> None:
-        if not name or not toolset or not callable(handler) or not isinstance(schema, Mapping):
-            raise ValueError(f"malformed tool registration for {name!r}")
-        if name in self.tools:
-            raise ValueError(f"tool {name!r} registered twice")
-        self.tools[name] = {"toolset": toolset, "schema": dict(schema), "handler": handler, **extra}
