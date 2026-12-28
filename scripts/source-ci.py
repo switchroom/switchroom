@@ -28,6 +28,7 @@ COMPONENTS = {
                  'test_chromium_sandbox_*.py'),
     'perplexity': ('test_perplexity_provider.py',),
     'tooling': ('test_tooling_policy_hook.py',),
+    'plugin_check': ('test_check_plugins.py',),
     'image_extras': ('test_bot_screen_stale_lock.py', 'test_keep_container_groups.py',
                      'test_container_start.py'),
 }
@@ -43,6 +44,8 @@ PREFIXES = {
     'tests/fixtures/claude_': 'claude',
 }
 EXACT = {'scripts/claude-acp-subscription': 'claude',
+         'scripts/check-plugins.py': 'plugin_check',
+         'scripts/check-plugins.json': 'plugin_check',
          'scripts/tooling-policy-hook': 'tooling',
          'scripts/hermes-tooling': 'tooling',
          'scripts/bot-screen-stale-lock.py': 'image_extras',
@@ -130,7 +133,7 @@ def _lanes_for(tests):
             lanes['linear'] = True
         if fnmatch.fnmatch(name, 'test_linear_origin*_native.py'):
             lanes['origin'] = True
-        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py',}:
+        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py', 'test_check_plugins.py'}:
             lanes['acp'] = True
         if name in {'test_linear_native_work_journey.py', 'test_linear_worker_questions.py'}:
             lanes['journey'] = True
@@ -183,8 +186,8 @@ def select(paths, full=False, reason='changed paths', event='push', added=()):
             else:
                 units_full = True
     lanes = {lane: True for lane in LANES} if runtime_full else _lanes_for(tests)
-    if any(p.startswith('plugins/') and p.endswith('.py') for p in paths):
-        lanes['acp'] = True  # the Core-import guard reads every plugin against the pinned Core
+    if any(p.startswith('plugins/') and p.endswith(('.py', '.yaml', '.yml')) for p in paths):
+        lanes['acp'] = True  # the Core-import guard and check-plugins.py read every plugin against the pinned Core
     if units_full:
         tests = set(available)
     if runtime_full:

@@ -1,0 +1,97 @@
+{
+  "copied": {
+    "plugins/camofox": "https://github.com/NousResearch/hermes-official-plugins",
+    "plugins/claude-subscription-directsdk": "https://github.com/NousResearch/hermes-official-plugins",
+    "plugins/homeassistant": "https://github.com/NousResearch/hermes-official-plugins",
+    "plugins/model-providers/claude-acp": "https://github.com/mvdbastos/hermes-acp-agents"
+  },
+  "old_style": {
+    "plugins/camoufox-desktop": "Being converted to hermes_sdk.",
+    "plugins/kanban-worker-priority": "Being converted to hermes_sdk.",
+    "plugins/kokoro-voice": "Being converted to hermes_sdk.",
+    "plugins/linear": "Stays on the native plugin API.",
+    "plugins/onepassword-connect": "hermes_sdk has no login-backend route, so it stays on the native plugin API."
+  },
+  "imports": {
+    "plugins/camoufox-desktop": {
+      "why": "In use before the check existed.",
+      "names": [
+        "agent.secret_scope.get_secret",
+        "bots.desktop",
+        "bots.desktop.{…}",
+        "browser.desktop_profile.dock_exec_line",
+        "browser.desktop_profile.dock_launch",
+        "hermes_cli.config.load_config_readonly",
+        "hermes_cli.middleware.VALID_MIDDLEWARE",
+        "hermes_constants.get_hermes_dir",
+        "hermes_constants.get_hermes_home",
+        "tools.bot_desktop.{…}",
+        "tools.registry.registry"
+      ]
+    },
+    "plugins/kanban-worker-priority": {
+      "why": "In use before the check existed.",
+      "names": [
+        "hermes_cli.config.load_config_readonly",
+        "hermes_cli.plugins.VALID_HOOKS"
+      ]
+    },
+    "plugins/kokoro-voice": {
+      "why": "In use before the check existed.",
+      "names": [
+        "agent.transcription_provider.TranscriptionProvider",
+        "agent.tts_provider.TTSProvider",
+        "gateway.response_filters.is_intentional_silence_response",
+        "gateway.response_filters.strip_trailing_silence_marker",
+        "gateway.session_surface",
+        "hermes_cli.config.load_config_readonly",
+        "hermes_cli.plugin_session.turn_origin",
+        "hermes_cli.plugins.VALID_HOOKS",
+        "hermes_constants.get_hermes_dir",
+        "speech.synthesis.text_normalize.prepare_spoken_text",
+        "tools.tts_tool._default_output_dir"
+      ]
+    },
+    "plugins/linear": {
+      "why": "In use before the check existed.",
+      "names": [
+        "agent.delegation_context.explicit_board_intent_is_pinned",
+        "agent.delegation_context.is_delegated_child_process_context",
+        "agent.delegation_context.is_dispatcher_owned_worker_context",
+        "agent.runtime_session_store.is_worker_process",
+        "gateway.outbound.send.send_message_tool",
+        "gateway.session_context.bound_session_key",
+        "gateway.session_policy.active_policy",
+        "gateway.session_policy.restore_policy",
+        "hermes_cli.gateway_client.connect_gateway",
+        "hermes_cli.gateway_runtime.discover_gateway_endpoint",
+        "hermes_cli.gateway_runtime.gateway_profile_home",
+        "hermes_cli.kanban_db",
+        "hermes_cli.kanban_db_boards.create_board",
+        "hermes_cli.kanban_db_connect",
+        "hermes_cli.kanban_db_connect._is_busy_error",
+        "hermes_cli.kanban_db_dispatch",
+        "hermes_cli.kanban_db_notify",
+        "hermes_cli.observability.shared_metrics_process.current_process_kind",
+        "hermes_cli.profiles.current_profile_name",
+        "hermes_cli.profiles.get_active_profile_name",
+        "hermes_cli.profiles.get_profile_dir",
+        "hermes_cli.profiles.profile_exists",
+        "hermes_cli.profiles.profile_matches_home",
+        "hermes_cli.profiles.resolve_profile_env",
+        "hermes_cli.sqlite_safe_read.connect_tracked",
+        "model_tools._run_async",
+        "persistence.authority.bindings.local_session_id",
+        "persistence.core.errors.AuthorityRefusal"
+      ]
+    },
+    "plugins/onepassword-connect": {
+      "why": "Address matching and one-time codes must be the same as Hermes' own; a private copy could drift.",
+      "names": [
+        "agent.vault_store.normalize_origin",
+        "agent.vault_store.normalize_otp_secret",
+        "agent.vault_store.totp_now"
+      ]
+    }
+  }
+}
