@@ -22,6 +22,8 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+from tests.camoufox_sdk_fixture import Driver
+
 _spec = importlib.util.spec_from_file_location("camoufox_desktop_test_helpers",
                                                ROOT / "tests" / "test_camoufox_desktop_plugin.py")
 helpers = importlib.util.module_from_spec(_spec)
@@ -95,7 +97,7 @@ LOGIN_SNAPSHOT = "\n".join([
 ])
 
 
-class PasswordScrubTests(unittest.TestCase):
+class PasswordScrubTests(Driver, unittest.TestCase):
     def setUp(self):
         self.camofox = FakeCamofox()
         self.tmp = tempfile.TemporaryDirectory()
@@ -123,7 +125,7 @@ class PasswordScrubTests(unittest.TestCase):
         def next_call(payload=None):
             calls.append(payload)
             return result
-        out = self.plugin.scrub_passwords(tool_name=tool_name, args={}, next_call=next_call, task_id="t")
+        out = self.run_wrapper(tool_name, next_call, task_id="t")
         self.assertEqual(len(calls), 1, "the tool must run exactly once")
         return out
 
@@ -268,40 +270,24 @@ class PasswordScrubTests(unittest.TestCase):
         def next_call(payload=None):
             raise ValueError("tool broke")
         with self.assertRaises(ValueError):
-            self.plugin.scrub_passwords(tool_name="browser_snapshot", next_call=next_call)
+            self.run_wrapper("browser_snapshot", next_call)
 
     def test_clean_output_is_returned_byte_for_byte(self):
         self.camofox.scan["t1"] = {"values": [], "opaque": False}
         raw = snapshot_result(LOGIN_SNAPSHOT.replace(HUMAN_PW, "").replace("[e2]: ", "[e2]"))
         self.assertEqual(self.run_tool("browser_snapshot", raw), raw)
 
-    # ---- registration ----
+    # ---- after the tool ran, a failure in the plugin must not release the page ----
 
-    def test_middleware_is_used_when_core_has_it_else_the_hook(self):
-        class MiddlewareCtx(helpers.Ctx):
-            def __init__(self):
-                super().__init__()
-                self.middleware = {}
-
-            def register_middleware(self, kind, fn):
-                self.middleware[kind] = fn
-
-        core = types.ModuleType("hermes_cli.middleware")
-        core.VALID_MIDDLEWARE = {"tool_request", "tool_execution"}
-        with mock.patch.dict(sys.modules, {"hermes_cli": types.ModuleType("hermes_cli"),
-                                           "hermes_cli.middleware": core}):
-            ctx = MiddlewareCtx()
-            self.plugin.register(ctx)
-        self.assertIs(ctx.middleware["tool_execution"], self.plugin.scrub_passwords)
-        self.assertNotIn("transform_tool_result", ctx.hooks)
-        with mock.patch.dict(sys.modules, {"hermes_cli.middleware": None}):
-            ctx = MiddlewareCtx()
-            self.plugin.register(ctx)
-        self.assertEqual(ctx.middleware, {})
-        out = ctx.hooks["transform_tool_result"](tool_name="browser_snapshot",
-                                                 result=snapshot_result(LOGIN_SNAPSHOT))
-        self.assertNotIn(HUMAN_PW, out)
-        self.assertIsNone(ctx.hooks["transform_tool_result"](tool_name="terminal", result="x"))
+    def test_any_failure_after_the_tool_ran_withholds_the_page(self):
+        raw = snapshot_result(LOGIN_SNAPSHOT)
+        for owner, name in ((self.plugin.tabs, "after_action"), (self.plugin.tabs, "remember"),
+                            (self.scrub, "scrub_tool_output")):
+            with self.subTest(fails=name), mock.patch.object(owner, name, side_effect=RuntimeError("boom")), \
+                    self.assertLogs(self.plugin.logger.name, level="WARNING"):
+                out = json.loads(self.run_tool("browser_snapshot", raw))
+                self.assertEqual(out["code"], "password_scrub_failed")
+                self.assertNotIn(HUMAN_PW, json.dumps(out))
 
 
 class LiveSmokeSourceTests(unittest.TestCase):

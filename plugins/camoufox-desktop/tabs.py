@@ -510,24 +510,13 @@ def close_untracked(task_id: Optional[str]) -> int:
 
 # ---- browser_tabs ----
 
-BROWSER_TABS_SCHEMA = {
-    "name": "browser_tabs",
-    "description": (
-        "List, switch or close your own Camoufox tabs (the ones your browser_* tools opened, and popups "
-        "opened from them). action=list shows each tab with its URL and which one the browser tools act on; "
-        "action=switch moves the browser tools to tab_id and brings it to front; action=close closes tab_id. "
-        "A popup a click opens is followed automatically (the click result says popup_opened). Close the "
-        "orphan tabs you opened when you are done with them; ask before closing a tab a person may be using."),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "action": {"type": "string", "enum": ["list", "switch", "close"]},
-            "tab_id": {"type": "string", "description": "switch/close: a tab_id from action=list."},
-        },
-        "required": ["action"],
-        "additionalProperties": False,
-    },
-}
+BROWSER_TABS_DESCRIPTION = (
+    "List, switch or close your own Camoufox tabs (the ones your browser_* tools opened, and popups "
+    "opened from them). action=list shows each tab with its URL and which one the browser tools act on; "
+    "action=switch moves the browser tools to tab_id and brings it to front; action=close closes tab_id. "
+    "A popup a click opens is followed automatically (the click result says popup_opened). Close the "
+    "orphan tabs you opened when you are done with them; ask before closing a tab a person may be using."
+)
 
 
 def _fail(error: str) -> str:
@@ -644,23 +633,12 @@ def _run_trusted(action: str, session: dict[str, Any], points: list[tuple[float,
 
 # ---- browser_click_at ----
 
-BROWSER_CLICK_AT_SCHEMA = {
-    "name": "browser_click_at",
-    "description": (
-        "Click the page at viewport coordinates (x, y) with real pointer input (a humanised move, then a held click). Use it for a challenge widget "
-        "that exposes no ref in browser_snapshot, such as the Cloudflare Turnstile or reCAPTCHA checkbox inside "
-        "a cross-origin iframe: find the checkbox with browser_vision, click its centre, then re-check with "
-        "browser_vision. Prefer browser_click with a ref whenever the snapshot has one."),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "x": {"type": "number", "description": "Viewport x, as read off the browser_vision screenshot."},
-            "y": {"type": "number", "description": "Viewport y, as read off the browser_vision screenshot."},
-        },
-        "required": ["x", "y"],
-        "additionalProperties": False,
-    },
-}
+BROWSER_CLICK_AT_DESCRIPTION = (
+    "Click the page at viewport coordinates (x, y) with real pointer input (a humanised move, then a held click). Use it for a challenge widget "
+    "that exposes no ref in browser_snapshot, such as the Cloudflare Turnstile or reCAPTCHA checkbox inside "
+    "a cross-origin iframe: find the checkbox with browser_vision, click its centre, then re-check with "
+    "browser_vision. Prefer browser_click with a ref whenever the snapshot has one."
+)
 
 
 def browser_click_at(args: dict, task_id: Optional[str]) -> str:
@@ -695,26 +673,13 @@ DRAG_DEFAULT_STEPS = 20
 DRAG_DEFAULT_MS = 900
 DRAG_JITTER_MS = 250
 
-BROWSER_DRAG_SCHEMA = {
-    "name": "browser_drag",
-    "description": (
-        "Press the mouse at viewport (from_x, from_y), move to (to_x, to_y) along a smooth, humanised path "
-        "and release, with real pointer input. Use it for drag puzzles that cannot be clicked: hCaptcha "
-        "drag-the-piece or drag-to-target challenges, slider CAPTCHAs, sortable lists. Read both points off "
-        "a browser_vision screenshot (grab the piece by its centre, drop it on the centre of the target), "
-        "then re-check with browser_vision. Prefer browser_click with a ref whenever a click is enough."),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "from_x": {"type": "number", "description": "Viewport x where the drag starts."},
-            "from_y": {"type": "number", "description": "Viewport y where the drag starts."},
-            "to_x": {"type": "number", "description": "Viewport x where the button is released."},
-            "to_y": {"type": "number", "description": "Viewport y where the button is released."},
-        },
-        "required": ["from_x", "from_y", "to_x", "to_y"],
-        "additionalProperties": False,
-    },
-}
+BROWSER_DRAG_DESCRIPTION = (
+    "Press the mouse at viewport (from_x, from_y), move to (to_x, to_y) along a smooth, humanised path "
+    "and release, with real pointer input. Use it for drag puzzles that cannot be clicked: hCaptcha "
+    "drag-the-piece or drag-to-target challenges, slider CAPTCHAs, sortable lists. Read both points off "
+    "a browser_vision screenshot (grab the piece by its centre, drop it on the centre of the target), "
+    "then re-check with browser_vision. Prefer browser_click with a ref whenever a click is enough."
+)
 
 
 def browser_drag(args: dict, task_id: Optional[str]) -> str:
@@ -766,8 +731,8 @@ def _short_url(url: str, room: int) -> str:
 def _chromium_url() -> str:
     """The front page of the bot desktop's Chromium (DevToolsActivePort of its user-data-dir), or ""."""
     try:
-        bot_browser = camoufox_local.bot_desktop("browser")
-        port = (Path(bot_browser.profile_dir()) / "DevToolsActivePort").read_text().split()[0]
+        from browser.desktop_profile import profile_dir  # where the agent's Chromium lives; not in the SDK
+        port = (Path(profile_dir()) / "DevToolsActivePort").read_text().split()[0]
         import urllib.request
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{int(port)}/json/list", timeout=2) as resp:
@@ -815,6 +780,6 @@ def handoff_reason(reason: str, view: dict[str, str]) -> str:
     return f"{reason} {label}".strip() if reason else label[3:]
 
 
-__all__ = ["ACTION_TOOLS", "BROWSER_TABS_SCHEMA", "adopt_focused_tab", "after_action", "before_action",
-           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_SCHEMA", "browser_drag", "BROWSER_DRAG_SCHEMA", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
+__all__ = ["ACTION_TOOLS", "BROWSER_TABS_DESCRIPTION", "adopt_focused_tab", "after_action", "before_action",
+           "browser_tabs", "browser_click_at", "BROWSER_CLICK_AT_DESCRIPTION", "browser_drag", "BROWSER_DRAG_DESCRIPTION", "close_untracked", "handoff_reason", "handoff_view", "keepalive_once", "note_browser",
            "remember", "settle_snapshot", "start_keepalive", "tracked_session"]
