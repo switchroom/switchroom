@@ -10,7 +10,7 @@ It never touches the agent's own Camofox identity. A throwaway ``userId`` opens 
 a simulated human types into the password fields with XTest key events on the Bot Desktop, and a
 vault-registered value is put in a third field. The mounted camofox plugin's browser_snapshot,
 browser_console and browser_vision then run through the real core ``tool_execution`` middleware
-chain with the plugin's scrub registered. It passes when no typed password and no vault value is in
+chain, with the plugin loaded by Hermes. It passes when no typed password and no vault value is in
 any output, and other field values are kept. Then the throwaway session and profile are removed.
 Prints one JSON line of booleans; exits 1 on failure.
 """
@@ -25,6 +25,7 @@ import importlib.util
 import io
 import json
 import os
+import pathlib
 import secrets
 import shutil
 import sys
@@ -73,6 +74,20 @@ def load_package(name: str, directory: str):
     return module
 
 
+def load_desktop(plugin_dir: str):
+    """The plugin, and only it, loaded by Hermes itself; none of this profile's other plugins."""
+    from hermes_cli import plugins as core_plugins
+    manager = core_plugins.get_plugin_manager()
+    manager._discovered = True
+    path = pathlib.Path(plugin_dir)
+    manifest = next(m for m in manager._scan_directory(path.parent, "bundled") if m.name == "camoufox-desktop")
+    manager._load_plugin(manifest)
+    loaded = manager._plugins["camoufox-desktop"]
+    if loaded.error or loaded.module is None:
+        raise RuntimeError(f"Hermes did not load camoufox-desktop: {loaded.error}")
+    return loaded.module
+
+
 def start_page_server():
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -91,7 +106,7 @@ def start_page_server():
 
 def start_screen(rest: Camofox) -> dict:
     os.environ.pop("DISPLAY", None)  # a set DISPLAY makes auto-start skip
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
     runtime.ensure_started_for_tool()
     for _ in range(120):
         published = runtime.published_env()
@@ -173,13 +188,9 @@ def run(plugin_dir: str, workdir: str, user: str, rest: Camofox, report: dict) -
         }
         report["unscrubbed_leaks"] = {name: PW in call() for name, call in calls.items()}
 
-        desktop = load_package("camoufox_desktop_smoke", plugin_dir)
+        desktop = load_desktop(plugin_dir)
         desktop.user_id = lambda: user  # scan the throwaway identity only (and the tracked session)
-        from hermes_cli import plugins as core_plugins
         from hermes_cli.middleware import run_tool_execution_middleware
-        manager = core_plugins.get_plugin_manager()
-        manager._discovered = True  # do not load this profile's plugins into the smoke
-        manager._middleware.setdefault("tool_execution", []).append(desktop.scrub_passwords)
         outputs = {name: run_tool_execution_middleware(name, {}, lambda _args, call=call: call(), task_id=task)
                    for name, call in calls.items()}
         report["leaks"] = {name: any(v in out for v in (PW, NEW_PW, VAULT)) for name, out in outputs.items()}
@@ -218,6 +229,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="A human-typed Camoufox password never reaches the model.")
     parser.add_argument("--plugin-b64", help="base64 tar.gz of a candidate camoufox-desktop plugin")
     args = parser.parse_args()
+    os.environ.setdefault("CAMOFOX_URL", "http://127.0.0.1:9377")
+    os.environ["CAMOFOX_KEEPALIVE_SECONDS"] = os.environ["CAMOFOX_CHECKPOINT_SECONDS"] = "0"  # no background work
     workdir = os.path.join(HOME, "cache", "scratch", "password-smoke-" + secrets.token_hex(3))
     os.makedirs(workdir)
     plugin_dir = DESKTOP_PLUGIN

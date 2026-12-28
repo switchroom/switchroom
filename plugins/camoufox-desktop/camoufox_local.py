@@ -29,8 +29,17 @@ DOCK_HOME_URL = "https://duckduckgo.com/"
 KEY_FILE_NAME = "access-key"
 
 
+_home: Optional[Path] = None
+
+
+def use_home(home: Path) -> None:
+    """The home of the profile Hermes started the plugin for."""
+    global _home
+    _home = Path(home)
+
+
 def hermes_home() -> Path:
-    return Path(os.environ.get("HERMES_HOME") or "/opt/data")
+    return _home or Path(os.environ.get("HERMES_HOME") or "/opt/data")  # unset in the dock launcher
 
 
 def state_dir(home: Optional[Path] = None) -> Path:
@@ -124,9 +133,6 @@ class Client:
 
 
 def bot_desktop(name: str) -> Any:
-    """Core's Bot Desktop module ``name`` (``lease``, ``runtime``, ``browser``), at its current path or the one before
-    core moved it to ``bots``. Raises when neither imports."""
-    try:
-        return importlib.import_module(f"bots.desktop.{name}")
-    except ImportError:
-        return importlib.import_module(f"tools.bot_desktop.{name}")
+    """Hermes' Bot Desktop module ``name`` (``lease`` or ``runtime``). The SDK offers neither who holds the
+    screen nor the screen itself, so this one import stays. Raises when it is missing."""
+    return importlib.import_module(f"bots.desktop.{name}")

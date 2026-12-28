@@ -22,6 +22,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from . import camoufox_local
+
 logger = logging.getLogger(__name__)
 
 PLUGIN_ID = 23
@@ -119,11 +121,12 @@ def _add_live(published: dict[str, str]) -> bool:
 def _seed_first_dock(home: Path, user_id: str) -> bool:
     """Prepare the initial panel before Xfce reads it. Never start a display or replace a layout."""
     try:
-        from bots import desktop
+        launcher = Path(camoufox_local.bot_desktop("runtime").__file__).with_name("launcher.sh")
+        # Hermes' own command line for the dock's Browser icon. The SDK does not offer it, and a copy here
+        # would drift from the browser the agent drives (its profile folder and sandbox flags).
         from browser.desktop_profile import dock_exec_line, dock_launch
     except ImportError:
         return False
-    launcher = Path(desktop.__file__).with_name("launcher.sh")
     guard = '[[ -n "${HERMES_BD_SEED_ONLY:-}" ]] && exit 0'
     if not launcher.is_file() or guard not in launcher.read_text(encoding="utf-8").splitlines():
         return False

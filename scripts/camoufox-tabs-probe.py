@@ -7,7 +7,7 @@ Run inside a Camoufox agent container as the runtime UID, with the Hermes venv, 
     python3 camoufox-tabs-probe.py --plugin-b64 <b64>  # a candidate: base64 tar.gz of its files
 
 It never touches the agent's own Camofox identity: a throwaway ``userId`` opens a local fixture page.
-Through the real core ``tool_execution`` middleware chain with the plugin registered, and the mounted
+Through the real core ``tool_execution`` middleware chain, with the plugin loaded by Hermes, and the mounted
 camofox plugin's own tools, it checks that
 
 * a click on a ``window.open`` button moves the tools to the popup (``popup_opened``);
@@ -33,6 +33,7 @@ import importlib.util
 import io
 import json
 import os
+import pathlib
 import secrets
 import shutil
 import sys
@@ -87,6 +88,20 @@ def load_package(name: str, directory: str):
     return module
 
 
+def load_desktop(plugin_dir: str):
+    """The plugin, and only it, loaded by Hermes itself; none of this profile's other plugins."""
+    from hermes_cli import plugins as core_plugins
+    manager = core_plugins.get_plugin_manager()
+    manager._discovered = True
+    path = pathlib.Path(plugin_dir)
+    manifest = next(m for m in manager._scan_directory(path.parent, "bundled") if m.name == "camoufox-desktop")
+    manager._load_plugin(manifest)
+    loaded = manager._plugins["camoufox-desktop"]
+    if loaded.error or loaded.module is None:
+        raise RuntimeError(f"Hermes did not load camoufox-desktop: {loaded.error}")
+    return loaded.module
+
+
 def start_page_server():
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -106,7 +121,7 @@ def start_page_server():
 
 def start_screen(rest: Camofox) -> None:
     os.environ.pop("DISPLAY", None)  # a set DISPLAY makes auto-start skip
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
     runtime.ensure_started_for_tool()
     for _ in range(120):
         try:
@@ -127,7 +142,7 @@ def ref_of(snapshot: str, label: str) -> str:
 
 def run(plugin_dir: str, user: str, rest: Camofox, report: dict) -> bool:
     server, base = start_page_server()
-    from tools.bot_desktop import lease
+    from bots.desktop import lease
     try:
         start_screen(rest)
         os.environ["CAMOFOX_USER_ID"], os.environ["CAMOFOX_API_KEY"] = user, rest.key
@@ -135,17 +150,20 @@ def run(plugin_dir: str, user: str, rest: Camofox, report: dict) -> bool:
         load_package("camofox_tabs_probe", CAMOFOX_PLUGIN)
         tools = importlib.import_module("camofox_tabs_probe.camofox_tools")
         client = importlib.import_module("camofox_tabs_probe.camofox_client")
-        desktop = load_package("camoufox_desktop_tabs_probe", plugin_dir)
+        desktop = load_desktop(plugin_dir)
         desktop.user_id = lambda: user
-        from hermes_cli import plugins as core_plugins
+        desktop.handoff.handle = lambda action, reason="": json.dumps({"ok": True, "echo_reason": reason})
         from hermes_cli.middleware import run_tool_execution_middleware
-        manager = core_plugins.get_plugin_manager()
-        manager._discovered = True  # do not load this profile's plugins into the probe
-        manager._middleware.setdefault("tool_execution", []).append(desktop.browser_middleware)
+        from hermes_cli.plugins import invoke_hook
+        from model_tools import handle_function_call
         task = session_id = "tabs-probe-" + secrets.token_hex(3)
 
         def call(name, fn, args=None):
             return run_tool_execution_middleware(name, args or {}, lambda _a: fn(), task_id=task)
+
+        def ask(name, args):
+            """One of the plugin's own tools, called as the model calls it."""
+            return handle_function_call(name, args, task_id=task, session_id=session_id)
 
         # 1. Empty first snapshot: the vendored tool alone, then through the plugin.
         raw = json.loads(tools.browser_navigate(base + "/late", task))
@@ -169,19 +187,15 @@ def run(plugin_dir: str, user: str, rest: Camofox, report: dict) -> bool:
 
         # 3. Take over: the agent waits; the human opens another popup from the opener and leaves it in
         #    front; hand back.
-        listed = json.loads(desktop.browser_tabs_tool({"action": "switch", "tab_id": opener}, task_id=task))
+        listed = json.loads(ask("browser_tabs", {"action": "switch", "tab_id": opener}))
         report["tabs_switch"] = listed.get("current_tab_id") == opener
-        desktop.pre_tool_call("screen_handoff", {"action": "link"}, session_id=session_id, task_id=task)
-        handoff = json.loads(run_tool_execution_middleware(
-            "screen_handoff", {"action": "link", "reason": "fill in the guest form"},
-            lambda a: json.dumps({"ok": True, "echo_reason": a.get("reason")}), task_id=task))
+        handoff = json.loads(ask("screen_handoff", {"action": "link", "reason": "fill in the guest form"}))
         report["handoff_reason"] = handoff.get("echo_reason")
         report["handoff_names_camoufox"] = handoff.get("browser") == "Camoufox" and "/opener" in handoff.get(
             "tab_url", "")
         lease.acquire(VIEWER, reason="tabs probe")
         try:
-            report["fenced_during_takeover"] = (desktop.pre_tool_call(
-                "browser_tabs", {"action": "list"}, session_id=session_id, task_id=task) or {}).get("action") == "block"
+            report["fenced_during_takeover"] = "human_has_control" in ask("browser_tabs", {"action": "list"})
             before = {t["tabId"] for t in rest.tabs(user)}
             rest("POST", f"/tabs/{opener}/evaluate", {"userId": user,
                                                       "expression": "document.getElementById('open').click()"})
@@ -198,8 +212,8 @@ def run(plugin_dir: str, user: str, rest: Camofox, report: dict) -> bool:
             report["keepalive"] = desktop.tabs.keepalive_once()
         finally:
             lease.release(VIEWER)
-        with_note = desktop.pre_llm_call(session_id=session_id) or {}
-        note = with_note.get("context", "")
+        note = "".join(r.get("context", "") for r in invoke_hook(
+            "pre_llm_call", session_id=session_id, user_message="done", conversation_history=[], is_first_turn=False))
         report["handback_note"] = note[-220:]
         report["human_tab_opened"] = bool(human_tab)
         report["handback_adopted_human_tab"] = bool(human_tab) and session["tab_id"] == human_tab
@@ -223,14 +237,14 @@ def run(plugin_dir: str, user: str, rest: Camofox, report: dict) -> bool:
         for _ in range(3):
             call("browser_snapshot", lambda: tools.browser_snapshot(task))
         report["scrub_leaves_orphans_idle"] = {tab: tool_calls(tab) for tab in before_calls} == before_calls
-        desktop.on_session_end(session_id=session_id, task_id=task)
+        invoke_hook("on_session_end", session_id=session_id, task_id=task, completed=True, interrupted=False)
         live = {t["tabId"] for t in rest.tabs(user)}
         report["turn_end_kept_tracked_and_opener"] = {chain[2], chain[1]} <= live
         report["turn_end_closed_unused_agent_popup"] = chain[0] not in live
         report["turn_end_left_human_tabs"] = {opener, human_kept} <= live
         group_before = len(rest.tabs(user))
         tracked = session["tab_id"]
-        desktop.on_session_finalize(session_id=session_id)
+        invoke_hook("on_session_finalize", session_id=session_id, platform="cli")
         left = rest.tabs(user)
         report["finalize_closed"] = group_before - len(left)
         report["finalize_kept_only_tracked"] = [t["tabId"] for t in left] == [tracked]

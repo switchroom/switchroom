@@ -283,6 +283,11 @@ def _failed_result(parsed: Any) -> bool:
         {"snapshot", "result", "analysis", "images"} & set(parsed))
 
 
+def withheld(tool_name: str) -> str:
+    return json.dumps({"success": False, "code": "password_scrub_failed",
+                       "error": f"{tool_name} output withheld: the password-field scrub failed."})
+
+
 def scrub_tool_output(tool_name: str, result: Any, scanner: Callable[[], Scan]) -> Any:
     """``result`` with the page's password values removed. Never raises; fails closed."""
     try:
@@ -312,5 +317,4 @@ def scrub_tool_output(tool_name: str, result: Any, scanner: Callable[[], Scan]) 
         return json.dumps(cleaned, ensure_ascii=False)
     except Exception as exc:  # noqa: BLE001 - our bug must not let a password through
         logger.warning("camoufox-desktop: password scrub failed (%s); output withheld", type(exc).__name__)
-        return json.dumps({"success": False, "code": "password_scrub_failed",
-                           "error": f"{tool_name} output withheld: the password-field scrub failed."})
+        return withheld(tool_name)

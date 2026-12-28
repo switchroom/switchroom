@@ -22,6 +22,8 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+from tests.camoufox_sdk_fixture import Driver
+
 _spec = importlib.util.spec_from_file_location("camoufox_desktop_tab_test_helpers",
                                                ROOT / "tests" / "test_camoufox_desktop_plugin.py")
 helpers = importlib.util.module_from_spec(_spec)
@@ -118,7 +120,7 @@ def fake_camofox_plugin(sessions: dict, fetch=None):
     return {"plugins.camofox.camofox_client": client, "plugins.camofox.camofox_tools": tools}
 
 
-class TabTests(unittest.TestCase):
+class TabTests(Driver, unittest.TestCase):
     def setUp(self):
         self.camofox = FakeCamofox()
         self.tmp = tempfile.TemporaryDirectory()
@@ -155,7 +157,7 @@ class TabTests(unittest.TestCase):
     def _fetch(self, session):
         return self.snapshots.pop(0) if self.snapshots else ("", 0)
 
-    def run_tool(self, tool_name, result, args=None, effect=None, task_id=TASK):
+    def run_tool(self, tool_name, result, effect=None, task_id=TASK):
         calls = []
 
         def next_call(payload=None):
@@ -163,15 +165,20 @@ class TabTests(unittest.TestCase):
             if effect:
                 effect()
             return result
-        out = self.plugin.browser_middleware(tool_name=tool_name, args=args or {}, next_call=next_call,
-                                             task_id=task_id)
+        out = self.run_wrapper(tool_name, next_call, task_id=task_id)
         self.assertEqual(len(calls), 1, "the tool must run exactly once")
-        return out, calls[0]
+        return out
+
+    def hand_off(self, reply, action, reason="", task_id=TASK):
+        """``screen_handoff`` with the handoff itself answered by ``reply``: (its result, the reason it was given)."""
+        with mock.patch.object(self.plugin.handoff, "handle", return_value=json.dumps(reply)) as handle:
+            out = self.call_tool("screen_handoff", {"action": action, "reason": reason}, task_id=task_id)
+        return out, handle.call_args.args[1]
 
     # ---- popup follow ----
 
     def test_a_click_that_opens_a_popup_moves_the_tools_to_it(self):
-        out, _ = self.run_tool("browser_click", json.dumps({"success": True, "clicked": "e3", "url": ""}),
+        out = self.run_tool("browser_click", json.dumps({"success": True, "clicked": "e3", "url": ""}),
                                effect=lambda: self.camofox.add("t2", url="https://x.test/guest"))
         data = json.loads(out)
         self.assertEqual(data["popup_opened"], {"tab_id": "t2", "url": "https://x.test/guest", "opener_tab_id": "t1"})
@@ -181,13 +188,13 @@ class TabTests(unittest.TestCase):
     def test_a_popup_registered_just_after_the_click_answers_is_still_followed(self):
         def late():
             threading.Timer(0.15, lambda: self.camofox.add("t2", url="https://x.test/late")).start()
-        out, _ = self.run_tool("browser_console", json.dumps({"success": True, "result": None}), effect=late)
+        out = self.run_tool("browser_console", json.dumps({"success": True, "result": None}), effect=late)
         self.assertEqual(json.loads(out)["popup_opened"]["tab_id"], "t2")
         self.assertEqual(self.session["tab_id"], "t2")
 
     def test_no_popup_leaves_the_result_and_the_tab_alone(self):
         raw = json.dumps({"success": True, "typed": "abc", "element": "e1"})
-        out, _ = self.run_tool("browser_type", raw)
+        out = self.run_tool("browser_type", raw)
         self.assertEqual(out, raw)
         self.assertEqual(self.session["tab_id"], "t1")
 
@@ -196,7 +203,7 @@ class TabTests(unittest.TestCase):
             self.camofox.add("tX", key="task_otherchat")
             self.camofox.add("tY", key="desktop")
         raw = json.dumps({"success": True, "pressed": "Enter"})
-        out, _ = self.run_tool("browser_press", raw, effect=others)
+        out = self.run_tool("browser_press", raw, effect=others)
         self.assertEqual(out, raw)
         self.assertEqual(self.session["tab_id"], "t1")
 
@@ -204,13 +211,13 @@ class TabTests(unittest.TestCase):
         def many():
             self.camofox.add("t2")
             self.camofox.add("t3")
-        data = json.loads(self.run_tool("browser_click", json.dumps({"success": True}), effect=many)[0])
+        data = json.loads(self.run_tool("browser_click", json.dumps({"success": True}), effect=many))
         self.assertEqual(data["popup_opened"]["tab_id"], "t3")
         self.assertEqual(data["popup_opened"]["other_new_tab_ids"], ["t2"])
 
     def test_a_tool_that_cannot_open_tabs_is_not_diffed(self):
         raw = json.dumps({"success": True, "scrolled": "down"})
-        self.assertEqual(self.run_tool("browser_scroll", raw, effect=lambda: self.camofox.add("t2"))[0], raw)
+        self.assertEqual(self.run_tool("browser_scroll", raw, effect=lambda: self.camofox.add("t2")), raw)
         self.assertEqual(self.session["tab_id"], "t1")
 
     # ---- the password scrub scans only the tracked tab ----
@@ -218,7 +225,7 @@ class TabTests(unittest.TestCase):
     def test_the_scrub_scans_the_tracked_tab_only_so_orphans_can_idle_out(self):
         self.camofox.add("orphan", url="https://x.test/orphan")
         self.camofox.scan["t1"] = [PW]
-        out, _ = self.run_tool("browser_snapshot", json.dumps(
+        out = self.run_tool("browser_snapshot", json.dumps(
             {"success": True, "snapshot": f"- textbox [e2]: {PW}", "element_count": 1}))
         self.assertNotIn(PW, out)
         scanned = {tab for tab, expr in self.camofox.evaluated if "password" in expr}
@@ -226,7 +233,7 @@ class TabTests(unittest.TestCase):
 
     def test_a_followed_popup_and_its_opener_are_both_scanned(self):
         self.camofox.scan["t1"] = [PW]
-        out, _ = self.run_tool("browser_console", json.dumps({"success": True, "result": PW}),
+        out = self.run_tool("browser_console", json.dumps({"success": True, "result": PW}),
                                effect=lambda: self.camofox.add("t2"))
         self.assertNotIn(PW, out)
         self.assertEqual({tab for tab, expr in self.camofox.evaluated if "password" in expr}, {"t1", "t2"})
@@ -236,7 +243,7 @@ class TabTests(unittest.TestCase):
     def test_an_empty_first_snapshot_is_reread_until_the_page_renders(self):
         self.snapshots = [("", 0), ('- button "Book" [e1]', 1)]
         with mock.patch.object(self.tabs, "SNAPSHOT_POLL_SECONDS", 0.01):
-            out, _ = self.run_tool("browser_navigate", json.dumps(
+            out = self.run_tool("browser_navigate", json.dumps(
                 {"success": True, "url": "https://x.test/lwc", "title": "", "snapshot": "", "element_count": 0}))
         data = json.loads(out)
         self.assertEqual(data["element_count"], 1)
@@ -267,16 +274,16 @@ class TabTests(unittest.TestCase):
         self.camofox.add("t2", url="https://x.test/guest-details", title="Guest details")
         self.front = ["Guest details", "Start"]
         self.lease.take_over()
-        self.plugin.pre_tool_call("browser_click", {"ref": "e1"}, session_id="s1", task_id=TASK)
+        self.before_tool("browser_click", {"ref": "e1"}, session_id="s1", task_id=TASK)
         self.lease.hand_back()
         with mock.patch.object(self.plugin, "_checkpoint_async"):
-            note = self.plugin.pre_llm_call(session_id="s1")["context"]
+            note = self.turn_note("s1")
         self.assertIn("now on https://x.test/guest-details", note)
         self.assertIn("no longer apply", note)
         self.assertEqual(self.session["tab_id"], "t2")
         # Told at hand-back: the next action runs normally instead of being refused.
         raw = json.dumps({"success": True})
-        self.assertEqual(self.run_tool("browser_click", raw)[0], raw)
+        self.assertEqual(self.run_tool("browser_click", raw), raw)
 
     def test_with_no_camoufox_window_of_ours_in_front_the_groups_newest_tab_is_adopted(self):
         self.camofox.add("t2", url="https://x.test/popup", title="Popup")
@@ -304,7 +311,7 @@ class TabTests(unittest.TestCase):
             ("-id", "0x80002c", "_NET_WM_NAME"): '_NET_WM_NAME(UTF8_STRING) = "Desktop"\n',
             ("-id", "0x600003", "_NET_WM_NAME"): '_NET_WM_NAME(UTF8_STRING) = "xfce4-panel"\n',
         }
-        runtime = sys.modules["tools.bot_desktop"].runtime
+        runtime = sys.modules["bots.desktop"].runtime
         runtime.env = {"DISPLAY": ":20", "XAUTHORITY": "/x/Xauthority"}
         with mock.patch.object(self.tabs, "_xprop", side_effect=lambda env, *a: replies.get(a, "")), \
                 mock.patch.object(self.tabs.shutil, "which", return_value="/usr/bin/xprop"):
@@ -315,11 +322,11 @@ class TabTests(unittest.TestCase):
     def test_hand_back_on_the_same_tab_just_names_it(self):
         self.camofox.add("t2", url="https://x.test/older-popup", title="Older")
         self.front = ["Start", "Older"]
-        self.plugin.pre_tool_call("screen_handoff", {"action": "link"}, session_id="s1", task_id=TASK)
+        self.before_tool("screen_handoff", {"action": "link"}, session_id="s1", task_id=TASK)
         self.lease.take_over()
         self.lease.hand_back()
         with mock.patch.object(self.plugin, "_checkpoint_async"):
-            note = self.plugin.pre_llm_call(session_id="s1")["context"]
+            note = self.turn_note("s1")
         self.assertIn("now on https://x.test/start", note)
         self.assertNotIn("no longer apply", note)
 
@@ -330,8 +337,7 @@ class TabTests(unittest.TestCase):
         self.lease.take_over()
         self.lease.hand_back()
         calls = []
-        out = self.plugin.browser_middleware(tool_name="browser_click", args={"ref": "e5"}, task_id=TASK,
-                                             next_call=lambda payload=None: calls.append(1))
+        out = self.run_wrapper("browser_click", lambda: calls.append(1), task_id=TASK)
         self.assertEqual(calls, [], "an input action with a ref from the old tab must not run")
         self.assertEqual(json.loads(out)["code"], "tab_changed_after_takeover")
         self.assertIn("where-they-went", out)
@@ -352,10 +358,10 @@ class TabTests(unittest.TestCase):
         self.camofox.add("t2")
         self.camofox.add("t3")
         self.camofox.add("tX", key="task_other")
-        self.plugin.pre_tool_call("browser_snapshot", {}, session_id="s1", task_id=TASK)
+        self.before_tool("browser_snapshot", {}, session_id="s1", task_id=TASK)
         self.run_tool("browser_snapshot", json.dumps({"success": True, "snapshot": "x", "element_count": 1}))
         self.sessions.clear()  # the camofox plugin's own finalize hook may run first
-        self.plugin.on_session_finalize(session_id="s1")
+        self.fire("session.close", session_id="s1")
         self.assertEqual(sorted(self.camofox.closed), ["t2", "t3"])
 
     def test_turn_end_closes_agent_popups_no_longer_used_but_keeps_the_opener_and_human_tabs(self):
@@ -363,30 +369,30 @@ class TabTests(unittest.TestCase):
             self.run_tool("browser_click", json.dumps({"success": True}), effect=lambda new=new: self.camofox.add(new))
         self.camofox.add("tH")  # a tab a human opened from the agent's page (never followed)
         self.assertEqual(self.session["tab_id"], "t4")
-        self.plugin.on_session_end(session_id="s1", task_id=TASK)
+        self.fire("turn.end", session_id="s1", task_id=TASK)
         self.assertEqual(self.camofox.closed, ["t2"])  # t4 tracked, t3 its opener, t1 and tH not agent popups
-        self.plugin.on_session_end(session_id="s1", task_id=TASK)
+        self.fire("turn.end", session_id="s1", task_id=TASK)
         self.assertEqual(self.camofox.closed, ["t2"])
 
     def test_turn_end_keeps_popups_while_waiting_for_a_human(self):
         self.run_tool("browser_click", json.dumps({"success": True}), effect=lambda: self.camofox.add("t2"))
         self.run_tool("browser_click", json.dumps({"success": True}), effect=lambda: self.camofox.add("t3"))
-        self.plugin.pre_tool_call("screen_handoff", {"action": "link"}, session_id="s1", task_id=TASK)
-        self.plugin.on_session_end(session_id="s1", task_id=TASK)
+        self.before_tool("screen_handoff", {"action": "link"}, session_id="s1", task_id=TASK)
+        self.fire("turn.end", session_id="s1", task_id=TASK)
         self.lease.take_over()
-        self.plugin.on_session_end(session_id="other", task_id=TASK)
+        self.fire("turn.end", session_id="other", task_id=TASK)
         self.assertEqual(self.camofox.closed, [])
 
     def test_session_end_closes_nothing_while_a_human_holds_the_screen(self):
         self.camofox.add("t2")
         self.lease.take_over()
-        self.plugin.on_session_finalize(session_id=TASK)
+        self.fire("session.close", session_id=TASK)
         self.assertEqual(self.camofox.closed, [])
 
     # ---- browser_tabs ----
 
     def tabs_tool(self, **args):
-        return json.loads(self.plugin.browser_tabs_tool(args, task_id=TASK))
+        return json.loads(self.call_tool("browser_tabs", args, task_id=TASK))
 
     def test_list_shows_only_this_sessions_tabs(self):
         self.camofox.add("t2", url="https://x.test/popup", title="Popup")
@@ -421,45 +427,35 @@ class TabTests(unittest.TestCase):
     def test_browser_tabs_output_is_password_scrubbed(self):
         self.camofox.add("t2", title=f"pw is {PW}")
         self.camofox.scan["t2"] = [PW]
-        raw = self.plugin.browser_tabs_tool({"action": "list"}, task_id=TASK)
+        raw = self.call_tool("browser_tabs", {"action": "list"}, task_id=TASK)
         self.assertNotIn(PW, raw)
 
     def test_browser_tabs_is_fenced_while_a_human_holds_the_screen(self):
         self.lease.take_over()
-        blocked = self.plugin.pre_tool_call("browser_tabs", {"action": "close", "tab_id": "t1"}, session_id="s1")
-        self.assertEqual(blocked["action"], "block")
+        blocked = self.before_tool("browser_tabs", {"action": "close", "tab_id": "t1"}, session_id="s1")
+        self.assertIsNotNone(blocked)
 
     def test_browser_tabs_is_registered_in_the_camofox_toolset(self):
-        class ToolCtx(helpers.Ctx):
-            def __init__(self):
-                super().__init__()
-                self.tools = {}
-
-            def register_tool(self, **kw):
-                self.tools[kw["name"]] = kw
-        ctx = ToolCtx()
-        self.plugin.register(ctx)
-        self.assertEqual(ctx.tools["browser_tabs"]["toolset"], "camofox")
-        self.assertEqual(ctx.tools["browser_tabs"]["schema"]["parameters"]["properties"]["action"]["enum"],
-                         ["list", "switch", "close"])
+        _, options = self.plugin.plugin.tools["browser_tabs"]
+        self.assertEqual((options["toolset"], options["available"]), ("camofox", self.plugin._camofox_live))
 
     def test_click_at_sends_a_coordinate_click_to_the_current_tab(self):
-        out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337.5}, task_id=TASK))
+        out = json.loads(self.call_tool("browser_click_at", {"x": 293, "y": 337.5}, task_id=TASK))
         self.assertTrue(out["success"])
         self.assertEqual(out["input"], "injected")  # no Bot Desktop display in the test: server fallback
         self.assertEqual(self.camofox.clicked, [("t1", {"userId": USER, "coordinates": {"x": 293.0, "y": 337.5}})])
-        bad = json.loads(self.plugin.browser_click_at_tool({"x": "no", "y": 1}, task_id=TASK))
+        bad = json.loads(self.call_tool("browser_click_at", {"x": "no", "y": 1}, task_id=TASK))
         self.assertFalse(bad["success"])
         self.assertEqual(len(self.camofox.clicked), 1)
 
     def test_click_at_is_fenced_while_a_human_holds_the_screen(self):
         self.lease.take_over()
-        blocked = self.plugin.pre_tool_call("browser_click_at", {"x": 1, "y": 1}, session_id="s1")
-        self.assertEqual(blocked["action"], "block")
+        blocked = self.before_tool("browser_click_at", {"x": 1, "y": 1}, session_id="s1")
+        self.assertIsNotNone(blocked)
 
     def test_drag_sends_a_humanised_drag_to_the_current_tab(self):
-        out = json.loads(self.plugin.browser_drag_tool(
-            {"from_x": 100, "from_y": 200.5, "to_x": 340, "to_y": 210}, task_id=TASK))
+        out = json.loads(self.call_tool(
+            "browser_drag", {"from_x": 100, "from_y": 200.5, "to_x": 340, "to_y": 210}, task_id=TASK))
         self.assertTrue(out["success"])
         (tab, body), = self.camofox.dragged
         self.assertEqual(tab, "t1")
@@ -484,7 +480,7 @@ class TabTests(unittest.TestCase):
 
     def test_click_at_uses_real_device_input_in_screen_coordinates(self):
         run = self._device()
-        out = json.loads(self.plugin.browser_click_at_tool({"x": 293, "y": 337}, task_id=TASK))
+        out = json.loads(self.call_tool("browser_click_at", {"x": 293, "y": 337}, task_id=TASK))
         self.assertEqual((out["success"], out["input"]), (True, "device"))
         self.assertEqual(self.camofox.clicked, [])      # no injected click
         self.assertEqual(self.camofox.activated, ["t1"])  # the tab is brought to the front first
@@ -497,8 +493,8 @@ class TabTests(unittest.TestCase):
 
     def test_drag_uses_real_device_input_in_screen_coordinates(self):
         run = self._device()
-        out = json.loads(self.plugin.browser_drag_tool(
-            {"from_x": 526, "from_y": 174, "to_x": 455, "to_y": 250}, task_id=TASK))
+        out = json.loads(self.call_tool(
+            "browser_drag", {"from_x": 526, "from_y": 174, "to_x": 455, "to_y": 250}, task_id=TASK))
         self.assertEqual((out["success"], out["input"]), (True, "device"))
         self.assertEqual(self.camofox.dragged, [])
         self.assertEqual(json.loads(run.call_args.args[0][3]),
@@ -506,14 +502,14 @@ class TabTests(unittest.TestCase):
 
     def test_click_at_falls_back_to_the_server_click_when_device_input_fails(self):
         self._device(returncode=1, stdout='{"ok": false, "error": "RuntimeError: cannot open X display :20"}')
-        out = json.loads(self.plugin.browser_click_at_tool({"x": 10, "y": 20}, task_id=TASK))
+        out = json.loads(self.call_tool("browser_click_at", {"x": 10, "y": 20}, task_id=TASK))
         self.assertEqual((out["success"], out["input"]), (True, "injected"))
         self.assertEqual(len(self.camofox.clicked), 1)
 
     def test_drag_falls_back_to_the_server_drag_when_device_input_fails(self):
         self._device(returncode=1, stdout="")
-        out = json.loads(self.plugin.browser_drag_tool(
-            {"from_x": 1, "from_y": 2, "to_x": 30, "to_y": 40}, task_id=TASK))
+        out = json.loads(self.call_tool(
+            "browser_drag", {"from_x": 1, "from_y": 2, "to_x": 30, "to_y": 40}, task_id=TASK))
         self.assertEqual((out["success"], out["input"]), (True, "injected"))
         self.assertEqual(len(self.camofox.dragged), 1)
 
@@ -522,28 +518,17 @@ class TabTests(unittest.TestCase):
                      {"from_x": 1, "from_y": 1, "to_x": 1, "to_y": 1},
                      {"from_x": -5, "from_y": 1, "to_x": 2, "to_y": 3},
                      {"from_x": 1, "from_y": 1, "to_x": 2}):
-            self.assertFalse(json.loads(self.plugin.browser_drag_tool(args, task_id=TASK))["success"], args)
+            self.assertFalse(json.loads(self.call_tool("browser_drag", args, task_id=TASK))["success"], args)
         self.assertEqual(self.camofox.dragged, [])
 
     def test_drag_is_fenced_while_a_human_holds_the_screen(self):
         self.lease.take_over()
-        blocked = self.plugin.pre_tool_call("browser_drag", {"from_x": 1, "from_y": 1, "to_x": 5, "to_y": 5},
+        blocked = self.before_tool("browser_drag", {"from_x": 1, "from_y": 1, "to_x": 5, "to_y": 5},
                                             session_id="s1")
-        self.assertEqual(blocked["action"], "block")
+        self.assertIsNotNone(blocked)
 
     def test_drag_is_registered_in_the_camofox_toolset_and_steering_names_it(self):
-        class ToolCtx(helpers.Ctx):
-            def __init__(self):
-                super().__init__()
-                self.tools = {}
-
-            def register_tool(self, **kw):
-                self.tools[kw["name"]] = kw
-        ctx = ToolCtx()
-        self.plugin.register(ctx)
-        self.assertEqual(ctx.tools["browser_drag"]["toolset"], "camofox")
-        self.assertEqual(ctx.tools["browser_drag"]["schema"]["parameters"]["required"],
-                         ["from_x", "from_y", "to_x", "to_y"])
+        self.assertEqual(self.plugin.plugin.tools["browser_drag"][1]["toolset"], "camofox")
         self.assertIn("browser_drag", self.plugin.STEERING)
 
     # ---- screen handoff naming ----
@@ -551,29 +536,25 @@ class TabTests(unittest.TestCase):
     def test_handoff_names_camoufox_and_the_live_tab_and_brings_it_to_front(self):
         self.camofox.tabs[0]["url"] = "https://council.example/s/booking?x=1"
         self.run_tool("browser_snapshot", json.dumps({"success": True, "snapshot": "x", "element_count": 1}))
-        out, payload = self.run_tool("screen_handoff", json.dumps({"ok": True, "url": "https://b.test/screen/"}),
-                                     args={"action": "link", "reason": "pick a booking time"})
-        self.assertEqual(payload["reason"], "pick a booking time in Camoufox (council.example/s/booking)")
+        out, reason = self.hand_off({"ok": True, "url": "https://b.test/screen/"}, "link", "pick a booking time")
+        self.assertEqual(reason, "pick a booking time in Camoufox (council.example/s/booking)")
         self.assertEqual(self.camofox.activated, ["t1"])
         data = json.loads(out)
         self.assertEqual((data["browser"], data["tab_url"]), ("Camoufox", "https://council.example/s/booking?x=1"))
 
     def test_handoff_after_browser_exec_names_chromium(self):
-        self.run_tool("browser_exec", "ok", args={"code": "print(1)"})
+        self.run_tool("browser_exec", "ok")
         with mock.patch.object(self.tabs, "_chromium_url", return_value="https://accounts.example/signin"):
-            _, payload = self.run_tool("screen_handoff", json.dumps({"ok": True}),
-                                       args={"action": "link", "reason": "Sign in to Google"})
-        self.assertEqual(payload["reason"], "Sign in to Google in Chromium (accounts.example/signin)")
+            _, reason = self.hand_off({"ok": True}, "link", "Sign in to Google")
+        self.assertEqual(reason, "Sign in to Google in Chromium (accounts.example/signin)")
         self.assertEqual(self.camofox.activated, [])
 
     def test_handoff_without_a_browser_and_status_calls_are_unchanged(self):
         self.sessions.clear()
         with mock.patch.object(self.tabs, "_chromium_url", return_value=""):
-            _, payload = self.run_tool("screen_handoff", json.dumps({"ok": True}),
-                                       args={"action": "link", "reason": "Approve the payment"}, task_id="t-none")
-        self.assertIsNone(payload)
-        _, payload = self.run_tool("screen_handoff", json.dumps({"ok": True}), args={"action": "status"})
-        self.assertIsNone(payload)
+            out, reason = self.hand_off({"ok": True}, "link", "Approve the payment", task_id="t-none")
+        self.assertEqual((out, reason), (json.dumps({"ok": True}), "Approve the payment"))
+        self.assertEqual(self.hand_off({"ok": True}, "status"), (json.dumps({"ok": True}), ""))
 
     def test_a_long_reason_keeps_the_browser_and_stays_within_the_shown_length(self):
         reason = self.tabs.handoff_reason("x" * 200, {"browser": "Camoufox", "url": "https://h.example/" + "p" * 300})

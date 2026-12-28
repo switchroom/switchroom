@@ -1,5 +1,5 @@
 name: camoufox-desktop
-version: 0.5.1
+version: 0.6.0
 description: >
   Bot Desktop glue for the official camofox plugin and the image's local camofox-browser
   service: the camofox browser tools and browser_vault writes wait while a human holds Take over,
@@ -8,29 +8,30 @@ description: >
   the primary browser (Chromium browser_exec stays the backup for CDP-only jobs), and the dock
   gets a Camoufox icon that opens the agent's own session. Password-field values (type=password,
   autocomplete current-password/new-password) are removed from what the page-reading camofox
-  tools return, whoever typed them (tool_execution middleware; transform_tool_result on an
-  older core). The browser tools follow a popup an action opens and, after a hand-back, the tab
+  tools return, whoever typed them. The browser tools follow a popup an action opens and, after a hand-back, the tab
   the human left in front; browser_tabs lists, switches and closes the agent's own tabs; tabs stay
   alive during Take over, agent popups no longer in use close at the end of a turn and a
   session's untracked tabs close when it ends; an empty first
   snapshot after navigate is re-read until the page renders; a screen handoff names the browser
   and the live tab and brings that Camoufox tab to front. It also carries the screen_handoff tool
   (link/status/take_back over the profile's public Webapp URL, plugins.config.screen-handoff) and the
-  automatic take-back when an authorized user messages the agent while still holding control, formerly
-  the standalone screen-handoff plugin, which keeps them while it is still mounted and enabled.
+  automatic take-back when an authorized user messages the agent while still holding control.
 author: Hermes Fleet Contributors
 kind: standalone
+requires_hermes: ">=1.1.0"
+optional_env:
+  - name: CAMOFOX_USER_ID
+    description: "Camofox identity this agent browses as. Unset: browser.camofox.user_id, else a shared default."
 provides_tools:
   - browser_click_at
   - browser_drag
   - browser_tabs
   - screen_handoff
 provides_hooks:
-  - pre_tool_call
-  - pre_llm_call
   - on_session_end
   - on_session_finalize
-  - transform_tool_result
   - post_gateway_admission
+  - pre_llm_call
+  - pre_tool_call
 provides_middleware:
   - tool_execution
