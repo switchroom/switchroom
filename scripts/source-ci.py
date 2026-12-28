@@ -130,7 +130,8 @@ def _lanes_for(tests):
             lanes['linear'] = True
         if fnmatch.fnmatch(name, 'test_linear_origin*_native.py'):
             lanes['origin'] = True
-        if name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py',}:
+        if (name in {'test_claude_acp_context.py', 'test_plugin_core_imports.py'}
+                or fnmatch.fnmatch(name, 'test_plugin_sdk_*.py')):
             lanes['acp'] = True
         if name in {'test_linear_native_work_journey.py', 'test_linear_worker_questions.py'}:
             lanes['journey'] = True

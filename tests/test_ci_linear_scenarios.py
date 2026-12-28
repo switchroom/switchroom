@@ -183,6 +183,7 @@ class LinearScenarioLaneTests(unittest.TestCase):
         leg = (ROOT / "scripts/run-runtime-leg.sh").read_text(encoding="utf-8")
         for runner in ("run-linear-scenarios.py", "run-linear-origin-scenarios.py"):
             self.assertIn("scripts/" + runner + " ", leg)
+        self.assertIn("--pattern 'test_plugin_sdk_*.py'", leg)
         policy_job = workflow.split("  source-tests:\n", 1)[1].split("\n  runtime:", 1)[0]
         self.assertIn("scripts/verify-public-tree.py", policy_job)
 
