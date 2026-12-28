@@ -14,9 +14,11 @@ Without a Hermes checkout the Hermes modules the backend imports are small stand
 """
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import hmac
+import importlib
 import importlib.util
 import json
 import os
@@ -49,6 +51,44 @@ SEED = "JBSWY3DPEHPK3PXP"
 WEBSITES = [{"href": "https://example.com/login", "primary": True}, {"href": "www.example.com/sso"}]
 _PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy")
 _CONFIG: dict = {}
+
+# (website saved on the login, address of the open page, may it be filled there). Hermes fills only when
+# the page's normalized origin is one of the login's ``allowed_origins``, compared as plain text.
+ADDRESSES = (
+    ("https://example.com/login", "https://example.com/other?next=/#top", True),
+    ("https://example.com", "https://example.com:443/", True),
+    ("https://EXAMPLE.com", "https://example.com/", True),
+    ("example.com/login", "https://example.com/", True),
+    ("example.com:8443", "https://example.com:8443/", True),
+    ("http://127.0.0.1:8080/x", "http://127.0.0.1:8080/", True),
+    # look-alikes and neighbours
+    ("https://example.com", "https://examp1e.com/", False),
+    ("https://example.com", "https://ex\u0430mple.com/", False),  # Cyrillic a
+    ("https://example.com", "https://xn--exmple-4nf.com/", False),
+    ("https://example.com", "https://example.com.evil.test/", False),
+    ("https://example.com", "https://evil.test/https://example.com/", False),
+    ("https://example.com", "https://evil.test/?u=https://example.com", False),
+    ("https://example.com", "https://example.com@evil.test/", False),
+    ("https://example.com", "https://notexample.com/", False),
+    ("https://example.com", "https://login.example.com/", False),
+    ("https://login.example.com", "https://example.com/", False),
+    ("https://example.com", "https://example.co/", False),
+    ("https://example.com", "https://example.com./", False),
+    ("https://example.com", "http://example.com/", False),
+    ("http://example.com", "https://example.com/", False),
+    ("https://example.com", "https://example.com:8443/", False),
+    ("example.com", "http://example.com/", False),
+    # saved values that are not a website bind nothing
+    ("localhost:8080", "http://localhost:8080/", False),
+    ("mailto:jane@example.com", "https://example.com/", False),
+    ("jane@example.com", "https://example.com/", False),
+    ("*.example.com", "https://login.example.com/", False),
+    ("https://", "https://example.com/", False),
+    ("https://example.com:port", "https://example.com/", False),
+    ("androidapp://com.example", "https://com.example/", False),
+)
+# Hermes names outside its published plugin API that the plugin may import, and nothing more.
+UNPUBLISHED = {"normalize_origin", "normalize_otp_secret", "totp_now"}
 
 
 # ── Hermes stand-ins (used only without HERMES_AGENT_SOURCE) ─────────────────────────────────────
@@ -222,6 +262,7 @@ class OnePasswordConnectPluginTests(unittest.TestCase):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
         env = {name: "" for name in _PROXY_ENV}
+        env["HERMES_MANAGED_DIR"] = self.home.name  # never this machine's own managed settings
         if _real_core():
             if _real_core() not in sys.path:
                 sys.path.insert(0, _real_core())
@@ -301,6 +342,39 @@ class OnePasswordConnectPluginTests(unittest.TestCase):
                 self.backend(vaults=["agent-own"]).resolve_password(handle)
             self.assertIsNone(self.backend(vaults=["agent-own"]).resolve_otp(handle))
         self.assertEqual(self.item_reads(), [])  # every refusal happened before an item request
+
+    def test_a_login_is_bound_to_its_own_site_and_to_no_look_alike(self):
+        normalize_origin = importlib.import_module("agent.vault_store").normalize_origin
+        summary = self.state["summaries"][OWN][0]
+        for saved, page, fillable in ADDRESSES:
+            with self.subTest(saved=saved, page=page):
+                summary["urls"] = [{"href": saved}]
+                bound = [o for m in self.backend(vaults=["agent-own"]).list_items() for o in m.allowed_origins]
+                self.assertEqual(normalize_origin(page) in bound, fillable)
+
+    def test_an_unreadable_code_field_never_hides_a_later_one(self):
+        vault_store = importlib.import_module("agent.vault_store")
+        item = self.state["items"][(OWN, LOGIN)]
+
+        def code(*fields):
+            item["fields"] = list(fields)
+            return self.backend(vaults=["agent-own"]).resolve_otp(f"op_connect:{LOGIN}")
+
+        # The last one makes the URL parser raise a plain ValueError, not Hermes' vault error type.
+        for value in ("not base32!", "otpauth://hotp/x?secret=1", "otpauth://[broken"):
+            with self.subTest(value=value):
+                broken = {"id": "broken", "type": "OTP", "value": value}
+                before = vault_store.totp_now(SEED)
+                got = code(broken, {"id": "otp", "type": "OTP", "value": SEED})
+                self.assertIn(got, (before, vault_store.totp_now(SEED)))
+                self.assertEqual(code({**broken, "totp": "123456"}), "123456")
+                self.assertIsNone(code(broken))
+
+    def test_only_the_three_security_helpers_come_from_outside_the_plugin_api(self):
+        nodes = [n for path in PLUGIN.glob("*.py") for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))]
+        names = {alias.name for n in nodes if isinstance(n, ast.ImportFrom) and n.module == "agent.vault_store"
+                 for alias in n.names}
+        self.assertEqual(names, UNPUBLISHED | {"VaultItemMeta"})
 
     def test_item_changed_since_listing_is_refused(self):
         backend = self.backend(vaults=["agent-own"])

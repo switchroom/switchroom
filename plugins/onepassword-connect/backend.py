@@ -23,7 +23,10 @@ from typing import Any, Optional
 
 from agent.secret_scope import get_secret
 from agent.vault_backends.base import LoginBackend
-from agent.vault_store import VaultError, VaultItemMeta, normalize_origin, normalize_otp_secret, totp_now
+# Not on Hermes' published plugin API, kept on purpose: normalize_origin, normalize_otp_secret and
+# totp_now. Hermes compares a page's address with ours as plain text after its own normalize_origin,
+# so a private copy that drifts changes which sites match; a drifted code helper gives wrong codes.
+from agent.vault_store import VaultItemMeta, normalize_origin, normalize_otp_secret, totp_now
 from hermes_constants import hermes_home_key
 
 from .connect_client import ConnectClient
@@ -124,7 +127,7 @@ class OnePasswordConnectBackend(LoginBackend):
                 continue
             try:
                 seed = normalize_otp_secret(str(f.get("value") or ""))
-            except VaultError:
+            except Exception:  # noqa: BLE001 - an unreadable seed only means "try the next one"
                 seed = ""
             if seed:
                 return totp_now(seed)
