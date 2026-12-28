@@ -1,8 +1,9 @@
 name: readonly-source
 kind: standalone
-version: 0.1.0
+version: 0.2.0
 description: Allowlisted read-only source snapshot tools
 author: Hermes Fleet Contributors
+requires_hermes: ">=1.1.0"
 provides_tools:
   - source_list
   - source_read
