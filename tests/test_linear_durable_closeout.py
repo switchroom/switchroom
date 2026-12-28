@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin, put_work
+from linear_fake_api import load_plugin, put_work, queue_report
 load_plugin()
 from hermes_fleet_linear_plugin.bridge import Kanban
 from hermes_fleet_linear_plugin import bridge as bridge_module
@@ -577,7 +577,7 @@ class DurableCloseoutTests(unittest.TestCase):
             bridge = Bridge(store, api, kanban, profile='synthetic')
             before = store.get(ISSUE)
             with api.requester_session(SESSION):
-                row_id = bridge.comment(ISSUE, 'Verified result')
+                row_id = queue_report(bridge, "comment", ISSUE, body='Verified result')
                 authority.issues[ISSUE]["delegate"] = {"id": "other-agent"}
                 bridge.recheck(force=True)
             pending = Store(store.path).outbox_row(row_id)

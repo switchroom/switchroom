@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import load_plugin, put_work, add_checkpoint
+from linear_fake_api import add_checkpoint, load_plugin, put_work, queue_report
 
 SOURCE = os.environ.get("HERMES_AGENT_SRC", "")
 CORE = None
@@ -1773,7 +1773,7 @@ class NativeBridgeScenarios(unittest.TestCase):
         with self.board.conn() as conn, patch("hermes_cli.kanban_db.time.time", return_value=clock()):
             self.checkpoint(conn, task_id, "worker", "Checkpoint evidence retained")
         reporter.pump_kanban()
-        reporter.comment(ISSUE, "Started: Reading the ticket — explicitly requested comment")
+        queue_report(reporter, "comment", ISSUE, body="Started: Reading the ticket — explicitly requested comment")
         self.complete_reported_task(clock, task_id)
         clock.now += 10
         reporter.recover()

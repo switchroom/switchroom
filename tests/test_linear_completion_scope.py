@@ -109,7 +109,7 @@ class CompletionScopeTests(unittest.TestCase):
         self.track()
         before = copy.deepcopy(self.store.native_binding(ISSUE))
         self.bridge.followup(ISSUE, 'Keep the existing acceptance and verify the remaining checks.',
-                             str(uuid.uuid4()), requester_session=SESSION)
+                             str(uuid.uuid4()))
         self.event('commented', {'author': 'operator', 'len': 68})
         self.assertEqual(self.store.native_binding(ISSUE), before)
         self.complete()

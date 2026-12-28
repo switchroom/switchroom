@@ -8,7 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from linear_fake_api import load_plugin, put_work
+from linear_fake_api import load_plugin, put_work, set_work
 
 load_plugin()
 from hermes_fleet_linear_plugin.store import Store
@@ -199,7 +199,7 @@ class NativeStoreTests(unittest.TestCase):
         self.assertTrue(self.bind())
         linked = self.store.binding_revision("issue-1")
         self.assertNotEqual(absent, linked)
-        self.store.update("issue-1", last_event_id=4)
+        set_work(self.store, "issue-1", last_event_id=4)
         self.assertNotEqual(linked, self.store.binding_revision("issue-1"))
         before = self.store.binding_revision("issue-1")
         with sqlite3.connect(self.path) as db:
@@ -255,7 +255,7 @@ class NativeStoreTests(unittest.TestCase):
 
     def test_native_history_is_archived_and_same_target_preserves_cursor(self):
         self.assertTrue(self.bind())
-        self.store.update("issue-1", last_event_id=12)
+        set_work(self.store, "issue-1", last_event_id=12)
         original = self.store.get("issue-1")
         with sqlite3.connect(self.path) as db:
             raw_binding = db.execute("SELECT value FROM metadata WHERE key='native-binding:issue-1'").fetchone()[0]
@@ -270,7 +270,7 @@ class NativeStoreTests(unittest.TestCase):
 
     def test_same_target_and_reporting_scope_is_a_noop_with_a_retained_receipt(self):
         self.assertTrue(self.bind())
-        self.store.update("issue-1", last_event_id=9, last_updated_at=110)
+        set_work(self.store, "issue-1", last_event_id=9, last_updated_at=110)
         self.outbox("current-report", "comment", {"issue_id": "issue-1", "task_id": "task-1"})
         before, revision = self.store.get("issue-1"), self.store.binding_revision("issue-1")
         self.assertTrue(self.replace(task="task-1", owner_ref="", project_id=None))
@@ -281,7 +281,7 @@ class NativeStoreTests(unittest.TestCase):
     def test_explicit_activity_replacement_preserves_native_control_history_and_old_effect_coordinates(self):
         self.assertTrue(self.store.bind_native("issue-1", "task-1", "alpha", "default",
             owner_ref="provider-session", requester_activity="original-activity", at=100))
-        self.store.update("issue-1", last_event_id=9)
+        set_work(self.store, "issue-1", last_event_id=9)
         self.outbox("old-activity-report", "comment", {"issue_id": "issue-1", "task_id": "task-1",
             "body": "Frozen original outcome", "requester_sessions": {"issue-1": "provider-session"},
             "requester_activities": {"issue-1": "original-activity"}})
@@ -318,7 +318,7 @@ class NativeStoreTests(unittest.TestCase):
     def test_stale_revision_and_scope_fence_leave_all_records_unchanged(self):
         self.assertTrue(self.bind())
         revision = self.store.binding_revision("issue-1")
-        self.store.update("issue-1", last_event_id=1)
+        set_work(self.store, "issue-1", last_event_id=1)
         before = {table: self.rows(table) for table in ("work", "metadata", "outbox")}
         self.assertIsNone(self.replace(revision=revision))
         for table, rows in before.items():

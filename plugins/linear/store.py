@@ -536,12 +536,6 @@ class Store:
         with self._tx() as db:
             row = db.execute("SELECT * FROM work WHERE issue_id = ?", (issue_id,)).fetchone()
         return dict(row) if row else None
-    def native_boards(self) -> set[str]:
-        """Every board a native binding (current or finished) was recorded on."""
-        with self._tx() as db:
-            rows = db.execute("SELECT json_extract(value, '$.board') FROM metadata "
-                              "WHERE key LIKE 'native-binding:%'").fetchall()
-        return {row[0] for row in rows if isinstance(row[0], str) and row[0]}
     def native_binding(self, issue_id: str, profile: str | None = None,
                        board: str | None = None) -> dict[str, Any] | None:
         with self._tx() as db:
@@ -970,15 +964,6 @@ class Store:
                 if latest is None:
                     latest = payload
             return bool(latest and (latest.get("content") or {}).get("type") == "response")
-    def update(self, issue_id: str, **fields: Any) -> bool:
-        allowed = {"project_id", "last_updated_at", "linear_session_id", "last_event_id"}
-        if not fields or not set(fields) <= allowed:
-            raise ValueError("Linear bindings cannot mutate execution ownership or Stop state")
-        cols = ", ".join(f"{name} = ?" for name in fields)
-        with self._tx() as db:
-            if not self._admitted(db, issue_id):
-                return False
-            return bool(db.execute(f"UPDATE work SET {cols} WHERE issue_id=?", (*fields.values(), issue_id)).rowcount)
     def retire_untracked(self, issue_id: str, task_id: str | None) -> bool:
         """Stop tracking a record whose native task does not exist; outbox history stays inspectable."""
         with self._tx() as db:
@@ -1293,7 +1278,7 @@ class Store:
                 " AND NOT " + ADVISORY + " "
                 "AND COALESCE(json_extract(p.payload,'$.native_outcome_pointer'),0)!=1 "
                 "AND json_extract(p.payload, '$.issue_id') IS json_extract(o.payload, '$.issue_id')"
-                ")) AND o.next_at <= ? ORDER BY COALESCE(json_extract(o.payload, '$.initial_ack'), 0) DESC, o.rowid", (now,)).fetchall()
+                ")) AND o.next_at <= ? ORDER BY o.rowid", (now,)).fetchall()
         return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
     def pending(self, issue_id: str | None = None) -> list[dict[str, Any]]:
         with self._tx() as db:
@@ -1430,8 +1415,7 @@ class Store:
     _DELEGATE_WRITTEN = ("SELECT 1 FROM outbox WHERE kind='delegate' AND json_extract(payload, '$.issue_id')=? "
                          "AND json_extract(payload, '$.expected_binding_revision')=? AND NOT (state='failed' "
                          "AND json_type(payload, '$.write_started')='false' AND json_type(payload, '$.delegate_receipt') IS NULL "
-                         "AND json_type(payload, '$.recovered_binding') IS NULL "
-                         "AND json_type(payload, '$.admission_superseded') IS NULL) LIMIT 1")
+                         "AND json_type(payload, '$.recovered_binding') IS NULL) LIMIT 1")
     def delegate_unwritten(self, issue_id: str, revision: str) -> bool:
         """This revision's delegate intents all failed before any write, none of them recovery's own."""
         with self._tx() as db:
@@ -1523,10 +1507,6 @@ class Store:
             row = db.execute("SELECT state, kind, json_extract(payload, '$.applied') FROM outbox WHERE hold_reason IS NULL AND id = ?",
                              (row_id,)).fetchone()
         return bool(row and row["state"] == "sent" and row["kind"] == "status" and row[2] == 1)
-    def drop(self, row_id: str) -> None:
-        with self._tx() as db:
-            if not self._row_admitted(db, row_id): return
-            db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
     def defer(self, row_id: str, until: float) -> None:
         with self._tx() as db:
             if not self._row_admitted(db, row_id): return

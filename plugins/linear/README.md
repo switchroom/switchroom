@@ -716,7 +716,7 @@ with a fixed field set: `action outcome reason agent profile issue iss task sess
 plus `kind`, `state`, `exc` (exception class only) or counters where they apply. Values are
 whitelisted per field; comment and description text, titles, emails, tokens and URLs never reach
 a line. `reason` comes from a closed set (`diag.REASONS`), and each code names one code branch.
-For example, a refused status write says `reason=updated_after_source` or `reason=issue_closed`.
+For example, a refused status write says `reason=human_routing_change` or `reason=issue_closed`.
 The same code is also kept on the outbox row as `outcome_reason` or `failure_reason`, so it
 outlives log rotation.
 

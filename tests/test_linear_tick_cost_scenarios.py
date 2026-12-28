@@ -18,6 +18,7 @@ from unittest.mock import patch
 import test_linear_native_bridge_scenarios as native
 from hermes_fleet_linear_plugin import bridge as bridge_module
 from hermes_fleet_linear_plugin.bridge import Kanban
+from linear_fake_api import queue_report
 
 STEPS = ("_reconcile_status", "_recover_binding_delegate")
 
@@ -561,7 +562,7 @@ class ClosedBindingScenarios(unittest.TestCase):
         self.add("done")
         self.settle()
         self.assertIn("issue-done", self.closed())
-        self.reporter.comment("issue-done", "A note for people")
+        queue_report(self.reporter, "comment", "issue-done", body="A note for people")
         self.assertNotIn("issue-done", self.closed())
         self.settle()
         self.assertFalse(self.reporter.store.pending())  # settled (a note on Done work is not posted)

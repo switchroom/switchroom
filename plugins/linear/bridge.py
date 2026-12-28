@@ -1037,11 +1037,10 @@ class Kanban:
         if sqlite_busy(exc):
             raise LinearError("The task board is busy for a moment; try again shortly.", retryable=True) from exc
     @contextmanager
-    def history_conn(self, path: Path, *, snapshot: bool = False, validate: bool = False):
+    def history_conn(self, path: Path, *, validate: bool = False):
         """SQLite supplies the read snapshot, including WAL and external locks.
 
-        The snapshot keyword is retained for callers; every inspection uses a
-        tracked read transaction, never source-byte copies or native init.
+        Every inspection uses a tracked read transaction, never source-byte copies or native init.
         """
         from hermes_cli.sqlite_safe_read import connect_tracked
         try:
@@ -1513,7 +1512,7 @@ class Kanban:
                     continue
                 raise LinearError(f"Existing native board {slug!r} has no readable database; inspect it before replacement work", retryable=False)
             adapter = self.for_board(slug)
-            with adapter.history_conn(path, snapshot=True) as conn:
+            with adapter.history_conn(path) as conn:
                 for task in adapter.tasks(conn):
                     if task_issue_match(task, issue):
                         found.append((adapter, task))
@@ -1641,12 +1640,6 @@ class Bridge:
         if not found:
             diag.evt("status.write", "skipped", "no_state_mapping", iss=issue.get("id"), state=key)
         return str(found["id"]) if found else None
-    @staticmethod
-    def closure_ms(issue: dict[str, Any]) -> float:
-        state = (issue.get("state") or {}).get("type")
-        if state not in CLOSED: return 0
-        field = "completedAt" if state == "completed" else "canceledAt"
-        return iso_ms(issue.get(field)) or iso_ms(issue.get("updatedAt")) or math.inf
     def _priority(self, level: str):
         """Tag Linear reads so optional work yields first when the shared hourly budget runs low."""
         return self.api.priority(level) if isinstance(self.api, LinearAPI) else nullcontext()
@@ -1656,24 +1649,8 @@ class Bridge:
         if isinstance(identity, dict) and isinstance(identity.get("viewer_id"), str):
             return identity["viewer_id"]
         return getattr(self.api, "_viewer", None) if isinstance(self.api, LinearAPI) else None
-    def me(self) -> str | None:
-        try: return self.api.viewer_id()
-        except RateLimited: raise
-        except LinearError: return None
     def _alert_reauthorization(self) -> None:
         diag.warn("auth.reauth_required", "held", "auth_unavailable")
-    def status(self, issue_id: str, state: str, *, seen: str | None = None,
-               row: dict[str, Any] | None = None, terminal: bool = False,
-               source_ms: float | None = None) -> str:
-        """Queue a status report."""
-        if not self.authorize_specialist_effect(issue_id):
-            return ""
-        row = row or self.store.get(issue_id)
-        if row and row.get("origin") == "native":
-            self._native_effect_task(issue_id)
-        route = self._alert_route(row)
-        return self.store.enqueue("status", {"issue_id": issue_id, "state": state, "seen": seen,
-                                             "terminal": terminal, "source_ms": source_ms, **route}, at=self.clock())
     def _alert_route(self, row: dict[str, Any] | None) -> dict[str, Any]:
         if not row:
             return {}
@@ -1694,16 +1671,6 @@ class Bridge:
         if ephemeral:
             payload["ephemeral"] = True
         return ("activity", payload)
-    def comment(self, issue_id: str, body: str, *, row: dict[str, Any] | None = None,
-                terminal: bool = False, requires_status_id: str = "") -> str:
-        if not self.authorize_specialist_effect(issue_id):
-            return ""
-        work = row or self.store.get(issue_id)
-        if work and work.get("origin") == "native":
-            self._native_effect_task(issue_id)
-        return self.store.enqueue("comment", {"issue_id": issue_id, "body": body,
-                                       "terminal": terminal, "requires_status_id": requires_status_id,
-                                       **self._alert_route(row or self.store.get(issue_id))}, at=self.clock())
     def activity(self, issue_id: str, session_id: str, kind: str, body: str,
                  *, row: dict[str, Any] | None = None) -> str:
         if not self.authorize_specialist_effect(issue_id):
@@ -1714,12 +1681,6 @@ class Bridge:
         return self.store.enqueue("activity", {"issue_id": issue_id, "session_id": session_id,
                                         "content": {"type": kind, "body": body},
                                         **self._alert_route(row or self.store.get(issue_id))}, at=self.clock())
-    def say(self, row: dict[str, Any], body: str, kind: str = "response") -> None:
-        """One visible message: an agent-session activity for Linear-origin work, else a comment."""
-        if row["origin"] == "native":
-            self.activity(row["issue_id"], row["owner_ref"], kind, body, row=row)
-        else:
-            self.comment(row["issue_id"], body, row=row)
     @staticmethod
     def _completion_batch(binding: dict) -> str:
         # Task IDs are board-local. This is only a reporting batch key, never a worker identity.
@@ -1737,16 +1698,11 @@ class Bridge:
                 return
             self._pump_authorized.pop(issue_id, None)
             self.store.fence_scope(issue_id, "permanent specialist authorization denial", at=self.clock())
-            self._park_fenced(issue_id)
             diag.warn("scope.fenced", "held", "scope_denied", iss=issue_id, exc=type(exc).__name__)
-    def _park_fenced(self, issue_id: str) -> None:
-        # Authorization revocation fences integration effects. Native execution remains native.
-        return
     def authorize_specialist_effect(self, issue_id: str) -> bool:
         """Freshly resolve the authoritative issue before specialist work/effect admission."""
         if not self._specialist_scope_active(): return True
         if not issue_id or self.store.scope_fenced(issue_id):
-            if issue_id: self._park_fenced(issue_id)
             return False
         try:
             self._effect_issue(issue_id)
@@ -3279,7 +3235,7 @@ class Bridge:
             "updated_at": applied["updatedAt"]}, "issue_write_receipt": issue_receipt}, fresh["next_at"])
         return True
 
-    def followup(self, issue_id: str, body: str, request_id: str, *, requester_session: str | None = None, source_ms: float | None = None) -> dict:
+    def followup(self, issue_id: str, body: str, request_id: str) -> dict:
         if not body.strip() or not request_id:
             raise LinearError("Follow-up body and stable request identity are required", retryable=False)
         if not self._require_effect(issue_id):
@@ -3297,13 +3253,6 @@ class Bridge:
                 return {"saved": False, "task_id": task.id, "status": task.status, "message": "Work is stopped or waiting. Use an authorized native task control to resume; no automatic resume was attempted."}
             marker = f"{issue_id}:{request_id}"
             intent_key = f"comment:{marker}"
-            if source_ms is not None and self.store.native_intent(intent_key) is None:
-                events = adapter.history(task.id, 0)
-                controls = [event for event in events
-                            if event.kind in ("claimed", "spawned", "unblocked", "blocked", "completed", "archived")]
-                if not self._follows_creation(issue_id, task.id, source_ms, events) and any(source_ms // 1000 <= event.created_at for event in controls):
-                    return {"saved": False, "task_id": task.id, "status": task.status,
-                            "message": "Follow-up ordering is stale or unverifiable. Inspect native task history and send a current native instruction."}
             payload = {"kind": "comment", "issue_id": issue_id, "task_id": task.id, "body": body.strip(),
                        "profile": adapter.executor_profile, "board": adapter.board or "default", "marker": marker}
             saved, first = self.store.native_intent_prepare(intent_key, payload)
@@ -4464,8 +4413,8 @@ class Bridge:
             self._hold_terminal(row, "Status response does not match the native reporting binding")
         current = self.store.outbox_row(row["id"])
         self.store.rewrite(row["id"], {**current["payload"], "issue_write_receipt": receipt}, current["next_at"])
-    def may_write(self, issue: dict[str, Any], queued_at: float = 0.0, seen: str | None = None,
-                  source_ms: float | None = None, history_fence: bool = True) -> bool:
+    def may_write(self, issue: dict[str, Any], queued_at: float = 0.0,
+                  source_ms: float | None = None) -> bool:
         if (issue.get("state") or {}).get("type") in CLOSED:
             return diag.because("issue_closed")
         row = self.store.get(issue["id"])
@@ -4475,8 +4424,8 @@ class Bridge:
                 receipt = self.store.native_status_receipt(issue["id"], row["task_id"])
                 if ((not self._receipt_scope({"issue_id": issue["id"], "task_id": row["task_id"]}, receipt)
                         or receipt["issue"] != self._issue_version(issue))
-                        and (not history_fence or self._human_routing_changed(issue["id"], fence))):
-                    return diag.because("human_routing_change" if history_fence else "updated_after_source")  # Not our own acknowledged version, and a human changed routing since the source event.
+                        and self._human_routing_changed(issue["id"], fence)):
+                    return diag.because("human_routing_change")  # Not our own acknowledged version, and a human changed routing since the source event.
         return self._report_delegate_allowed(issue) or diag.because("delegate_not_ours")
     def recheck(self, force: bool = False) -> None:
         """Full pass every recheck_minutes; Issue webhooks recheck only their issue, coalesced per ISSUE_RECHECK_GAP."""
@@ -4874,15 +4823,6 @@ class Bridge:
                 if ((not self._report_delegate_allowed(current, payload) and not receipt)
                         or ((current.get("state") or {}).get("type") in CLOSED and not receipt)):
                     raise LinearError("Native history ownership or closed-state changed; reconcile delivery", retryable=False)
-            if payload.get("initial_ack"):
-                issue = self._effect_issue(payload["issue_id"])
-                if ((self._specialist_scope_active() and
-                        self.api.agent_session(payload["session_id"])["issue"]["id"] != issue["id"]) or
-                        (issue.get("delegate") or {}).get("id") not in (None, self.api.viewer_id()) or
-                        ((issue.get("state") or {}).get("type") in CLOSED and
-                         float(payload.get("source_ms") or 0) < self.closure_ms(issue))):
-                    self.store.retire_advisory(row_id, self.clock())  # moot once ownership moved; never hold it
-                    raise SendDeferred
             if row and ((payload.get("requester_sessions") and payload.get("terminal")) or
                         payload.get("superseded_receipt")):
                 for issue_id in self._outbox_scope_issue_ids(row):
@@ -4907,7 +4847,7 @@ class Bridge:
             if row and row["kind"] == "status":
                 current = self._effect_issue(payload["issue_id"])
                 if not self.may_write(current, float(payload.get("enqueued_at", 0)),
-                                      payload.get("seen"), payload.get("source_ms")):
+                                      payload.get("source_ms")):
                     raise LinearError("Human changed issue state or assignment; reporting status held", retryable=False)
             if payload.get("native_outcome_pointer") and not self.store.outcome_comment_applied(payload):
                 raise SendDeferred  # The applied comment's own stable-id create is its receipt (HF-924).
@@ -5110,7 +5050,7 @@ class Bridge:
         if kind == "status":
             issue = self._effect_issue(payload["issue_id"])  # exact target on every re-read
             if not self.may_write(issue, float(payload.get("enqueued_at", 0)),
-                                  payload.get("seen"), payload.get("source_ms")):
+                                  payload.get("source_ms")):
                 if (payload.get("terminal") and payload.get("state") == "done"
                         and row["attempts"] and (issue.get("state") or {}).get("type") == "completed"
                         and not payload.get("reported")):
@@ -5233,11 +5173,11 @@ class Bridge:
         now = math.inf if retry_now else self.clock()
         db = _ingress_connection(Path(database))
         try:
-            self._drain_rows(db, database, limit, now)
+            self._drain_rows(db, limit, now)
         except sqlite3.Error:
             _drop_ingress_connection(db)  # a failed drain reconnects next time, as a fresh connect did
             raise
-    def _drain_rows(self, db: sqlite3.Connection, database: Path, limit: int, now: float) -> None:
+    def _drain_rows(self, db: sqlite3.Connection, limit: int, now: float) -> None:
         owned = {row["issue_id"] for row in self.store.active()}
         stops = [row[:5] for row in self._stop_deliveries(db, now) if not row[5] or row[5] in owned][:limit]
         rows = db.execute("SELECT logical_agent, delivery_id, payload, received_at, attempts FROM deliveries "

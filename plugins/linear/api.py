@@ -1,9 +1,7 @@
 """Small Linear GraphQL client: rate-limit aware, token-provider driven, client-id creates."""
 from __future__ import annotations
 
-import hashlib
 import fcntl
-import hmac
 import json
 import logging
 import math
@@ -154,19 +152,6 @@ def is_duplicate_create_error(errors: Any, client_id: str) -> bool:
             return True
     return False
 
-def verify_webhook(secret: bytes, body: bytes, signature: str, now_ms: float, max_skew_ms: int = 60_000) -> bool:
-    """HMAC-SHA256 ``linear-signature`` check plus Linear's one-minute ``webhookTimestamp`` window."""
-    try:
-        supplied = bytes.fromhex(signature)
-        stamp = json.loads(body).get("webhookTimestamp")
-    except (ValueError, TypeError, AttributeError, UnicodeDecodeError):
-        return False
-    expected = hmac.new(secret, body, hashlib.sha256).digest()
-    if not hmac.compare_digest(expected, supplied):
-        return False
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
-        return False
-    return abs(now_ms - stamp) <= max_skew_ms
 
 REQUEST_TIMEOUT_SECONDS = 20.0  # One Linear HTTP request.
 

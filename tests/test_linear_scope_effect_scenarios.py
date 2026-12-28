@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import test_linear_existing_work_scenarios as existing
 import test_linear_native_bridge_scenarios as native
+from linear_fake_api import queue_report
 
 
 @unittest.skipIf(native.CORE is not None, f"native source unavailable ({native.CORE})")
@@ -186,7 +187,7 @@ class ScopeEffectScenarios(unittest.TestCase):
         if kind != "status":
             reporter.flush()
             if kind == "comment":
-                reporter.comment(native.ISSUE, "Sensitive task report")
+                queue_report(reporter, "comment", native.ISSUE, body="Sensitive task report")
             elif kind == "activity":
                 remote.sessions["scope-session"] = native.ISSUE
                 reporter.activity(native.ISSUE, "scope-session", "response", "Sensitive task activity")
@@ -234,9 +235,7 @@ class ScopeEffectScenarios(unittest.TestCase):
         self.fixture.assign()
         self.edit_scope(task_id)
         before = self.store.pending()
-        calls = [lambda: self.bridge.status(native.ISSUE, "in_progress"),
-                 lambda: self.bridge.comment(native.ISSUE, "Wrong task report"),
-                 lambda: self.bridge.activity(native.ISSUE, native.SESSION, "response", "Wrong task report")]
+        calls = [lambda: self.bridge.activity(native.ISSUE, native.SESSION, "response", "Wrong task report")]
         for call in calls:
             with self.subTest(effect=call), self.assertRaises(native.LinearError):
                 call()

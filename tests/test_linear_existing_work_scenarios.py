@@ -305,7 +305,7 @@ connection.close()
             self.assertEqual(self.competing_writer(database), "locked")
             started = time.monotonic()
             with self.assertRaises(native.LinearError):
-                with adapter.history_conn(database, snapshot=True) as conn:
+                with adapter.history_conn(database) as conn:
                     self.fail(f"Read uncommitted source: {native.kb.get_task(conn, task_id).title}")
             self.assertLess(time.monotonic() - started, 1)
             self.assertEqual(self.competing_writer(database), "locked")
@@ -343,7 +343,7 @@ connection.close()
             self.assertEqual(writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
             writer.execute("BEGIN IMMEDIATE")
             before = self.competing_writer(database)
-            with self.board.history_conn(database, snapshot=True) as reader:
+            with self.board.history_conn(database) as reader:
                 self.assertEqual(native.kb.get_task(reader, task_id).id, task_id)
                 during = self.competing_writer(database)
             after = self.competing_writer(database)
@@ -365,7 +365,7 @@ connection.close()
             self.assertEqual(self.competing_writer(database), "locked")
             started = time.monotonic()
             with self.assertRaises(native.LinearError) as held:
-                with self.board.history_conn(database, snapshot=True):
+                with self.board.history_conn(database):
                     self.fail("EXCLUSIVE native lock must refuse inspection")
             self.assertLess(time.monotonic() - started, 1)
             self.assertTrue(held.exception.retryable)  # a lock is contention, never missing history
@@ -1114,7 +1114,7 @@ connection.close()
             self.assertEqual(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
         before = self.archive_bytes(database.parent)
         restarted = native.Kanban(profile="default", profile_home=self.fixture.home)
-        with restarted.history_conn(database, snapshot=True) as conn:
+        with restarted.history_conn(database) as conn:
             self.assertEqual(len(native.kb.list_tasks(conn)), 1)
         restarted.discover(self.issue)
         self.assertEqual(self.archive_bytes(database.parent), before)
