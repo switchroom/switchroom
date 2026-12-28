@@ -108,7 +108,7 @@ Since 0.180.0 Codex picks an automatic reviewer for `workspace-write` sessions o
 
 ## Claude ACP compatibility
 
-ACP `0.120.1` uses Claude Agent SDK `0.3.355` and ACP SDK `2.15.0`. Any other
+ACP `0.120.1` uses Claude Agent SDK `0.3.355` and ACP SDK `2.16.0`. Any other
 lockfile bumps in the same change (for example `@anthropic-ai/sdk`) are
 transitive from ACP's own dependencies, not separate pins. The launcher
 continues to select the separately pinned Claude Code `2.1.357` executable. On
