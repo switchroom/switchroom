@@ -13,7 +13,7 @@ Chromium `browser_exec` stays installed as the backup and for CDP-only work (`cd
 | --- | --- | --- |
 | Bot Desktop (Xvnc, Xfce panel and window manager), Chromium, fonts, `en_AU.UTF-8` | apt layer in `Dockerfile` | Debian archive |
 | Camoufox (Camoucat) 159.0-beta.48 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
-| camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, two downstream patches |
+| camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, three downstream patches |
 | Service `camofox-browser` | s6 longrun, `docker/camofox-browser/service-run` | loopback `127.0.0.1:9377` |
 
 The downstream patch (`release/camofox-browser/official-camoufox.patch`) moves camofox-browser from
@@ -37,7 +37,7 @@ keep the old graphics card.
 
 To go back to 158.0.1-beta.41, revert the change that introduced 159 (HF-1015) and let the image publish
 and roll out as usual. That restores the browser pin (`release/camoufox.lock.json`), the `camoufox` npm
-package and lockfile, both downstream patches, the Dockerfile steps and their checks; reverting only the
+package and lockfile, the downstream patches, the Dockerfile steps and their checks; reverting only the
 lock file is not enough, because the launcher package changed name. Saved logins and
 `browser-fingerprint.json` stay on the profile volume. In a test on a throwaway profile with a local
 site, a profile opened in 159 and then in 158 again was still signed in and had its old identity.
@@ -60,6 +60,11 @@ site, a profile opened in 159 and then in 158 again was still signed in and had 
   (SIGTERM), a session close, the hand-back checkpoint, and the plugin's periodic checkpoint
   below. A `kill -9`, an out-of-memory kill or a Bot Desktop stop (the browser dies with its
   display) loses changes since the last checkpoint.
+- A save that stalls is abandoned after 10 s (`bounded-checkpoint.patch`): the last good file stays,
+  and the next request gets a fresh session from it. Changes made since that file are lost. Playwright
+  below 1.64 can stall like this on a site with a service worker
+  ([jo-inc/camofox-browser#15584](https://github.com/jo-inc/camofox-browser/issues/15584)), and the
+  `camoucat` package holds it below 1.63, so such a site can keep a session's later logins unsaved.
 - The browser keeps one identity across restarts. camofox-browser draws a new random Camoufox
   fingerprint (user agent, screen, WebGL, fonts) on every launch, and Google refuses a restored
   session that arrives from a browser that looks like a different machine, so the plain sign-in page

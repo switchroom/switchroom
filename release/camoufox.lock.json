@@ -37,6 +37,13 @@
         "id": "stable-fingerprint",
         "file": "release/camofox-browser/stable-fingerprint.patch",
         "description": "Launch Camoufox with the browser fingerprint saved in CAMOFOX_FINGERPRINT_FILE, drawing and saving one (atomic, 0600) when the file is missing or unusable, so a restarted browser presents the identity its restored logins were made with. camofox-browser draws a new random fingerprint on every launch, which makes Google reject a restored session. Applies after official-camoufox."
+      },
+      {
+        "id": "bounded-checkpoint",
+        "file": "release/camofox-browser/bounded-checkpoint.patch",
+        "description": "Time-limit the login save (10 s) and the session teardown hooks (15 s), so a storageState() call that never settles costs that one save and not the identity; the last good saved logins file is left alone. Backport of camofox-browser 1.20.0 with shorter limits, because 30 s is the whole tab-create budget. Applies after stable-fingerprint. Drop it when the pin reaches 1.20.0, keeping checkpointTimeoutMs under the tab-create budget.",
+        "upstream": "https://github.com/jo-inc/camofox-browser/commit/d4c73e50e73c25ddbb8334a4452f19a48fa487e3",
+        "upstream_issue": "https://github.com/jo-inc/camofox-browser/issues/15584"
       }
     ],
     "fingerprint_model": {
