@@ -6,26 +6,19 @@
     "plugins/model-providers/claude-acp": "https://github.com/mvdbastos/hermes-acp-agents"
   },
   "old_style": {
-    "plugins/camoufox-desktop": "Being converted to hermes_sdk.",
-    "plugins/kokoro-voice": "Being converted to hermes_sdk.",
     "plugins/linear": "Stays on the native plugin API.",
     "plugins/onepassword-connect": "hermes_sdk has no login-backend route, so it stays on the native plugin API."
   },
   "imports": {
     "plugins/camoufox-desktop": {
-      "why": "In use before the check existed.",
+      "why": "hermes_sdk has no equivalent; see pull request 796.",
       "names": [
-        "agent.secret_scope.get_secret",
-        "bots.desktop",
         "bots.desktop.{…}",
         "browser.desktop_profile.dock_exec_line",
         "browser.desktop_profile.dock_launch",
         "browser.desktop_profile.profile_dir",
         "hermes_cli.config.load_config_readonly",
-        "hermes_cli.middleware.VALID_MIDDLEWARE",
         "hermes_constants.get_hermes_dir",
-        "hermes_constants.get_hermes_home",
-        "tools.bot_desktop.{…}",
         "tools.registry.registry"
       ]
     },
@@ -36,19 +29,12 @@
       ]
     },
     "plugins/kokoro-voice": {
-      "why": "In use before the check existed.",
+      "why": "hermes_sdk has no equivalent; see pull request 792.",
       "names": [
-        "agent.transcription_provider.TranscriptionProvider",
-        "agent.tts_provider.TTSProvider",
-        "gateway.response_filters.is_intentional_silence_response",
-        "gateway.response_filters.strip_trailing_silence_marker",
         "gateway.session_surface",
         "hermes_cli.config.load_config_readonly",
-        "hermes_cli.plugin_session.turn_origin",
-        "hermes_cli.plugins.VALID_HOOKS",
         "hermes_constants.get_hermes_dir",
-        "speech.synthesis.text_normalize.prepare_spoken_text",
-        "tools.tts_tool._default_output_dir"
+        "speech.synthesis.text_normalize.prepare_spoken_text"
       ]
     },
     "plugins/linear": {
