@@ -33,10 +33,6 @@ class _Bridge:
         self.profile = "alpha"
         self.profile_home = _Context.home
 
-    def chat_profile_matches(self, profile, platform=""):
-        return True
-
-
 class _Capture(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)

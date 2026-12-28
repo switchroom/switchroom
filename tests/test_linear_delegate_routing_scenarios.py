@@ -10,7 +10,6 @@ import os
 import time
 import unittest
 import uuid
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_linear_native_frontdoor_scenarios as frontdoor
@@ -72,12 +71,24 @@ class DelegateRoutingScenarios(unittest.TestCase):
         return task
 
     def request(self):
+        """Linked work nobody is delegated: what the plugin routes to this app on its own."""
+        self.remote.set_delegate("issue-1", None)
         status = self.call({"action": "status", "issue": "ABC-1"})
         self.assertTrue(status["ok"], status)
-        return {"action": "delegate_self", "issue": "ABC-1", "id": str(uuid.uuid4()),
-                "expected_delegate_id": (status["issue"]["delegate"] or {}).get("id"),
+        return {"id": str(uuid.uuid4()),
                 "expected_updated_at": status["issue"]["updatedAt"],
                 "expected_binding_revision": status["native"]["binding_revision"]}
+
+    def queue(self, request):
+        from hermes_fleet_linear_plugin import chat
+        return self.bridge.queue_delegate_self("issue-1", request["id"], expected_updated_at=request["expected_updated_at"],
+            expected_binding_revision=request["expected_binding_revision"], caller_context=self.fixture.seen[-1].to_wire(),
+            requester=chat._content_requester(self.bridge, "issue-1", None))
+
+    def refused(self, request):
+        from hermes_fleet_linear_plugin.api import LinearError
+        with self.assertRaises(LinearError):
+            self.queue(request)
 
     def snapshot(self, board=None):
         """Include task cards, runs, claims, comments, events and subscriptions."""
@@ -88,11 +99,9 @@ class DelegateRoutingScenarios(unittest.TestCase):
                     for name in names}
 
     def deliver(self, request):
-        queued = self.call(request)
-        self.assertTrue(queued["ok"], queued)
+        self.queue(request)
         self.assertEqual(self.bridge.flush(only_id=request["id"]), 1)
         self.assertEqual(self.remote.issues["issue-1"]["delegate"]["id"], SELF)
-        return queued
 
     def mutations(self):
         return [q for q in self.remote.requests if q.startswith("mutation IssueUpdate")]
@@ -261,7 +270,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
     def test_changed_remote_delegate_after_queue_cannot_be_overwritten(self):
         self.link()
         request = self.request()
-        self.assertTrue(self.call(request)["ok"])
+        self.queue(request)
         before = self.snapshot()
         self.remote.set_delegate("issue-1", {"id": "new-human-selected-agent"})
         self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
@@ -273,7 +282,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
         from hermes_fleet_linear_plugin.store import Store
         self.link()
         request = self.request()
-        self.assertTrue(self.call(request)["ok"])
+        self.queue(request)
         before = self.snapshot()
         self.remote.lose_next_response = True
         self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
@@ -290,7 +299,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
         from hermes_fleet_linear_plugin.store import Store
         self.link()
         request = self.request()
-        self.assertTrue(self.call(request)["ok"])
+        self.queue(request)
         before = self.snapshot()
         self.remote.lose_next_response = True
         self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
@@ -303,6 +312,50 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
         self.assertEqual(self.snapshot(), before)
 
+    def cut_off_mid_send(self):
+        """The gateway ends once the change is recorded as started, before the request reaches Linear."""
+        from hermes_fleet_linear_plugin.store import Store
+
+        class GatewayEnded(BaseException):
+            pass
+        self.link()
+        request, real = self.request(), self.bridge.api.transport
+        self.queue(request)
+
+        def transport(url, body, headers):
+            if b"mutation IssueUpdate" in body:
+                raise GatewayEnded
+            return real(url, body, headers)
+        with patch.object(self.bridge.api, "transport", transport), self.assertRaises(GatewayEnded):
+            self.bridge.flush(only_id=request["id"])
+        self.bridge.store = Store(self.bridge.store.path)
+        self.assertIs(self.bridge.store.outbox_row(request["id"])["payload"]["write_started"], True)
+        self.assertEqual((self.issue["delegate"], self.mutations()), (None, []))
+        return request
+
+    def test_a_delegate_change_cut_off_before_linear_got_it_is_sent_after_the_restart(self):
+        request = self.cut_off_mid_send()
+        self.assertEqual(self.bridge.flush(only_id=request["id"]), 1)
+        self.assertEqual((self.issue["delegate"]["id"], len(self.mutations())), (SELF, 1))
+        self.assertFalse(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
+    def test_a_cut_off_delegate_change_is_held_once_anything_on_the_issue_moved(self):
+        request = self.cut_off_mid_send()
+        self.fixture.clock.now += 5
+        self.remote.set_state("issue-1", "Todo")
+        self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
+        self.assertEqual((self.issue["delegate"], self.mutations()), (None, []))
+        self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
+    def test_an_overlapping_flush_does_not_repeat_a_delegate_change_that_went_unanswered(self):
+        request = self.cut_off_mid_send()
+        listed = [self.bridge.store.outbox_row(request["id"])]
+        self.bridge.store.retry(listed[0], self.bridge.clock(), "timed out")  # the other flush's own send, since this one listed it
+        with patch.object(self.bridge.store, "due", lambda now: [listed.pop()] if listed else []):
+            self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
+        self.assertEqual((self.issue["delegate"], self.mutations()), (None, []))
+        self.assertTrue(self.bridge.store.issue_reconciliation_blocked("issue-1"))
+
     def test_changed_local_binding_after_inspection_refuses_without_native_effect(self):
         self.link()
         request = self.request()
@@ -312,42 +365,10 @@ class DelegateRoutingScenarios(unittest.TestCase):
             "expected_binding_revision": request["expected_binding_revision"]})
         self.assertTrue(replacement["ok"], replacement)
         before = self.snapshot()
-        result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertNotEqual(result.get("code"), "unsupported_action", result)
+        self.refused(request)
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.bridge.store.native_binding("issue-1")["task_id"], other.id)
-
-    def test_worker_board_pin_cannot_delegate_another_boards_link(self):
-        from hermes_cli import kanban_db as kb
-        from hermes_fleet_linear_plugin.bridge import Kanban
-        other = Kanban("other-project", profile="default", profile_home=self.fixture.home)
-        self.link(board=other)
-        request = self.request()
-        before = self.snapshot(other)
-        with patch.dict(os.environ, {"HERMES_KANBAN_BOARD": "default",
-                "HERMES_KANBAN_DB": str(kb.kanban_db_path(board="default")),
-                "HERMES_KANBAN_TASK": "native-worker"}):
-            result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertIn("pin", result["message"])
-        self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.snapshot(other), before)
-
-    def test_delegated_child_cannot_change_parent_work_routing(self):
-        from agent.delegation_context import delegated_child_context
-        self.link()
-        request = self.request()
-        before = self.snapshot()
-        with delegated_child_context("native-child"):
-            result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertEqual(result["code"], "native_scope_refused")
-        self.assertTrue(self.fixture.seen[-1].delegated_child)
-        self.assertIsNone(self.bridge.store.outbox_row(request["id"]))
-        self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.snapshot(), before)
 
     def test_retained_task_with_conflicting_issue_scope_cannot_change_delegate(self):
         task = self.link()
@@ -356,9 +377,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
             self.assertTrue(self.board.kb.edit_task(db, task.id,
                 body="Linear issue issue-other: https://linear.example/issue/ABC-OTHER"))
         before = self.snapshot()
-        result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertNotEqual(result.get("code"), "unsupported_action", result)
+        self.refused(request)
         self.assertIsNone(self.bridge.store.outbox_row(request["id"]))
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.snapshot(), before)
@@ -366,30 +385,13 @@ class DelegateRoutingScenarios(unittest.TestCase):
     def test_unlinked_issue_cannot_assign_remote_delegate_or_create_native_work(self):
         request = self.request()
         before = self.snapshot()
-        result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertNotEqual(result.get("code"), "unsupported_action", result)
+        self.refused(request)
         self.assertIsNone(self.bridge.store.outbox_row(request["id"]))
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.snapshot(), before)
         self.assertIsNone(self.bridge.store.get("issue-1"))
 
-    def test_foreign_profile_context_refuses_before_private_rpc(self):
-        self.link()
-        request = self.request()
-        before = self.snapshot()
-        observed = len(self.fixture.seen)
-        self.fixture.bind_api(profile="foreign")
-        result = self.call(request)
-        self.assertFalse(result["ok"], result)
-        self.assertEqual(len(self.fixture.seen), observed)
-        self.assertEqual(self.mutations(), [])
-        self.assertEqual(self.snapshot(), before)
-
     def scoped_queue(self):
-        from gateway.config import Platform
-        from gateway.run import GatewayRunner
-        from gateway.session import SessionContext, SessionSource
         from hermes_fleet_linear_plugin import BoundLinearAPI
         self.link()
         session, activity = "source-session", "source-activity"
@@ -402,31 +404,19 @@ class DelegateRoutingScenarios(unittest.TestCase):
             specialist_scope={"allowed_team_ids": ["team-1"],
                 "allowed_project_ids": ["proj-1"], "allowed_requester_ids": ["human-1"],
                 "requester_basis": "agent_session"})
-        # The real messaging producer binds the source coordinates. The
-        # authoritative Activity supplies its actor; the session creator stays null.
-        runner = object.__new__(GatewayRunner)
-        runner.config = SimpleNamespace(multiplex_profiles=False)
-        runner.adapters = {}
-        runner._configured_runtime_profile_name = "default"
-        source = SessionSource(platform=Platform("linear"), chat_id="issue-1", user_id="human-1",
-                               scope_id="org-1", thread_id=session, message_id=activity, profile="default")
-        context = SessionContext(source=source, connected_platforms=[], home_channels={},
-            session_key="linear:issue-1:source-session", session_id="native-turn")
-        runner._set_session_env(context)
+        # The work's own record names its requester; the authoritative Activity supplies the actor, since
+        # the session creator stays null.
+        self.bridge.api.requester_session_for_issue = lambda issue_id: session
+        self.bridge.api.requester_activity_for_issue = lambda issue_id: activity
         request = self.request()
         before = self.snapshot()
-        queued = self.call(request)
-        self.assertTrue(queued["ok"], queued)
+        self.queue(request)
         row = self.bridge.store.outbox_row(request["id"])
         self.assertEqual(row["payload"]["requester_sessions"], {"issue-1": session})
         self.assertEqual(row["payload"]["requester_activities"], {"issue-1": activity})
-        captured = self.fixture.seen[-1]
-        self.assertEqual((captured.platform, captured.user_id, captured.thread_id, captured.message_id),
-                         ("linear", "human-1", session, activity))
-        self.fixture.bind_api()
         return request, before, session, activity
 
-    def test_native_linear_activity_requester_survives_restart_and_deferred_delivery(self):
+    def test_requester_survives_restart_and_deferred_delivery(self):
         from hermes_fleet_linear_plugin.store import Store
         request, before, session, activity = self.scoped_queue()
         self.bridge.store = Store(self.bridge.store.path)
@@ -438,13 +428,13 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertIn("query AgentActivityAuthorization", self.remote.requests)
         self.assertEqual(self.snapshot(), before)
 
-    def test_native_linear_activity_requester_change_refuses_deferred_delivery_after_restart(self):
+    def test_requester_change_refuses_deferred_delivery_after_restart(self):
         from hermes_fleet_linear_plugin.store import Store
         request, before, session, activity = self.scoped_queue()
         self.bridge.store = Store(self.bridge.store.path)
         self.remote.activity_records[activity]["user"] = {"id": "outside-requester"}
         self.assertEqual(self.bridge.flush(only_id=request["id"]), 0)
-        self.assertEqual(self.issue["delegate"], OTHER)
+        self.assertIsNone(self.issue["delegate"])
         self.assertEqual(self.mutations(), [])
         retained = self.bridge.store.outbox_row(request["id"])["payload"]
         self.assertEqual(retained["requester_sessions"], {"issue-1": session})
@@ -453,7 +443,6 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_current_app_and_authoritative_requester_remain_required_after_delegate(self):
-        from hermes_fleet_linear_plugin.native_input import project_input
         from hermes_fleet_linear_plugin.api import LinearError
         self.link()
         self.deliver(self.request())
@@ -465,16 +454,17 @@ class DelegateRoutingScenarios(unittest.TestCase):
         event = self.remote.session_event("prompted", "issue-1", session,
             activity_id=activity, body="Continue the remaining work.")
         before = self.snapshot()
-        projected = project_input(self.bridge, event)
-        self.assertEqual((projected.actor_id, projected.session_id, projected.issue_id),
-                         ("human-1", session, "issue-1"))
+        def vouch():
+            return self.bridge._specialist_session_event(event, "issue-1", session)
+        issue, prompt = vouch()
+        self.assertEqual((issue["id"], prompt["id"]), ("issue-1", activity))
         self.assertEqual(self.snapshot(), before)
         # The old app cannot consume B's authoritative session, even with its
         # own credential/identity binding. No bot is substituted as a human.
         self.remote.app_id = OTHER["id"]
         self.bridge.api.identity = {"viewer_id": OTHER["id"], "organization_id": "org-1"}
         with self.assertRaisesRegex(LinearError, "another app"):
-            project_input(self.bridge, event)
+            vouch()
         refused = self.call({"action": "followup", "issue": "ABC-1", "id": str(uuid.uuid4()),
                              "body": "A stale owner must not steer B's work."})
         self.assertFalse(refused["ok"], refused)
@@ -485,7 +475,7 @@ class DelegateRoutingScenarios(unittest.TestCase):
         self.bridge.api.identity = {"viewer_id": SELF, "organization_id": "org-1"}
         self.remote.activity_records[activity]["user"] = {"id": "outside-requester"}
         with self.assertRaisesRegex(LinearError, "outside specialist scope"):
-            project_input(self.bridge, event)
+            vouch()
         self.assertEqual(self.snapshot(), before)
 
 

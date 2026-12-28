@@ -97,7 +97,7 @@ def run(agent_source: Path, manifest: Path, tests_dir: Path, pattern: str = "tes
         try:
             os.environ.clear()
             os.environ.update(isolated)
-            return run_suite(tests_dir, pattern, shard, revision=actual)
+            return run_suite(tests_dir, pattern, shard)
         finally:
             os.environ.clear()
             os.environ.update(inherited)
@@ -153,7 +153,7 @@ def retry_quarantined(result: unittest.TestResult, known: dict[str, str]) -> boo
 
 
 def run_suite(tests_dir: Path, pattern: str = "test_linear_*scenarios.py",
-              shard: tuple[int, int] | None = None, *, revision: str | None = None,
+              shard: tuple[int, int] | None = None, *,
               quarantine: Path = QUARANTINE) -> int:
     suite = select_shard(unittest.defaultTestLoader.discover(
         start_dir=str(tests_dir), pattern=pattern,
@@ -164,12 +164,8 @@ def run_suite(tests_dir: Path, pattern: str = "test_linear_*scenarios.py",
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     passed = result.wasSuccessful() or retry_quarantined(result, quarantined(quarantine))
     if result.skipped:
-        sys.path.insert(0, str(ROOT / "tests"))
-        from linear_core_capabilities import unexpected_skips
-        if unexpected_skips(result.skipped, revision):
-            print(f"Linear scenario suite skipped={len(result.skipped)}; required lane failed", file=sys.stderr)
-            return 1
-        print(f"Historical Core {revision}: producer-metadata qualifications={len(result.skipped)}", file=sys.stderr)
+        print(f"Linear scenario suite skipped={len(result.skipped)}; required lane failed", file=sys.stderr)
+        return 1
     return 0 if passed else 1
 
 

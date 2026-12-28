@@ -94,7 +94,7 @@ class ImageLayoutTests(unittest.TestCase):
             package = prefix / "node_modules" / "@anthropic-ai" / "claude-code" / "bin"
             package.mkdir(parents=True)
             exe = package / "claude.exe"
-            exe.write_text("#!/bin/sh\necho '2.1.354 (Claude Code)'\n")
+            exe.write_text("#!/bin/sh\necho '2.1.357 (Claude Code)'\n")
             exe.chmod(0o755)
             link_dir = prefix / "node_modules" / ".bin"
             link_dir.mkdir()
@@ -104,7 +104,7 @@ class ImageLayoutTests(unittest.TestCase):
             env = {"HOME": str(Path(tmp) / "data"), "PATH": "/usr/bin:/bin"}
             with mock.patch.object(cli_update.shutil, "which", return_value="/usr/local/bin/npm"), \
                     mock.patch.object(cli_update, "_npm_answer", return_value=str(npm_root)) as npm:
-                command = cli_update.update_command([str(link_dir / "claude")], env, "2.1.354")
+                command = cli_update.update_command([str(link_dir / "claude")], env, "2.1.357")
             self.assertIsNone(command)  # skipped: no `claude update`, no npm install
             self.assertEqual([call.args[0][1:] for call in npm.call_args_list], [["root", "-g"]])  # never `npm view`
             # The PATH copy (/usr/local/bin/claude) is a plain link to the same binary: skipped too.
@@ -113,7 +113,7 @@ class ImageLayoutTests(unittest.TestCase):
             (usr_bin / "claude").symlink_to(exe)
             with mock.patch.object(cli_update.shutil, "which", return_value="/usr/local/bin/npm"), \
                     mock.patch.object(cli_update, "_npm_answer", return_value=str(npm_root)):
-                self.assertIsNone(cli_update.update_command([str(usr_bin / "claude")], env, "2.1.354"))
+                self.assertIsNone(cli_update.update_command([str(usr_bin / "claude")], env, "2.1.357"))
 
 
 if __name__ == "__main__":

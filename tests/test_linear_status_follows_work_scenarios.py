@@ -9,7 +9,7 @@ import time
 import unittest
 
 import test_linear_delegate_routing_scenarios as routing
-from linear_fake_api import SELF, STATES
+from linear_fake_api import SELF, STATES, put_work
 
 IN_REVIEW = {"id": "st-review", "name": "In Review", "type": "started"}
 
@@ -480,7 +480,7 @@ class StatusFollowsWorkScenarios(unittest.TestCase):
         self.assertIsNotNone(self.bridge.store.native_binding("issue-1"))
 
     def legacy(self):
-        self.assertTrue(self.bridge.store.put("issue-1", "chat", "agent:main:slack:dm:legacy"))
+        put_work(self.bridge.store, "issue-1", "chat", "agent:main:slack:dm:legacy")
 
     def test_pre_rebuild_chat_record_moves_to_todo_once_and_is_retired(self):
         self.set_state("In Progress", actor=SELF)

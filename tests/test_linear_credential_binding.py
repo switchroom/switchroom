@@ -54,7 +54,7 @@ class SyntheticLinear:
         if kind == "identity":
             return response({"viewer": {"id": "foreign" if credential == "synthetic-foreign" else "app-a"},
                              "organization": {"id": "foreign" if credential == "synthetic-foreign-org" else "org-a"}})
-        for field in ("issueUpdate", "commentCreate", "agentActivityCreate", "projectUpdateCreate"):
+        for field in ("issueUpdate", "commentCreate", "agentActivityCreate"):
             if field in query:
                 return response({field: {"success": True}})
         return response({"issue": {"id": "issue-1", "team": {"key": "OPS"}, "project": {"id": "project-1"}}})
@@ -111,7 +111,6 @@ class CredentialBindingTests(unittest.TestCase):
             lambda api: api.update_issue("issue-1", {"stateId": "started"}),
             lambda api: api.create_comment("client-1", "issue-1", "body"),
             lambda api: api.create_activity("client-1", "session-1", {"type": "response"}),
-            lambda api: api.create_project_update("client-1", "project-1", "body"),
         )
         for operation in operations:
             for foreign in ("synthetic-foreign", "synthetic-foreign-org"):

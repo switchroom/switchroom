@@ -60,7 +60,7 @@ services:
   # dropped and a read-only root filesystem. A cache that already matches the
   # pin is kept and nothing is fetched.
   honcho-tiktoken:
-    image: ghcr.io/plastic-labs/honcho@sha256:4ceff9c31676929e13bd88b880b5244c7d396e52b08a39147bc427126340d609
+    image: ghcr.io/plastic-labs/honcho@sha256:9a2720cb9d9ff5c9eea101d1ba7a6176bb249bd23c05d433b6decec185b1e9d1
     restart: "no"
     # Root inside the container only to write the fresh volume; no capabilities.
     user: "0:0"
@@ -105,13 +105,14 @@ services:
     networks:
       - honcho-tiktoken-egress
 
-  # Honcho memory: the upstream image (plastic-labs/honcho v3.8.0), referenced
+  # Honcho memory: the upstream image (plastic-labs/honcho v3.9.0), referenced
   # by digest and never vendored. Honcho is AGPL-3.0.
   #
   # FRESH INSTALLS ONLY. Honcho migrates whatever database it finds on every
-  # start (scripts/provision_db.py), and v3.8.0 has a rollback floor of
-  # v3.7.0. Do not point this image at an existing honcho-pgdata volume from
-  # an older Honcho (v3.6.1 or earlier) without an explicit migration
+  # start (scripts/provision_db.py), and v3.9.0 has a rollback floor of
+  # v3.9.0: no older image may run on the schema it leaves. Do not point this
+  # image at an existing honcho-pgdata volume from an older Honcho (for
+  # example the v3.8.0 this starter used to pin) without an explicit migration
   # decision and a verified encrypted backup restored into a stopped
   # database as the rollback. Changing the digest back does not undo it.
   #
@@ -122,7 +123,7 @@ services:
   # turn one on, set that feature's flag and model to a provider you granted,
   # put its key in secrets/honcho.env and give Honcho an egress network.
   honcho:
-    image: ghcr.io/plastic-labs/honcho@sha256:4ceff9c31676929e13bd88b880b5244c7d396e52b08a39147bc427126340d609
+    image: ghcr.io/plastic-labs/honcho@sha256:9a2720cb9d9ff5c9eea101d1ba7a6176bb249bd23c05d433b6decec185b1e9d1
     restart: unless-stopped
     entrypoint: ["sh", "docker/entrypoint.sh"]
     depends_on:

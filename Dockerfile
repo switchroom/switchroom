@@ -56,18 +56,18 @@ COPY release/honcho-sdk-requirements.txt release/honcho-requirements.txt /tmp/ho
 RUN cd /opt/hermes \
     && UV="$(python3 -c 'import json; facts=json.load(open("/opt/hermes/tools/facts.json")); print("/opt/hermes/tools/"+facts["packages"]["uv"]["entry"]+"/uv")')" \
     && test -x "$UV" \
-    && "$UV" pip install --exclude-newer 2026-12-06T00:00:00Z --python /opt/hermes/.venv/bin/python --no-deps --require-hashes -r /tmp/honcho-locks/honcho-sdk-requirements.txt \
+    && "$UV" pip install --exclude-newer 2026-12-22T00:00:00Z --python /opt/hermes/.venv/bin/python --no-deps --require-hashes -r /tmp/honcho-locks/honcho-sdk-requirements.txt \
     && "$UV" venv --python /opt/hermes/.venv/bin/python /opt/honcho-cli \
-    && "$UV" pip install --exclude-newer 2026-12-06T00:00:00Z --python /opt/honcho-cli/bin/python --require-hashes -r /tmp/honcho-locks/honcho-requirements.txt \
+    && "$UV" pip install --exclude-newer 2026-12-22T00:00:00Z --python /opt/honcho-cli/bin/python --require-hashes -r /tmp/honcho-locks/honcho-requirements.txt \
     && ln -s /opt/honcho-cli/bin/honcho /usr/local/bin/honcho \
     && rm -rf /tmp/honcho-locks
 COPY --chmod=0755 scripts/verify-honcho-runtime.py /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN /opt/hermes/.venv/bin/python /opt/hermes-fleet/bin/verify-honcho-runtime.py
 RUN set -eux; \
-    sha=1502534a38ebde5fb5769eaa7c996718c252ba00; \
+    sha=cf6dc97c1a5863996815b2d78e6bc0138e6f2d55; \
     archive=/tmp/honcho-plugin.tar.gz; \
     curl -fsSL --retry 3 "https://github.com/plastic-labs/honcho/archive/${sha}.tar.gz" -o "$archive"; \
-    printf '%s  %s\n' "0ce4f316b21702130f3b03de4a5eb3bd9047ceb630c7b1408a7eb43be163fc77" "$archive" | sha256sum -c -; \
+    printf '%s  %s\n' "577bfa2cd418b7ec16e56522ff87a4d7d89ff093646be38ed9348b13253edd58" "$archive" | sha256sum -c -; \
     mkdir -p /tmp/honcho-plugin /opt/hermes/plugins/memory/honcho; \
     tar -xzf "$archive" -C /tmp/honcho-plugin; \
     cp -a "/tmp/honcho-plugin/honcho-${sha}/hermes-plugin-honcho/." /opt/hermes/plugins/memory/honcho/; \
@@ -241,8 +241,8 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 # layers above stay in the BuildKit/registry cache. Layer order: base OS (Agent parent) -> pinned
 # desktop/browser runtimes -> Honcho -> pinned CLIs -> provenance stamp (HF-851). Main promotes
 # the scanned PR image instead of rebuilding it, so the order mainly speeds up PR bakes.
-ARG CLAUDE_CODE_VERSION=2.1.354
-ARG CLAUDE_AGENT_ACP_VERSION=0.119.0
+ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CLAUDE_AGENT_ACP_VERSION=0.119.2
 ARG CODEX_VERSION=0.180.0
 ARG GROK_VERSION=1.0.116
 # Grok 1.0.116+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
@@ -266,6 +266,14 @@ RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no
     && test -x /usr/local/bin/grok \
     && test -x /usr/local/bin/opencode
 ENV CLAUDE_CODE_EXECUTABLE=/opt/coding-clis/node_modules/.bin/claude
+# Codex must not let a model approve its own request to leave the workspace-write sandbox (its default
+# since 0.180.0). The check asks the bundled binary, so a later release that changes this fails the bake.
+# COPY gives a directory it creates the file's mode, and one without x locks out the agents' user: Codex
+# then refuses to load any config. So the directory comes first, and the check runs as that user.
+RUN install -d -m 0755 /etc/codex
+COPY --chmod=0444 docker/codex/config.toml /etc/codex/config.toml
+COPY --chmod=0755 scripts/verify-codex-approvals.py /opt/hermes-fleet/bin/verify-codex-approvals.py
+RUN runuser -u hermes -- python3 /opt/hermes-fleet/bin/verify-codex-approvals.py
 COPY --chmod=0755 scripts/claude-acp-subscription /usr/local/bin/hermes-claude-acp-subscription
 COPY --chmod=0755 scripts/tooling-policy-hook /opt/hermes/bin/tooling-policy-hook
 # Per-profile tool lock reconcile (plan/apply/verify/audit), used by the persistent-agent-tools skill.

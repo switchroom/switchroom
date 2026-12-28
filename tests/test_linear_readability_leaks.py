@@ -1,27 +1,21 @@
 """Readability leaks from the guided acceptance run (3 Nov 2026), as exact strings.
 
-HF-612's closing note and Fleet QA project update: no bracketed placeholders or machine paths,
+HF-612's closing note: no bracketed placeholders or machine paths,
 with line breaks, lists, code, links and ordinary prose kept as written. Agent-written replies
 and comments are posted as written (the session prompt asks for colleague replies).
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
-from unittest.mock import patch
-import uuid
 
 from linear_fake_api import load_plugin
 
 load_plugin()
-from hermes_fleet_linear_plugin import bridge as bridge_module, native_input
-from hermes_fleet_linear_plugin.api import LinearAPI
-from hermes_fleet_linear_plugin.bridge import (INCOMPLETE_NOTE, _block_message, _project_line,
-                                               _project_summary, _update_line)
+from hermes_fleet_linear_plugin.bridge import (INCOMPLETE_NOTE, _block_message, _project_summary)
 from test_linear_specialist_authorization import (Authority, Bridge, FakeKanban, Store, ISSUE, SESSION,
                                                   USER, VIEWER)
 
@@ -36,12 +30,10 @@ HF_612_RAW = """Top 5 largest files in Atlas workspace (/opt/data/workspace), me
 
 Workspace total: 91G across ~3.77M files. Items 2-5 are near-identical git packs from stale review clones; a cleanup candidate (not done, out of scope)."""
 HF_612_READABLE = HF_612_RAW.replace(" (/opt/data/workspace)", "")
-HF_612_LIST = HF_612_READABLE.split("\n\nWorkspace total")[0]
 
 HF_617_START = ("HF-617 is running. Native task **t_bd03a4f7** (run 34) is live on the `atlas-linear-v1` board, "
                 "and the issue has moved from Backlog to In Progress.\n\nI checked first: nothing else on the "
                 "board was running, ready or queued, so this is the only task for the issue.")
-
 
 
 class WorkspacePathTests(unittest.TestCase):
@@ -75,35 +67,6 @@ class WorkspacePathTests(unittest.TestCase):
 
     def test_home_folders_never_name_the_machine(self):
         self.assertEqual(_project_summary("Cloned into /home/ken today.", 4000), "Cloned into a local folder today.")
-
-
-class ProjectUpdateTests(unittest.TestCase):
-
-    def test_hf_612_project_update_keeps_its_list(self):
-        self.assertEqual("Agent update\n\n" + _update_line("HF-612", _project_line(HF_612_READABLE, [])),
-                         "Agent update\n\n- HF-612: Done.\n\n" +
-                         "\n".join(f"  {line}" if line else "" for line in HF_612_READABLE.split("\n")))
-
-    def test_long_update_trims_at_a_list_item_never_mid_list(self):
-        with patch.object(bridge_module, "PROJECT_LINE_LIMIT", 400):
-            line = _project_line(HF_612_READABLE, [])
-        self.assertEqual(line, "Done.\n\n" + HF_612_LIST.rsplit("\n5.", 1)[0] + "\n\nThe full summary is on the issue.")
-        self.assertNotRegex(line, r"\s\d\.$")
-
-    def test_single_line_update_is_unchanged(self):
-        self.assertEqual(_update_line("HF-1", "Done. Fixed the export."), "- HF-1: Done. Fixed the export.")
-        pr = "https://github.com/acme/app/pull/12"
-        self.assertEqual(_update_line("HF-1", _project_line("Fixed the export.", [pr])),
-                         f"- HF-1: Done. Fixed the export.\n\n  Evidence: {pr}")
-
-    def test_project_update_hides_linears_progress_diff_and_keeps_health(self):
-        sent = []
-        api = LinearAPI(lambda: "synthetic")
-        api.graphql = lambda query, variables=None: sent.append(variables) or {"projectUpdateCreate": {"success": True}}
-        api.create_project_update(str(uuid.uuid4()), "project-1", "Agent update\n\n- HF-612: Done.")
-        self.assertIs(sent[0]["input"]["isDiffHidden"], True)
-        self.assertNotIn("health", sent[0]["input"])  # A person's "at risk" is never overridden.
-        self.assertEqual(sent[0]["input"]["body"], "Agent update\n\n- HF-612: Done.")
 
 
 class RecordingAuthority(Authority):
@@ -140,20 +103,15 @@ class FinishedThroughTheBridgeTests(unittest.TestCase):
     def sent(self):
         return {query.split("{")[1].split("(")[0].strip(): fields for query, fields in self.authority.inputs}
 
-    def test_closing_note_and_project_update_read_like_a_colleague(self):
+    def test_closing_note_reads_like_a_colleague(self):
         self.task.status, self.task.result = "done", HF_612_RAW
         self.kanban.histories[self.task.id].append(SimpleNamespace(id=2, kind="completed", created_at=1800000001,
                                                                    run_id=1, payload={"summary": HF_612_RAW}))
         self.bridge._finished(self.store.get(ISSUE), event_id=2)
         self.bridge.flush()
-        update = self.sent()["projectUpdateCreate"]
-        # HF-823: the closing note and its project line keep the paths the worker named.
+        # HF-823: the closing note keeps the paths the worker named.
         # HF-928: this report has no Delivered / Evidence / Remaining sections, so the issue says so.
         flagged = HF_612_RAW + "\n\n" + INCOMPLETE_NOTE
-        self.assertEqual(update["body"], "Agent update\n\n" + _update_line("OPS-1", "Done.\n\n" + flagged))
-        self.assertIn("\n  2. 1330.1 MiB", update["body"])
-        self.assertIs(update["isDiffHidden"], True)
-        self.assertNotIn("health", update)
         closing = self.sent()["commentCreate"]
         self.assertEqual(closing["body"], "Done.\n\n" + flagged)
         self.assertNotIn("parentId", closing)
@@ -204,44 +162,6 @@ class BlockerWordingTests(unittest.TestCase):
         self.assertEqual(kind, "elicitation")
         self.assertTrue(body.startswith("**Waiting on you**\n\nStopped at login: which account should I use?"))
 
-
-class FakeReplyBridge:
-    profile = "synthetic"
-
-    def __init__(self):
-        self.queued = []
-        self.api = SimpleNamespace(requester_session=lambda *a, **k: nullcontext(),
-                                   agent_session=lambda session_id: {"issue": {"id": ISSUE}})
-        self.store = SimpleNamespace(enqueue=lambda kind, payload, at: self.queued.append(payload) or payload["id"],
-                                     get=lambda issue_id: None,
-                                     newer_conversation_input_open=lambda *args: False)  # No other live input/work.
-
-    def _effect_issue(self, issue_id):
-        return {"id": issue_id}
-
-    @staticmethod
-    def clock():
-        return 1800000000.0
-
-
-class PostedThroughThePluginTests(unittest.TestCase):
-
-    def test_reply_identity_is_the_providers_text(self):
-        bridge = FakeReplyBridge()
-        native_input.queue_reply(bridge, ISSUE, SESSION, "activity-1", HF_617_START)
-        import hashlib
-        expected = bridge_module.stable_uuid4("native-reply", "synthetic", ISSUE, SESSION, "activity-1",
-                                              hashlib.sha256(HF_617_START.encode()).hexdigest())
-        self.assertEqual(bridge.queued[0]["id"], expected)  # Same id as a row queued before the filter.
-
-    def test_session_prompt_asks_for_colleague_replies(self):
-        projected = native_input.NativeInput("org", ISSUE, SESSION, USER, "activity-1", "hi", 1.0,
-                                             source="delegation")
-        context = projected.channel_context()
-        self.assertIn(native_input.READER_NOTE, context)
-        for phrase in ("task ids", "board names", "run numbers"):
-            self.assertIn(phrase, native_input.READER_NOTE)
-            self.assertIn(phrase, bridge_module.TASK_BODY)
 
 if __name__ == "__main__":
     unittest.main()

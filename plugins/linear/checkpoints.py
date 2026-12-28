@@ -13,7 +13,7 @@ under a used id is refused.
 The reporting service in the gateway then, for every card on this agent's boards:
 
 - posts it on the Linear issue through the reporting outbox when the card is linked to one
-  (``Bridge._task_event``, the same issue comment or plan note an older Core's checkpoint event got);
+  (``Bridge._task_event``, one issue comment);
 - sends it as one line to each Telegram and Slack subscription of the card, linked or not, through
   Core's ``send_message`` (egress check, then a copy in that chat's history). Each line is a row of the
   chat outbox keyed by board, task, checkpoint id and chat: the attempt is recorded before the send, so
@@ -21,9 +21,6 @@ The reporting service in the gateway then, for every card on this agent's boards
   (1 min doubling to 1 h, given up after 24 h), and never a second time once it went out. The line is
   plain text: ``MEDIA:`` tags and ``[[...]]`` directives are neutralised (stored and again at send),
   so a checkpoint never uploads a file or changes how the message is sent.
-
-An older Core wrote checkpoints as its own ``checkpoint`` event and sends those to chats itself; they
-are still read for Linear and never sent from here, so no chat gets a line twice.
 """
 from __future__ import annotations
 
@@ -76,10 +73,8 @@ def marked(conn: Any, task_id: str) -> dict[int, int]:
 
 
 def is_checkpoint_event(event: Any, checkpoint_events: Any = ()) -> bool:
-    """An older Core's checkpoint event, or the stock comment event of a checkpoint written here
-    (its id is one of ``checkpoint_events``, from ``marked``)."""
-    kind = getattr(event, "kind", None)
-    return kind == "checkpoint" or (kind == "commented" and getattr(event, "id", None) in checkpoint_events)
+    """The stock comment event of a checkpoint written here (its id is one of ``checkpoint_events``, from ``marked``)."""
+    return getattr(event, "kind", None) == "commented" and getattr(event, "id", None) in checkpoint_events
 
 
 def normalize_id(value: Any) -> str:

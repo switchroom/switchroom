@@ -370,9 +370,7 @@ class ActiveRecoveryScenarios(unittest.TestCase):
         f = self.fixture
         self.later()
         f.remote.touch("issue-1")
-        current = f.bridge.may_write
-        f.bridge.may_write = lambda issue, claim, queued_at=0.0, seen=None, source_ms=None, history_fence=False: \
-            current(issue, claim, queued_at, seen, source_ms, False)  # the older updatedAt-only fence
+        f.bridge._human_routing_changed = lambda *_: True  # the older updatedAt-only fence
         self.ticks(1)
         self.assertEqual(f.remote.state("issue-1"), "Todo")
         self.assertTrue(f.bridge.store.latest_status("issue-1")["refused"])
@@ -380,7 +378,7 @@ class ActiveRecoveryScenarios(unittest.TestCase):
         refused = f.bridge.store.outbox_row(f.bridge.store.latest_status("issue-1")["id"])
         refused["payload"].pop("recovered_claim")
         f.bridge.store.rewrite(refused["id"], refused["payload"], refused["next_at"])
-        f.bridge.may_write = current  # upgrade
+        del f.bridge._human_routing_changed  # upgrade
         self.ticks()
         self.assertEqual(f.remote.state("issue-1"), "In Progress")
         self.assertEqual(f.issue["assignee"], {"id": "human-assignee"})

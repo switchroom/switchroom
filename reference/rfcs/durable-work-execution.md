@@ -7,6 +7,8 @@ last_reviewed: 2026-12-14
 
 # Keep the same work when the conversation changes
 
+**Reading this for the first time?** Start with the [page set](durable-work-execution/index.md), a draft summary checked against the code on 24 December 2026.
+
 ## Status
 
 | Field | Current record |

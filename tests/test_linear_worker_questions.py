@@ -51,14 +51,13 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-6000:])
 
     async def flow(self, stop=False):
-        from test_linear_native_input_seam import NativeInputSeamScenarios
-        fixture = NativeInputSeamScenarios()
+        from linear_session_fixture import LinearSession
+        fixture = LinearSession()
         await fixture.asyncSetUp()
         worker_env = patch.dict(os.environ, PYTHONPATH=os.environ["HERMES_AGENT_SRC"])
         worker_env.start()
         self.addCleanup(worker_env.stop)
         self.addCleanup(fixture.doCleanups)
-        self.addAsyncCleanup(fixture.asyncTearDown)
         from hermes_cli import kanban_db as kb
         from hermes_cli.kanban_db_workspace import resolve_workspace, set_workspace_path
         from gateway.session_contract import SessionActor, Submission
@@ -111,14 +110,16 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
                'agent': {'max_turns': 8, 'api_max_retries': 0, 'clarify_timeout': 20},
                'approvals': {'single_query_mode': 'deny'}, 'terminal': {'backend': 'local'}}
         (fixture.home / 'config.yaml').write_text(json.dumps(cfg))
-        fixture.adapter.set_authorization_check(lambda actor, *_a, **_k: actor == fixture.USER)
-
-        def linear_inputs():
-            """Admitted Linear conversation inputs; a worker's own local session is not one."""
-            return [row for row in fixture.rows() if row['payload'].get('native_text_v1')]
+        async def admit(runner, event):
+            """The runner's own inbound admission; the managed worker process then does the work."""
+            from gateway.run_inbound import GatewayInboundMixin
+            _, reply = await GatewayInboundMixin._hm_authority_admission(runner, event, event.source,
+                fixture.fixture.store._generate_session_key(event.source), False)
+            return reply
+        fixture.runner._handle_message = MethodType(admit, fixture.runner)
+        fixture.runner._is_session_running = lambda key: False
         await fixture.deliver('delegated-choice', 'Use clarify to choose Blue or Green, then confirm.', action='created')
-        await fixture.until(lambda: fixture.inbox_row('delegated-choice')[2] == 'imported')
-        self.assertEqual(linear_inputs(), [])  # the delegation started the work with no conversation beside it
+        self.assertEqual(fixture.inbox_status('delegated-choice'), 'imported')
         task_id = fixture.bridge.store.get(fixture.ISSUE)['task_id']
         self.assertEqual(fixture.board.get(task_id).status, 'ready')
 
@@ -200,28 +201,25 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             await asyncio.to_thread(fixture.bridge.pump_kanban)
             await asyncio.to_thread(fixture.bridge.flush)
-        questions = [item['content']['body'] for item in fixture.provider.activities.values()
-                     if item.get('content', {}).get('type') == 'elicitation']
+        questions = fixture.said('elicitation')
         self.assertEqual(len(questions), 1, questions)
         self.assertIn('Choose Blue or Green for the palette', questions[0])
         self.assertIn('reply here', questions[0])
 
         if stop:
             await fixture.deliver('stop-worker-choice', 'Stop', signal='stop')
-            await fixture.until(lambda: fixture.inbox_row('stop-worker-choice')[2] == 'imported')
+            self.assertEqual(fixture.inbox_status('stop-worker-choice'), 'imported')
             await fixture.deliver('late-blue-reply', REPLY)
-            await fixture.until(lambda: fixture.inbox_row('late-blue-reply')[2] == 'imported')
+            self.assertEqual(fixture.inbox_status('late-blue-reply'), 'imported')
             self.assertEqual(fixture.board.get(task_id).status, 'blocked')  # a reply never undoes a Stop
             with fixture.board.read_conn() as conn:
                 self.assertIn(REPLY, [comment.body for comment in fixture.board.comments(conn, task_id)])
                 self.assertEqual(kb.latest_run(conn, task_id).id, first.current_run_id)
-            self.assertEqual(linear_inputs(), [])
             return
 
         await fixture.deliver('blue-reply', REPLY)
-        await fixture.until(lambda: fixture.inbox_row('blue-reply')[2] == 'imported')
+        self.assertEqual(fixture.inbox_status('blue-reply'), 'imported')
         self.assertEqual(fixture.board.get(task_id).status, 'ready')  # the reply resumed the same task
-        self.assertEqual(linear_inputs(), [])  # and ran no Linear conversation turn
         second = await run_worker('second-worker-run', 'done')
         self.assertNotEqual(first.current_run_id, second.current_run_id)
         with fixture.board.read_conn() as conn:
@@ -251,7 +249,6 @@ class WorkerQuestions(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Blue', responses[0]['content']['body'])
         self.assertEqual(responses[0]['content']['body'],
             'Completed. The result and checks are in the issue comment.')
-        self.assertEqual(linear_inputs(), [])
 
 
 if __name__ == "__main__":

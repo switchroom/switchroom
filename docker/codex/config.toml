@@ -1,0 +1,4 @@
+# System-wide Codex defaults for every agent (/etc/codex/config.toml, the lowest-precedence layer).
+# Since 0.180.0 Codex picks an automatic reviewer for workspace-write sessions, so a model can approve
+# a command that asks to leave the sandbox. Keep the earlier behaviour: `codex exec` refuses it.
+approvals_reviewer = "user"

@@ -142,7 +142,6 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         self.assertEqual(self.store.native_binding(scenarios.ISSUE), binding)
         self.assertTrue(any(row["kind"] == "status" and row["payload"].get("state") == "done"
                             for row in self.store.pending()))
-        self.assertTrue(any(row["kind"] == "project_update" for row in self.store.pending()))
         self.assertEqual(len(self.fixture.tasks()), 1)
 
     def test_stop_during_creation_is_never_undone(self):
@@ -478,7 +477,7 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         stamp = int(time.time()) - 20 + 0.1
         task_id = self.claimed_assignment(stamp)
         binding = self.store.native_binding(scenarios.ISSUE)
-        # Exactly what native_input._handle_control records when the first
+        # Exactly what intake.verified_stop records when the first
         # attempt failed before the bridge prepared its own Stop request.
         key = f"stop:{scenarios.ISSUE}:{scenarios.ACTIVITY}"
         self.store.native_intent_prepare(key, {"kind": "stop", "issue_id": scenarios.ISSUE,

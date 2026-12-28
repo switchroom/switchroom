@@ -32,16 +32,7 @@ surface without moving its executor or returning to an old chat.
 | Plugin retirement inspected and controlled worker processes. | Native worker claims, run IDs, recovery, Stop and terminal reaping remain authoritative. |
 | Separate chat and task execution paths could disagree. | A binding records native profile, board and task for reporting, with no competing executor lock. |
 
-```mermaid
-flowchart LR
-  Chat[Authorized conversation] --> Native[Native task controls]
-  Native --> Worker[Native dispatcher and worker]
-  Linear[Verified Linear request] --> Admission[Native guarded admission]
-  Admission --> Native
-  Worker --> History[Persisted native events]
-  History --> Outbox[Durable reporting outbox]
-  Outbox --> Issue[Linear outcome]
-```
+![A verified Linear request, or an authorized conversation that starts work, goes through native guarded admission to the native task controls. An authorized conversation that follows up on existing work reaches the task controls without a new admission. The controls lead to the native dispatcher and worker. The worker's persisted native events feed the durable reporting outbox, which produces the Linear outcome.](img/linear-native-execution.svg)
 
 ## Upstream boundary and reduced automation
 
@@ -110,9 +101,8 @@ Human issue edits, closure and reassignment are inspected again at remote mutati
 Status intents retain the source event time so delayed catch-up cannot overwrite a later
 human decision. Reporting failures queue in the outbox without controlling native execution.
 
-The retired chat-claim tables (admissions, retirement records and chat Stop requests) are
-dropped when a store opens, but only while empty; one with rows is kept, logged on every open
-and otherwise ignored (nothing reads it, and the operator view no longer lists it).
+A store too old for this version is refused with one clear error, before anything is sent: start
+the previous plugin version once, then this one. Chat-claim tables an old version left are ignored.
 Unknown remote effects stay inspectable. They are not automatically adopted, deleted or
 replayed. The operator view names required reconciliation. Unlinked issue operations retain app/workspace/specialist
 authorization independently of those old execution claims.

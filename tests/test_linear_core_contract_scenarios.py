@@ -404,20 +404,6 @@ class CoreContractScenarios(unittest.TestCase):
                          and fork_only & set(use.keywords))
         self.assertEqual(guarded, [])
 
-    def test_the_linear_adapter_offers_no_worker_prompt_consumer(self):
-        """HF-917: a worker blocks with its question and the person's reply in Linear resumes it, so the
-        Linear adapter offers Core no ``kanban_prompt_consumer`` (F2 retires Core's consumer seam)."""
-        from gateway.config import PlatformConfig
-        sys.path.insert(0, str(ROOT / "tests"))
-        from linear_fake_api import load_plugin
-        load_plugin()
-        from hermes_fleet_linear_plugin import native_input
-        from gateway.platform_registry import platform_registry
-        # Core resolves Platform("linear") once the plugin's platform is registered (the gateway does that).
-        with patch.object(platform_registry, "is_registered", lambda name, *args, **kwargs: name == "linear"):
-            adapter = native_input.create_adapter(PlatformConfig(enabled=True, typing_indicator=False), {})
-        self.assertFalse(hasattr(adapter, "kanban_prompt_consumer"))
-
     def _registered_hooks(self, state: Path) -> dict:
         sys.path.insert(0, str(ROOT / "tests"))
         from linear_fake_api import load_plugin

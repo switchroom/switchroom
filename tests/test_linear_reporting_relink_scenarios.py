@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 import uuid
 
+from linear_fake_api import put_work
 import test_linear_native_frontdoor_scenarios as frontdoor
 
 
@@ -21,7 +22,7 @@ class ReportingRelinkScenarios(unittest.TestCase):
         return self.fixture.call(args)
 
     def test_explicit_inspected_legacy_relink_preserves_history_and_does_not_start_worker(self):
-        self.bridge.store.put("issue-1", "chat", "previous-conversation")
+        put_work(self.bridge.store, "issue-1", "chat", "previous-conversation")
         old = self.bridge.store.get("issue-1")
         pending = self.bridge.store.enqueue("status", {"issue_id": "issue-1", "state": "blocked", "claim": False}, at=1)
         original_delivery = self.bridge.store.outbox_row(pending)
@@ -59,7 +60,7 @@ class ReportingRelinkScenarios(unittest.TestCase):
         self.assertEqual(self.bridge.store.native_binding("issue-1")["task_id"], first.id)
 
     def test_uncertain_description_remains_held_while_reporting_link_is_reconciled(self):
-        self.bridge.store.put("issue-1", "chat", "previous-conversation")
+        put_work(self.bridge.store, "issue-1", "chat", "previous-conversation")
         request_id = str(uuid.uuid4())
         row_id = self.bridge.store.enqueue("description", {"issue_id": "issue-1", "id": request_id,
             "body": "Uncertain previous description", "expected_description": "Old description",
@@ -79,7 +80,7 @@ class ReportingRelinkScenarios(unittest.TestCase):
         self.assertEqual(self.board.get(task.id).status, "blocked")
 
     def test_relink_refuses_foreign_native_task_without_changing_prior_history(self):
-        self.bridge.store.put("issue-1", "chat", "previous-conversation")
+        put_work(self.bridge.store, "issue-1", "chat", "previous-conversation")
         read = self.call({"action": "status", "issue": "ABC-1"})
         task = self.board.create(title="Foreign task", initial_status="blocked")
         with self.board.conn() as conn:

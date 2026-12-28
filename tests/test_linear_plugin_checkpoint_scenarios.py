@@ -3,7 +3,7 @@
 A worker's ``linear_work_reference`` checkpoint is a stock redacted comment. The reporting service
 posts it once on the linked Linear issue and sends one line to each Telegram and Slack subscription of
 the card, linked or not, through Core's ``send_message``: at least once, never twice for one id and
-chat. An older Core's own checkpoint event still reaches Linear and is never sent from here.
+chat.
 """
 from __future__ import annotations
 
@@ -170,17 +170,6 @@ class PluginCheckpointScenarios(unittest.TestCase):
             ("telegram", "-1001234567890", "42", "Backup verified. Nothing is needed from you."),
             ("slack", "C0123456789", "1700000000.000100", "Backup verified. Nothing is needed from you.")]))
         self.assertEqual(self.authority.comment_bodies, comments_before)  # no Linear write
-
-    def test_an_older_core_checkpoint_event_reaches_linear_but_no_chat(self):
-        task_id, run_id = self.running_card()
-        before = list(self.issue_comments(NEW_ISSUE))
-        with self.board.conn() as conn, kb.write_txn(conn):
-            comment = kb.add_comment(conn, task_id, "worker", "Proxy deployed to staging.")
-            kb._append_event(conn, task_id, "checkpoint", {"author": "worker", "body": "Proxy deployed to staging.",
-                                                          "comment_id": comment, "request_id": str(uuid.uuid4())})
-        self.tick()
-        self.assertEqual(self.issue_comments(NEW_ISSUE)[len(before):], ["Proxy deployed to staging."])
-        self.assertEqual(self.lines, [])
 
     def test_the_worker_action_redacts_and_needs_the_current_run(self):
         task_id, run_id = self.running_card(linked=False)

@@ -9,12 +9,12 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from linear_fake_api import load_plugin, Clock, FakeLinear, SELF, OTHER
+from linear_fake_api import load_plugin, Clock, FakeLinear, SELF, OTHER, put_work
 load_plugin()
 from hermes_fleet_linear_plugin import chat
 from hermes_fleet_linear_plugin.transport import NativeContext
 from hermes_fleet_linear_plugin.api import LinearAPI, LinearError
-from hermes_fleet_linear_plugin.bridge import Bridge, ProjectUpdateDeferred
+from hermes_fleet_linear_plugin.bridge import Bridge
 from hermes_fleet_linear_plugin.store import Store
 
 BODY = '### Current status\n\n- Setup verified.\n\n### Remaining\n\n- [ ] Await replies.\n\n```sh\nprintf "a  b"\n```\n[Evidence](https://example.test/proof)'
@@ -45,13 +45,6 @@ class ContentRemote(FakeLinear):
             found = next((c for c in self.comments if c['id'] == variables['id']), None)
             return 200, {'data': {'comment': ({'id': found['id'], 'body': found['body'],
                 'issue': {'id': found['issueId']}, 'parent': None, 'user': {'id': SELF}} if found else None)}}
-        if 'projectCreate' in query:
-            self.created_project = dict(variables['input'])
-            return 200, {'data': {'projectCreate': {'success': True}}}
-        if 'CreatedProject' in query:
-            data = self.created_project
-            return 200, {'data': {'project': {'id': data['id'], 'name': data['name'],
-                'lead': None, 'teams': {'nodes': [{'id': team} for team in data['teamIds']]}}}}
         if 'issueCreate' in query:
             data = variables['input']
             self.created_issue = dict(data)
@@ -79,7 +72,7 @@ class ContentActionTests(unittest.TestCase):
         self.remote.add_issue('issue-1', 'ABC-1', project=None)
         self.remote.set_delegate('issue-1', {'id': SELF})
         self.store = Store(self.path)
-        self.store.put('issue-1', 'chat', 'chat')
+        put_work(self.store, 'issue-1', 'chat', 'chat')
         self.api = LinearAPI(lambda: 'synthetic', endpoint=self.remote.url)
         self.bridge = Bridge(self.store, self.api, SimpleNamespace(), profile='alpha', clock=self.clock)
         self.bridge.profile_home = Path(tmp.name)
@@ -349,17 +342,6 @@ class ContentActionTests(unittest.TestCase):
         self.assertEqual(self.remote.requests.count('mutation Create'), 2)
         self.assertEqual(set(self.remote.issues), {'issue-1', self.request_id})
 
-    def test_project_create_reports_a_renamed_project_as_created(self):
-        original = self.remote._apply
-        def renamed(query, variables):
-            status, payload = original(query, variables)
-            if 'CreatedProject' in query:
-                payload['data']['project']['name'] = 'Renamed by a rule'
-            return status, payload
-        self.remote._apply = renamed
-        created = self.api.create_project(self.request_id, 'Fleet rollout', ['team-1'])
-        self.assertEqual((created['id'], created['readback_differences']), (self.request_id, ['name']))
-
     def test_life_584_editor_rewrite_is_a_successful_create(self):
         """Linear escaped a tilde and rewrote - bullets to * (LIFE-584, 2026-11-02)."""
         authored = LIFE_584_AUTHORED
@@ -419,8 +401,8 @@ class ContentActionTests(unittest.TestCase):
                 payload = self.store.outbox_row(request_id)['payload']
                 self.assertEqual(payload['caller_context']['platform'], 'cron')
                 self.assertEqual(payload['caller_context']['session_key'], 'cron:job1:exec1')
-        # Reads and links pass the gate too (their behaviour is the ordinary chat path).
-        for action in ('status', 'list_projects', 'link_issue'):
+        # Reads pass the gate too (their behaviour is the ordinary chat path).
+        for action in ('status', 'list_projects'):
             self.assertIsNone(chat.cron_refusal({'action': action}, action, cron))
 
     def test_scheduled_run_never_starts_owns_routes_or_hands_over_work(self):
@@ -429,9 +411,6 @@ class ContentActionTests(unittest.TestCase):
             {'action': 'work_on', 'issue': 'ABC-1', 'id': str(uuid.uuid4())},
             {'action': 'track', 'issue': 'ABC-1', 'task_id': 't_1'},
             {'action': 'followup', 'issue': 'ABC-1', 'body': 'go', 'id': str(uuid.uuid4())},
-            {'action': 'delegate_self', 'issue': 'ABC-1', 'id': str(uuid.uuid4()), 'expected_delegate_id': None,
-             'expected_updated_at': 'x', 'expected_binding_revision': 'y'},
-            {'action': 'create_project', 'name': 'P', 'team': 'team-1', 'id': str(uuid.uuid4())},
             {'action': 'create_issue', 'title': 'T', 'team': 'team-1', 'project': 'none', 'start_work': True,
              'id': str(uuid.uuid4())},
             {'action': 'create_issue', 'title': 'T', 'team': 'team-1', 'project': 'none', 'record_done': True,
@@ -700,26 +679,16 @@ class ContentActionTests(unittest.TestCase):
         self.assertIsNone(self.remote.issues[request_id]['project'])
         self.assertNotIn('projectId', self.remote.created_issue)
 
-    def test_project_long_paragraph_warns_without_rewriting(self):
-        body = 'Project prose. ' * 60
-        args = {'action': 'create_project', 'id': self.request_id, 'name': 'Outcome',
-                'team': 'team-1', 'description': body}
-        reply = json.loads(chat.handle(self.bridge, args, self.context))
-        self.assertTrue(reply['ok'], reply)
-        self.assertIn('Formatting tip', reply['message'])
-        self.assertEqual(self.remote.created_project['description'], body)
-        self.assertIsNone(self.remote.created_project['leadId'])
-
     def test_handler_content_preserves_bytes_and_warning_boundary(self):
         # Coverage of existing behavior, including create through the exposed handler.
         bodies = (('  Setup verified.  ', False), ('x' * 500, False),
                   ('x' * 501, True), ('  ' + BODY * 5 + '\n\n', False))
-        for action in ('create_issue', 'create_project', 'update_description', 'add_comment'):
+        for action in ('create_issue', 'update_description', 'add_comment'):
             for body, warns in bodies:
                 with self.subTest(action=action, body_length=len(body)):
                     request_id = str(uuid.uuid4())
                     args = {'action': action, 'id': request_id, 'issue': 'ABC-1',
-                            'team': 'team-1', 'title': 'Outcome', 'name': 'Outcome', 'project': 'none',
+                            'team': 'team-1', 'title': 'Outcome', 'project': 'none',
                             'description': body, 'body': body,
                             'expected_description': self.remote.issues['issue-1']['description']}
                     reply = json.loads(chat.handle(self.bridge, args, self.context))
@@ -728,8 +697,6 @@ class ContentActionTests(unittest.TestCase):
                     if action == 'create_issue':
                         self.assertEqual(self.remote.issues[request_id]['description'], body)
                         self.assertIsNone(self.store.get(request_id))
-                    elif action == 'create_project':
-                        self.assertEqual(self.remote.created_project['description'], body)
                     else:
                         row = self.store.outbox_row(request_id)
                         self.assertEqual(row['payload']['body'], body)
@@ -783,7 +750,7 @@ class ContentActionTests(unittest.TestCase):
         self.assertEqual(self.bridge.flush(), 0)
         self.remote.issues['issue-1']['description'] = 'Human edit'
         self.remote.set_delegate('issue-1', OTHER)
-        self.store.put('issue-1', 'chat', 'successor')
+        put_work(self.store, 'issue-1', 'chat', 'successor')
         self.clock.now += 3601
         # HF-917 P3: the retry settles the receipt as superseded by the person's edit (kept, not
         # erased or rewritten), and the issue is not frozen for an operator.

@@ -281,13 +281,13 @@ def _post(bridge: Any, note: dict[str, Any]) -> str:
     if work.get("origin") != "native" or work.get("owner_ref") != note["session_id"]:
         return "dropped"
     with bridge._outbox_requester_scope({"payload": bridge._alert_route(work)}):
-        if not _current(bridge, note, work):
+        if not current(bridge, note, work):
             return "dropped"  # also when an earlier send went unanswered: landed or not, it is never created now
         bridge.api.create_comment(note["id"], note["issue_id"], note["body"])
     return "sent"
 
 
-def _current(bridge: Any, note: dict[str, Any], work: dict[str, Any]) -> bool:
+def current(bridge: Any, note: dict[str, Any], work: dict[str, Any]) -> bool:
     """Still true and still ours to say: the work has not moved on, been stopped, closed or handed over."""
     from .bridge import CLOSED, NATIVE_PHASE_EVENTS
     adapter = bridge._binding_adapter(note["issue_id"])
@@ -297,7 +297,8 @@ def _current(bridge: Any, note: dict[str, Any], work: dict[str, Any]) -> bool:
             return False
     else:
         events = adapter.history(task.id, 0)
-        if (task.id != note["task_id"] or task.status == "archived" or bridge._held_by(adapter, task.id, events)[0] == "stop"
+        if (task.id != note["task_id"] or task.status == "archived"
+                or bridge._held_by(adapter, task.id, events, note["issue_id"])[0] == "stop"
                 or any(event.id > note["event_id"] and event.kind in NATIVE_PHASE_EVENTS for event in events)):
             return False
     issue = bridge._effect_issue(note["issue_id"])

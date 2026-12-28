@@ -165,30 +165,14 @@ class LinearScenarioLaneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("shard", result.stderr)
 
-    def test_input_runner_shards_with_the_shared_slicer_and_refuses_invalid_specs(self):
-        runner = ROOT / "scripts/run-linear-input-scenarios.py"
-        self.assertIn('runner.select_shard(', runner.read_text(encoding="utf-8"))
-        for spec in ("0/3", "4/3", "1", "a/b"):
-            with self.subTest(spec=spec):
-                result = subprocess.run(
-                    [sys.executable, "-I", str(runner), "--agent-source", str(self.source), "--shard", spec],
-                    cwd=ROOT, capture_output=True, text=True, check=False,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("shard", result.stderr)
-
-    def test_runtime_matrix_shards_input_and_lists_longest_legs_first(self):
+    def test_runtime_matrix_lists_longest_legs_first(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         runtime = workflow.split("  runtime:\n", 1)[1].split("\n  history-root:", 1)[0]
         legs = [line.strip() for line in runtime.splitlines() if line.strip().startswith("- {lane:")]
-        self.assertEqual(legs[:3], ["- {lane: input, shard: 1/3}", "- {lane: input, shard: 2/3}",
-                                    "- {lane: input, shard: 3/3}"])
+        self.assertEqual(legs[:3], ["- {lane: kanban, shard: 1/3}", "- {lane: kanban, shard: 2/3}",
+                                    "- {lane: kanban, shard: 3/3}"])
         self.assertEqual(legs[-1], "- {lane: native, shard: ''}")
-        self.assertIn('input) [[ "$INPUT" == true ]] && proofs+=(input) ;;', runtime)
-        self.assertIn("INPUT: ${{ needs.selection.outputs.input == 'true' }}", runtime)
         self.assertIn('scripts/run-runtime-leg.sh "$LANE" "$SHARD" "$GITHUB_WORKSPACE/agent-source" $PROOFS', runtime)
-        leg = (ROOT / "scripts/run-runtime-leg.sh").read_text(encoding="utf-8")
-        self.assertIn('scripts/run-linear-input-scenarios.py --agent-source "$agent" --shard "$shard"', leg)
 
     def test_ci_provisions_manifest_revision_and_runs_separately(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -197,7 +181,7 @@ class LinearScenarioLaneTests(unittest.TestCase):
         self.assertIn("ref: ${{ steps.agent.outputs.AGENT_REVISION }}", source_job)
         self.assertIn('"$GITHUB_WORKSPACE/agent-source"', source_job)
         leg = (ROOT / "scripts/run-runtime-leg.sh").read_text(encoding="utf-8")
-        for runner in ("run-linear-scenarios.py", "run-linear-origin-scenarios.py", "run-linear-input-scenarios.py"):
+        for runner in ("run-linear-scenarios.py", "run-linear-origin-scenarios.py"):
             self.assertIn("scripts/" + runner + " ", leg)
         policy_job = workflow.split("  source-tests:\n", 1)[1].split("\n  runtime:", 1)[0]
         self.assertIn("scripts/verify-public-tree.py", policy_job)
@@ -327,46 +311,6 @@ class QuarantineRetryTests(unittest.TestCase):
             self.assertIn(f"class {cls}(", source)
             self.assertIn(f"def {method}(", source)
             self.assertTrue(entry["tracking"].strip())
-
-
-class HistoricalCoreQualificationTests(unittest.TestCase):
-    def run_skip(self, revision, *, reason=None, identity=None, capability=False):
-        import contextlib
-        import importlib.util
-        import io
-        from unittest.mock import patch
-        import linear_core_capabilities as capabilities
-        spec = importlib.util.spec_from_file_location("scenario_qualification_runner", RUNNER)
-        runner = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(runner)
-        class Scenario(unittest.TestCase):
-            def id(self):
-                return identity or next(iter(capabilities.STATUS_METADATA_TESTS))
-            def runTest(self):
-                self.skipTest(reason or capabilities.STATUS_METADATA_REASON)
-        with patch.object(capabilities, "status_metadata_available", return_value=capability), \
-                patch.object(runner.unittest.defaultTestLoader, "discover", return_value=unittest.TestSuite([Scenario()])), \
-                contextlib.redirect_stderr(io.StringIO()):
-            return runner.run_suite(ROOT / "tests", revision=revision)
-
-    def test_only_the_two_exact_historical_pins_qualify_named_absent_capability(self):
-        from linear_core_capabilities import HISTORICAL_STATUS_CORES
-        for revision in HISTORICAL_STATUS_CORES:
-            with self.subTest(revision=revision):
-                self.assertEqual(self.run_skip(revision), 0)
-
-    def test_release_and_unknown_revisions_cannot_skip_feature_coverage(self):
-        release = json.loads((ROOT / "release/agent-image-manifest.json").read_text())["revision"]
-        for revision in (release, "f" * 40, None):
-            with self.subTest(revision=revision):
-                self.assertEqual(self.run_skip(revision), 1)
-
-    def test_historical_pin_does_not_qualify_arbitrary_skips_or_present_capability(self):
-        from linear_core_capabilities import HISTORICAL_STATUS_CORES
-        revision = next(iter(HISTORICAL_STATUS_CORES))
-        self.assertEqual(self.run_skip(revision, reason="unrelated unavailable feature"), 1)
-        self.assertEqual(self.run_skip(revision, identity="other.Scenario.test_hidden"), 1)
-        self.assertEqual(self.run_skip(revision, capability=True), 1)
 
 
 if __name__ == "__main__":

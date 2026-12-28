@@ -121,7 +121,7 @@ The published child, `ghcr.io/switchroom/switchroom`, is a digest-pinned child o
 - UID/GID 1000 for the `hermes` account so profile containers can start with no-new-privileges
 - GitHub CLI 2.108.0 from the official release tarball
 - 1Password CLI 2.44.0 from its digest-pinned official image (no vault config)
-- Honcho Python SDK 2.11.0 in the Agent runtime and Honcho CLI 0.7.0 in an isolated environment, installed from hashed dependency locks with no workspace identifiers
+- Honcho Python SDK 2.12.0 in the Agent runtime and Honcho CLI 0.8.0 in an isolated environment, installed from hashed dependency locks with no workspace identifiers
 - Codex, Grok, OpenCode, and Claude Code from the committed lockfile
 - The optional plugins listed above
 - Optional `tooling-policy-hook` binary for overlay install policy
@@ -215,7 +215,6 @@ Coding agents should start at [`AGENTS.md`](AGENTS.md). Product scope is [`refer
 - [`plugins/kokoro-voice/`](plugins/kokoro-voice/README.md) — optional local Kokoro sidecar TTS, with opt-in reply audio for app chats
 - [`recipes/`](recipes/) — opt-in Compose recipes: gated A2A, reviewed artifact publishing ([acceptance run](docs/opt-in-recipes-acceptance.md))
 - [`plugins/kanban-worker-priority/`](plugins/kanban-worker-priority/) — optional renice of Kanban workers via `on_kanban_worker_spawned`
-- [`plugins/slack-threads/`](plugins/slack-threads/) — optional Slack thread hygiene: old thread roots are not replayed, and per-channel thread participation
 - [`plugins/readonly-source/`](plugins/readonly-source/) — optional allowlisted read-only snapshot tools
 - [`plugins/onepassword-connect/`](plugins/onepassword-connect/) — optional headless browser-vault login source for profiles whose 1Password is a Connect server
 - [`scripts/tooling-policy-hook`](scripts/tooling-policy-hook) — optional overlay install-policy hook

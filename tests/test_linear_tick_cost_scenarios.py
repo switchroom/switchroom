@@ -18,6 +18,7 @@ from unittest.mock import patch
 import test_linear_native_bridge_scenarios as native
 from hermes_fleet_linear_plugin import bridge as bridge_module
 from hermes_fleet_linear_plugin.bridge import Kanban
+from linear_fake_api import queue_report
 
 STEPS = ("_reconcile_status", "_recover_binding_delegate")
 
@@ -106,7 +107,7 @@ class BoardValidationScenarios(unittest.TestCase):
             handle.write(b"\xff" * 64)
         for _ in range(2):
             with self.assertRaises(native.LinearError):
-                self.board.comment_text(self.task_id, "operator", 10, 0)
+                self.board.find_comment(self.task_id, "note", "marker")
 
     def test_symlinked_board_is_refused_even_when_validated(self):
         moved = self.database.with_name("moved.db")
@@ -557,38 +558,11 @@ class ClosedBindingScenarios(unittest.TestCase):
         self.settle()
         self.assertIn("issue-done", self.closed())
 
-    def test_bindings_from_before_closing_open_at_migration_and_the_first_pump_closes_the_finished_ones(self):
-        # Live had 383 bindings, nearly all finished, when this shipped: they open, then close on the first pump.
-        from hermes_fleet_linear_plugin.store import Store
-        self.add("done-a")
-        self.add("done-b")
-        self.settle()
-        self.assertEqual(self.closed(), {"issue-done-a", "issue-done-b"})
-        path = self.reporter.store.path
-        with closing(sqlite3.connect(path)) as db:  # the store as the previous build left it
-            for trigger in ("reopen_work_outbox_insert", "reopen_work_outbox_update"):
-                db.execute(f"DROP TRIGGER {trigger}")
-            db.execute("ALTER TABLE work DROP COLUMN closed_at")
-            db.commit()
-        store = Store(path)
-        restarted = native.Bridge(store, self.reporter.api, self.board, profile="default", clock=self.clock)
-        self.assertEqual(self.closed(), set())
-        self.assertEqual({row["issue_id"] for row in store.open_work("native")},
-                         {"issue-live", "issue-done-a", "issue-done-b"})
-        outbox = lambda: sqlite3.connect(path).execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
-        rows = outbox()
-        restarted.pump_kanban()
-        restarted.flush()
-        self.assertEqual(self.closed(), {"issue-done-a", "issue-done-b"})
-        self.assertEqual({row["issue_id"] for row in store.open_work("native")}, {"issue-live"})
-        self.assertEqual(outbox(), rows)  # closing reported nothing again
-        self.assertEqual(Store(path).open_work("native"), store.open_work("native"))  # opening again keeps it
-
     def test_a_new_reporting_row_for_its_issue_opens_it(self):
         self.add("done")
         self.settle()
         self.assertIn("issue-done", self.closed())
-        self.reporter.comment("issue-done", "A note for people")
+        queue_report(self.reporter, "comment", "issue-done", body="A note for people")
         self.assertNotIn("issue-done", self.closed())
         self.settle()
         self.assertFalse(self.reporter.store.pending())  # settled (a note on Done work is not posted)

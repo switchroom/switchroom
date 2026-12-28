@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from linear_fake_api import Clock, load_plugin
+from linear_fake_api import Clock, load_plugin, put_work
 
 plugin = load_plugin()
 from hermes_fleet_linear_plugin import BoundLinearAPI  # noqa: E402
@@ -105,31 +105,6 @@ class IdentityProofCacheTests(unittest.TestCase):
 
 
 class SharedBudgetTests(unittest.TestCase):
-    def test_optional_operation_cap_survives_nested_essential_and_restores_on_exit(self):
-        clock = Clock()
-        wire = Wire(clock, lambda: budget_headers(clock, 500))
-        api = LinearAPI(lambda: "t", transport=wire, clock=clock)
-        with api.priority("essential"):
-            with self.assertRaises(Throttled), api.optional_work():
-                api.issue("issue-1")  # This read observes 10% remaining.
-                with api.priority("essential"):
-                    api.update_issue("issue-1", {"stateId": "s"})
-            self.assertEqual(wire.kinds(), ["read"])
-            api.update_issue("issue-1", {"stateId": "s"})
-        self.assertEqual(wire.kinds(), ["read", "mutation"])
-
-    def test_optional_operation_loads_shared_budget_before_any_request(self):
-        clock = Clock()
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "rate-limit.json"
-            writer = LinearAPI(lambda: "t", clock=clock, rate_limit_path=path)
-            writer._pause(budget_headers(clock, 500), limited=False)
-            wire = Wire(clock)
-            reader = LinearAPI(lambda: "t", transport=wire, clock=clock, rate_limit_path=path)
-            with reader.priority("essential"), self.assertRaises(Throttled), reader.optional_work():
-                reader.issue("issue-1")
-            self.assertEqual(wire.calls, [])
-
     def test_ratelimited_with_headers_pauses_every_client_of_the_profile(self):
         clock = Clock()
         with tempfile.TemporaryDirectory() as directory:
@@ -304,7 +279,7 @@ class BridgeLoopTests(unittest.TestCase):
             clock = Clock()
             bridge, _, store, _ = self.bridge(directory, clock)
             for issue_id in ("issue-a", "issue-b", "issue-c"):
-                store.put(issue_id, "native", "", task_id="task-" + issue_id)
+                put_work(store, issue_id, "native", "", task_id="task-" + issue_id)
             checked = []
             bridge._recheck_row = lambda row: checked.append(row["issue_id"])
             bridge._last_recheck = clock()
@@ -334,7 +309,7 @@ class BridgeLoopTests(unittest.TestCase):
             counts = []
             for rows in (5, 50, 200):
                 for index in range(rows):
-                    store.put(f"issue-{index}", "native", "", task_id=f"task-{index}")
+                    put_work(store, f"issue-{index}", "native", "", task_id=f"task-{index}")
                 before = len(authority.requests)
                 bridge.recheck(force=True)
                 counts.append(len(authority.requests) - before)
@@ -404,7 +379,7 @@ class BridgeLoopTests(unittest.TestCase):
                     store.native_intent_settle(key, {"state": "applied"})
                 return task_id
             for index in range(200):
-                store.put(f"idle-{index}", "native", "", task_id=f"task-idle-{index}")
+                put_work(store, f"idle-{index}", "native", "", task_id=f"task-idle-{index}")
             released = [parked(f"released-{index}", released=True) for index in range(3)]
             recorded = [parked(f"record-done-{index}", record_done=True) for index in range(2)]
             rebound = parked("rebound", bound="task-linked-later")  # an operator linked other work since

@@ -212,7 +212,7 @@ class NativeBoardScenarios(unittest.TestCase):
             self.assertEqual(len(self.remote.comments), count)
         self.assertEqual(self.creation.board, "sample-linear-v1")
 
-    def test_identical_task_ids_do_not_share_terminal_receipts_or_project_batches(self):
+    def test_identical_task_ids_do_not_share_terminal_receipts(self):
         tasks = [self.existing(slug, issue_id, collide=True)
                  for slug, issue_id in (("default", "issue-default"), ("project-board", "issue-project"))]
         self.assertEqual(tasks[0][1], tasks[1][1])
@@ -226,10 +226,6 @@ class NativeBoardScenarios(unittest.TestCase):
             self.assertEqual(self.remote.state(issue_id), "Done")
             receipt = self.store.native_status_receipt(issue_id, task_id)
             self.assertEqual(receipt["board"], board.board)
-        self.assertEqual(len(self.remote.project_updates), 2)
-        bodies = [row["body"] for row in self.remote.project_updates]
-        self.assertTrue(any("issue-default" in body for body in bodies))
-        self.assertTrue(any("issue-project" in body for body in bodies))
         # Another board's prior terminal is not this archive's: archived without an
         # outcome leaves Linear as it was, quietly.
         other, task_id = self.existing("archive-board", "issue-archive", collide=True)
