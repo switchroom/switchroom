@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import copy
 import hashlib
+import inspect
 import logging
 import math
 import os
@@ -1294,6 +1295,16 @@ class Kanban:
                 require_task_issue_scope(self.require_task(task_id), issue)
             return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input", expected_run_id=run_id)
 
+    def unblock(self, conn, task_id: str) -> bool:
+        """Core's unblock for a wait this plugin parked and now resumes.
+
+        A second park on one task trips core's block-loop breaker, and a core with held cards leaves
+        it in triage unless the caller says it is releasing that one card. Older cores have no such
+        keyword."""
+        if "allow_loop_parked" in inspect.signature(self.kb.unblock_task).parameters:
+            return self.kb.unblock_task(conn, task_id, allow_loop_parked=True)
+        return self.kb.unblock_task(conn, task_id)
+
     def block_scheduled_park(self, task_id: str, reason: str, expected_event_id: int) -> bool:
         """Hand a scheduled park to a person: a needs_input block while the park's newest event is
         still ``expected_event_id``, so a Stop, answer or resume read since wins.
@@ -1311,7 +1322,7 @@ class Kanban:
                 return False
             if self.kb.block_task(conn, task_id, reason=reason, kind="needs_input"):
                 return True
-            if not unchanged(conn) or not self.kb.unblock_task(conn, task_id):
+            if not unchanged(conn) or not self.unblock(conn, task_id):
                 return False
             return self.kb.block_task(conn, task_id, reason=reason, kind="needs_input")
 
@@ -1359,7 +1370,7 @@ class Kanban:
                     return False
                 token = after[0]["id"]
             newest = conn.execute("SELECT max(id) FROM task_events WHERE task_id=?", (task_id,)).fetchone()[0]
-            if newest != token or not self.kb.unblock_task(conn, task_id):
+            if newest != token or not self.unblock(conn, task_id):
                 if review:
                     self.kb.assign_task(conn, task_id, profile)
                 return False
