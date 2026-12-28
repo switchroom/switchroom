@@ -1,26 +1,28 @@
 diff -ruN a/lib/camoufox-download.js b/lib/camoufox-download.js
 --- a/lib/camoufox-download.js
 +++ b/lib/camoufox-download.js
-@@ -1,34 +1,30 @@
+@@ -1,34 +1,31 @@
 -import { DefaultAddons, maybeDownloadAddons } from 'camoufox-js/dist/addons.js';
 -import { ALLOW_GEOIP, downloadMMDB } from 'camoufox-js/dist/locale.js';
 -import { CamoufoxFetcher } from 'camoufox-js/dist/pkgman.js';
-+import { CamoufoxFetcher } from 'camoufox';
-+import { allowGeoip, downloadMmdb } from 'camoufox/dist/geolocation.js';
++import { CamoufoxFetcher } from 'camoucat';
++import { allowGeoip, downloadMmdb } from 'camoucore/geolocation.js';
  import { pathToFileURL } from 'node:url';
  
 -// Keep the latest stable browser release tested with camoufox-js@0.11.5.
 -// beta.34 rejects navigator.product; beta.28 fails viewport E2E on Playwright 1.58.
 -export const BUNDLED_CAMOUFOX_RELEASE = '152.0.4-beta.30';
-+// The browser release the official camoufox@0.5.9 package is stamped with
-+// (its browser-pin.json). Each browser release bundles its default addons.
-+export const BUNDLED_CAMOUFOX_RELEASE = '158.0.1-beta.41';
++// The browser release the official camoucat@0.5.12 package is stamped with
++// (camoucat_pin/browser-pin.json). Camoucat is Camoufox under its new name.
++// Each browser release bundles its default addons.
++export const BUNDLED_CAMOUFOX_RELEASE = '159.0-beta.48';
  
  export class CompatibleCamoufoxFetcher extends CamoufoxFetcher {
 -  checkAsset(asset) {
-+  checkAsset(asset, release) {
-     if (!asset.name.startsWith(`camoufox-${BUNDLED_CAMOUFOX_RELEASE}-`)) return null;
+-    if (!asset.name.startsWith(`camoufox-${BUNDLED_CAMOUFOX_RELEASE}-`)) return null;
 -    return super.checkAsset(asset);
++  checkAsset(asset, release) {
++    if (!asset.name.startsWith(`camoucat-${BUNDLED_CAMOUFOX_RELEASE}-`)) return null;
 +    return super.checkAsset(asset, release);
    }
  }
@@ -29,7 +31,7 @@ diff -ruN a/lib/camoufox-download.js b/lib/camoufox-download.js
 -// entrypoint. Keep its pinned version in package.json while using the same
 -// downloader implementation as `npx camoufox-js fetch`, without spawning a
 -// shell or a second Node process during this package's lifecycle hook.
-+// Use the same downloader implementation as `npx camoufox fetch`, without
++// Use the same downloader implementation as `npx camoucat fetch`, without
 +// spawning a shell or a second Node process during this package's lifecycle
 +// hook. Releases bundle their default addons, so none are downloaded.
  export async function downloadBundledCamoufox({
@@ -85,12 +87,13 @@ diff -ruN a/package.json b/package.json
    },
    "files": [
      "server.js",
-@@ -217,9 +217,9 @@
+@@ -217,9 +217,10 @@
    },
    "dependencies": {
      "better-sqlite3": "13.0.1",
 -    "camoufox-js": "0.11.5",
-+    "camoufox": "0.5.9",
++    "camoucat": "0.5.12",
++    "camoucore": "0.8.3",
      "express": "^5.2.1",
 -    "playwright-core": "^1.58.0",
 +    "playwright-core": ">=1.58.0 <1.63",
@@ -103,29 +106,39 @@ diff -ruN a/server.js b/server.js
 @@ -1,5 +1,4 @@
 -import { Camoufox, launchOptions } from 'camoufox-js';
 -import { VirtualDisplay } from 'camoufox-js/dist/virtdisplay.js';
-+import { Camoufox, launchOptions, VirtualDisplay } from 'camoufox';
++import { Camoufox, launchOptions, VirtualDisplay } from 'camoucat';
  import { firefox } from 'playwright-core';
  import express from 'express';
  import crypto from 'crypto';
-@@ -953,10 +952,10 @@
+@@ -953,23 +952,23 @@
  
  // Detects errors that retrying cannot recover from (e.g., Camoufox binary
  // missing because postinstall was skipped). The user must run
 -// `npx camoufox-js fetch` and restart; looping on this wastes resources
-+// `npx camoufox fetch` and restart; looping on this wastes resources
++// `npx camoucat fetch` and restart; looping on this wastes resources
  // and buries the actionable error under noise.
  //
 -// Sentinel: matches the human-readable message thrown by camoufox-js's
-+// Sentinel: matches the human-readable message thrown by camoufox's
- // FileNotFoundError in dist/pkgman.js (Version.fromPath). FileNotFoundError
- // is not exported from the public API, so substring matching is the only
- // available hook. If the upstream message changes, this regex needs an
-@@ -969,7 +968,7 @@
+-// FileNotFoundError in dist/pkgman.js (Version.fromPath). FileNotFoundError
+-// is not exported from the public API, so substring matching is the only
+-// available hook. If the upstream message changes, this regex needs an
+-// update; the dependency range in package.json controls exposure.
++// Sentinel: matches the human-readable message thrown by camoucore's
++// not-installed and version-file errors, which camoucat's public API does
++// not export, so substring matching is the only available hook. If the
++// upstream message changes, this regex needs an update; the dependency
++// range in package.json controls exposure.
+ function isFatalInstallError(err) {
+-  return /Version information not found/i.test(err?.message || '');
++  return /Version information not found|Camoucat is not installed/i.test(err?.message || '');
+ }
+ 
+ function camoufoxInstallRemediation() {
    if (CONFIG.camoufoxExecutablePath) {
      return 'verify CAMOUFOX_EXECUTABLE points to a Camoufox bundle with properties.json, version.json, and fontconfig/';
    }
 -  return 'run `npx camoufox-js fetch` then restart the server';
-+  return 'run `npx camoufox fetch` then restart the server';
++  return 'run `npx camoucat fetch` then restart the server';
  }
  
  function scheduleBrowserWarmRetry(delayMs = 5000) {

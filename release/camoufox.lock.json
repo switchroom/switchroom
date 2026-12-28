@@ -1,22 +1,22 @@
 {
   "schema_version": 1,
   "camoufox": {
-    "repository": "daijro/camoufox",
-    "tag": "v158.0.1-beta.41",
-    "version": "158.0.1",
-    "build": "beta.41",
-    "asset": "camoufox-158.0.1-beta.41-lin.x86_64.zip",
-    "asset_id": 690066536,
-    "size": 1303577033,
-    "sha256": "3f2eb1d0451fa58e45e43e55f5e6181565069791ae60c0574f0ceb1f01341c33",
+    "repository": "daijro/camoucat",
+    "tag": "v159.0-beta.48",
+    "version": "159.0",
+    "build": "beta.48",
+    "asset": "camoucat-159.0-beta.48-lin.x86_64.zip",
+    "asset_id": 879347026,
+    "size": 1339237509,
+    "sha256": "712e6b1c7485e040ac12b37444730c59623b79276260b99bb7c77295ac6d170b",
     "interface": 1,
     "attestation": {
       "required": true,
-      "signer_workflow": "daijro/camoufox/.github/workflows/release.yml",
+      "signer_workflow": "daijro/camoucat/.github/workflows/release.yml",
       "predicate_type": "https://slsa.dev/provenance/v1"
     },
     "install_dir": "/opt/camoufox",
-    "executable": "/opt/camoufox/camoufox-bin"
+    "executable": "/opt/camoufox/camoucat-bin"
   },
   "camofox_browser": {
     "package": "@askjo/camofox-browser",
@@ -29,7 +29,7 @@
       {
         "id": "official-camoufox",
         "file": "release/camofox-browser/official-camoufox.patch",
-        "description": "Drive Camoufox through the maintainers' official camoufox@0.5.9 npm package instead of camoufox-js@0.11.5 (which stops at beta.31), pin the browser to 158.0.1-beta.41, keep playwright-core below 1.63 as camoufox requires, and launch an external executable in place so the official package finds its addons and application.ini. Drop this patch when camofox-browser ships the same change.",
+        "description": "Drive Camoufox through the maintainers' official camoucat@0.5.12 npm package (Camoufox under its new name, a wrapper of camoucore@0.8.3) instead of camoufox-js@0.11.5 (which stops at beta.31), pin the browser to 159.0-beta.48, keep playwright-core below 1.63 as camoucat requires, and launch an external executable in place so the official package finds its addons and application.ini. Drop this patch when camofox-browser ships the same change.",
         "upstream": "https://github.com/jo-inc/camofox-browser/pull/15715",
         "upstream_issue": "https://github.com/jo-inc/camofox-browser/issues/15333"
       },

@@ -26,15 +26,15 @@ REAL_NODE = shutil.which("node")
 class LockTests(unittest.TestCase):
     def test_camoufox_is_the_attested_latest_stable_build(self):
         c = LOCK["camoufox"]
-        self.assertEqual((c["version"], c["build"]), ("158.0.1", "beta.41"))
+        self.assertEqual((c["version"], c["build"]), ("159.0", "beta.48"))
         self.assertEqual(c["tag"], f"v{c['version']}-{c['build']}")
-        self.assertEqual(c["asset"], f"camoufox-{c['version']}-{c['build']}-lin.x86_64.zip")
+        self.assertEqual(c["asset"], f"camoucat-{c['version']}-{c['build']}-lin.x86_64.zip")
         self.assertRegex(c["sha256"], r"^[0-9a-f]{64}$")
         self.assertGreater(c["size"], 10**9)
         self.assertIs(c["attestation"]["required"], True)
-        self.assertEqual(c["attestation"]["signer_workflow"], "daijro/camoufox/.github/workflows/release.yml")
+        self.assertEqual(c["attestation"]["signer_workflow"], "daijro/camoucat/.github/workflows/release.yml")
         self.assertEqual(c["install_dir"], "/opt/camoufox")
-        self.assertEqual(c["executable"], "/opt/camoufox/camoufox-bin")
+        self.assertEqual(c["executable"], "/opt/camoufox/camoucat-bin")
 
     def test_camofox_browser_is_the_integrity_pinned_npm_tarball(self):
         s = LOCK["camofox_browser"]
@@ -67,10 +67,12 @@ class LockTests(unittest.TestCase):
         lock = json.loads((ROOT / LOCK["camofox_browser"]["npm_lock"]).read_text(encoding="utf-8"))
         packages = lock["packages"]
         self.assertEqual(packages[""]["version"], "1.19.0")
-        self.assertEqual(packages[""]["dependencies"]["camoufox"], "0.5.9")
+        self.assertEqual(packages[""]["dependencies"]["camoucat"], "0.5.12")
         self.assertNotIn("camoufox-js", packages[""]["dependencies"])
         self.assertNotIn("node_modules/camoufox-js", packages)
-        self.assertEqual(packages["node_modules/camoufox"]["version"], "0.5.9")
+        self.assertNotIn("node_modules/camoufox", packages)
+        self.assertEqual(packages["node_modules/camoucat"]["version"], "0.5.12")
+        self.assertEqual(packages["node_modules/camoucore"]["version"], "0.8.3")
         major, minor, _ = (int(p) for p in packages["node_modules/playwright-core"]["version"].split("."))
         self.assertLess((major, minor), (1, 63))
         for name, meta in packages.items():
@@ -87,9 +89,9 @@ class PatchTests(unittest.TestCase):
                                          "package.json", "server.js"])
         added = "\n".join(line for line in PATCH.splitlines() if line.startswith("+") and not line.startswith("+++"))
         self.assertNotIn("camoufox-js", added.replace("camoufox-js@", ""))
-        self.assertIn("import { Camoufox, launchOptions, VirtualDisplay } from 'camoufox';", added)
-        self.assertIn("BUNDLED_CAMOUFOX_RELEASE = '158.0.1-beta.41'", added)
-        self.assertIn('"camoufox": "0.5.9"', added)
+        self.assertIn("import { Camoufox, launchOptions, VirtualDisplay } from 'camoucat';", added)
+        self.assertIn("BUNDLED_CAMOUFOX_RELEASE = '159.0-beta.48'", added)
+        self.assertIn('"camoucat": "0.5.12"', added)
         self.assertNotRegex(PATCH, r"^(---|\+\+\+) \S+\t", "patch headers must not carry timestamps")
 
 
@@ -268,6 +270,7 @@ class ImageTests(unittest.TestCase):
             'export CAMOFOX_ACCESS_KEY="$access_key" CAMOFOX_API_KEY="$access_key"',
             "export CAMOFOX_INTERACTIVE=desktop",
             "export CAMOFOX_CRASH_REPORT_ENABLED=false SENTRY_DSN= PROMETHEUS_ENABLED=false",
+            "export CAMOUCAT_TELEMETRY=0\n",
             "CAMOFOX_DISABLE_DEFAULT_ADDONS=${CAMOFOX_DISABLE_DEFAULT_ADDONS:-1}",
             'state=${CAMOFOX_STATE_DIR:-$home_dir/camofox-browser}',
             'export CAMOFOX_PROFILE_DIR="$state/profiles"',
