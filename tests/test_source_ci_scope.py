@@ -124,6 +124,33 @@ class SourceSelectionTests(unittest.TestCase):
         self.assertTrue(plan['units_full'])
         self.assertTrue(plan['linear'])
 
+    def test_plugin_check_runs_for_every_plugin_and_for_its_own_files(self):
+        for path in ('plugins/linear/plugin.yaml', 'plugins/new/plugin.yml', 'plugins/new/__init__.py',
+                     'scripts/check-plugins.py', 'scripts/check-plugins.json', 'tests/test_check_plugins.py'):
+            with self.subTest(path=path):
+                self.assertTrue(self.select(path)['acp'])
+        for path in ('scripts/check-plugins.json', 'tests/test_check_plugins.py'):
+            plan = self.select(path)
+            self.assertIn('tests/test_check_plugins.py', plan['tests'])
+            self.assertFalse(plan['linear'] or plan['origin'] or plan['journey'] or plan['units_full'], path)
+
+    def test_sdk_plugin_tests_run_against_the_real_agent(self):
+        """Unit CI has no Hermes and skips them, so the acp proof must run them, for plugin code too."""
+        leg = (ROOT / 'scripts/run-runtime-leg.sh').read_text(encoding='utf-8')
+        acp = leg.split('    acp)\n', 1)[1].split(';;', 1)[0]
+        self.assertIn("--pattern 'test_plugin_sdk_*.py'", acp)
+        modules = sorted(p.name for p in (ROOT / 'tests').glob('test_plugin_sdk_*.py'))
+        self.assertTrue(modules)
+        for name in modules:
+            with self.subTest(name=name):
+                plan = self.select('tests/' + name)
+                self.assertEqual(plan['tests'], ['tests/' + name])
+                self.assertTrue(plan['acp'])
+                self.assertFalse(plan['linear'] or plan['origin'] or plan['journey'])
+        for path in ('plugins/readonly-source/__init__.py', 'plugins/kanban-worker-priority/plugin.yaml'):
+            with self.subTest(path=path):
+                self.assertTrue(self.select(path, extra=('--event', 'pull_request'))['acp'])
+
     def test_manual_and_schedule_are_full_inventory(self):
         inventory = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'tests').glob('test_*.py'))
         for event in ('workflow_dispatch', 'schedule'):

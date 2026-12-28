@@ -70,6 +70,11 @@ jobs:
           python3 scripts/source-ci.py select --event "$GITHUB_EVENT_NAME" \
             --base "$BASE" --head "$HEAD" --tested "$TESTED" --github-output "$GITHUB_OUTPUT" \
             --reuse-repository "$GITHUB_REPOSITORY" --queue-ref "$QUEUE_REF"
+      - name: Plugin exception lists only shrink
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: python3 scripts/check-plugins.py --base "$BASE"
 
   source-checks:
     needs: [selection, source-tests, runtime]
