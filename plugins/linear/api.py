@@ -505,7 +505,7 @@ def created_markdown_matches(actual: object, expected: str) -> bool:
 
 # Fields Linear stores as sent. On a same-id replay a difference here means the id was already used
 # for something else, not that the editor rewrote it.
-_IDENTITY_FIELDS = frozenset({"title", "name", "team", "teams", "project", "parent"})
+_IDENTITY_FIELDS = frozenset({"title", "team", "project", "parent"})
 
 def _created(entity: dict[str, Any], kind: str, replayed: bool, differs: dict[str, bool]) -> dict[str, Any]:
     """A create Linear accepted under our id is created, even when it stores something differently.
@@ -1147,37 +1147,3 @@ class LinearAPI:
         more = (issues.get("pageInfo") or {}).get("hasNextPage") is not False or len(issues["nodes"]) >= TITLE_SEARCH_PAGE
         return [node for node in issues["nodes"] if isinstance(node, dict) and isinstance(node.get("identifier"), str)
                 and isinstance(node.get("title"), str)], more
-    def create_project(self, client_id: str, name: str, team_ids: list[str], *,
-                       description: str | None = None) -> dict[str, Any]:
-        """Create a project as the authenticated app. Never sets a lead."""
-        fields: dict[str, Any] = {"id": client_id, "name": name, "teamIds": list(team_ids), "leadId": None}
-        if description is not None:
-            fields["description"] = description
-        replayed = self._create("projectCreate", "ProjectCreateInput", fields)
-        self._directory = None  # the new project must resolve by name on the next create_issue
-        project = self._read_created(
-            "query CreatedProject($id: String!) { project(id: $id) { id name url lead { id } teams { nodes { id key } } } }",
-            "project", client_id)
-        teams = {node.get("id") for node in (project.get("teams") or {}).get("nodes") or []}
-        return _created(project, "project", replayed, {"name": project.get("name") != name,
-                                             "lead": project.get("lead") is not None,
-                                             "teams": not set(team_ids) <= teams})
-    def link_issue(self, issue_id: str, related_issue_id: str, relation: str) -> dict[str, Any]:
-        """Link two issues. ``blocked_by`` records the related issue as the blocker."""
-        if relation not in {"blocks", "blocked_by", "related"}:
-            raise LinearError("issue link relation must be blocks, blocked_by, or related", retryable=False)
-        if relation == "blocked_by":
-            issue_id, related_issue_id, kind = related_issue_id, issue_id, "blocks"
-        else:
-            kind = relation
-        data = self.graphql(
-            "mutation IssueRelationCreate($input: IssueRelationCreateInput!) "
-            "{ issueRelationCreate(input: $input) { success issueRelation "
-            "{ id type issue { id } relatedIssue { id } } } }",
-            {"input": {"issueId": issue_id, "relatedIssueId": related_issue_id, "type": kind}})
-        _require_mutation_success(data, "issueRelationCreate")
-        relation_row = (data.get("issueRelationCreate") or {}).get("issueRelation") or {}
-        if (relation_row.get("type") != kind or (relation_row.get("issue") or {}).get("id") != issue_id
-                or (relation_row.get("relatedIssue") or {}).get("id") != related_issue_id):
-            raise LinearError("Linear issue link readback does not match the create", retryable=False)
-        return relation_row

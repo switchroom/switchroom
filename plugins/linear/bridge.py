@@ -3102,10 +3102,10 @@ class Bridge:
                 "run_id": task.current_run_id, "profile": task.assignee,
                 "board": binding["board"], "local": local,
                 "binding_revision": revision, "completion_scope": binding.get("completion_scope")}
-    def queue_delegate_self(self, issue_id: str, request_id: str, *, expected_delegate_id: str | None,
+    def queue_delegate_self(self, issue_id: str, request_id: str, *,
                             expected_updated_at: str, expected_binding_revision: str,
                             caller_context: dict, requester: dict, recorded_done: bool = False) -> str:
-        """Change only Linear routing, after the caller has inspected native work."""
+        """Queue this app as delegate of linked work nobody is delegated; changes only Linear routing."""
         with self.lock(issue_id):
             prior = self.store.outbox_row(request_id)
             binding = self.store.native_binding(issue_id)
@@ -3113,7 +3113,7 @@ class Bridge:
                 raise LinearError("Native reporting link changed; inspect current work before routing it", retryable=False)
             payload = {"id": request_id, "issue_id": issue_id, "content_action": True,
                        "delegate_routing_version": 1, "write_started": False,
-                       "target_delegate_id": self.api.viewer_id(), "expected_delegate_id": expected_delegate_id,
+                       "target_delegate_id": self.api.viewer_id(), "expected_delegate_id": None,
                        "expected_updated_at": expected_updated_at, "expected_binding_revision": expected_binding_revision,
                        "native_binding": binding, "task_id": (binding or {}).get("task_id"),
                        "caller_context": caller_context, **requester,
@@ -4965,8 +4965,8 @@ class Bridge:
         if not self.store.delivery_allowed(row["id"]):
             raise SendDeferred
         payload, kind = row["payload"], row["kind"]
-        if payload.get("native_plan_section") is not None or payload.get("native_reply_version") == 1:
-            return diag.because("retired")  # an older build's plan or chat reply the store could not settle on opening
+        if any(payload.get(key) is not None for key in ("native_plan_section", "native_reply_version", "worker_step", "worker_step_repair")):
+            return diag.because("retired")  # queued by a build from before 24 Dec 2026 (a restored backup): never posted
         attempted_progress = ((payload.get("native_progress") is True or payload.get("native_history") is True) and
                               (payload.get("write_started") is not False or row["attempts"]))
         if kind == "delegate":

@@ -22,14 +22,11 @@ API is required. The plugin is off in the bare image; the starter overlay
 | `track` with `replace: true`, UUIDv4 `id`, `expected_binding_revision` | Explicitly replace a reporting link after inspecting actual work. Archive the old projection and hold superseded reports; no execution state changes or assertion that the old worker stopped. |
 | `status` with `issue` | Read the issue, bounded recent comment evidence, linked or retained native state, the reporting `binding_revision`, and verified `local.profile`/creation board for chat-origin work. Starts no work. |
 | `followup` with `issue`, `body`, UUIDv4 `id` | Save an operator instruction on existing linked native work. A paused task keeps the note without resuming; completed work refuses delivery. The result says whether the instruction was saved. |
-| `delegate_self` with `issue`, UUIDv4 `id`, `expected_binding_revision`, `expected_delegate_id`, `expected_updated_at` | Route future Linear input to this app after coordinating existing native work. Requires an unfinished native task already linked to this executor. Preserves the human assignee and all native execution state. |
 | `list_projects` with optional `team` | Read only: each team this app can file into and its active projects (id and name), or one team's list. Creates, remembers and starts nothing, and is not logged as a decision; `complete: false` says Linear had more than was read. Use it to choose a project instead of probing with `create_issue`, where a placeholder name is a real create. Refused for a specialist profile. |
 | `create_issue` with UUIDv4 `id`, `title`, `project` and optional `team` | Create an undelegated issue; optional description/parent. `project` is a project id, exact name (any case) or URL slug; without it the parent's project (and team) is used, else, with `team`, the still-active project this app last filed a new issue into for that team (kept in the plugin store), else the team's only active project (only when every page of the team's projects was read); the reply names the project used. A completed or canceled project is refused before the write, even by exact id. When `start_work` is set and Linear stores the issue under a different team or project than was sent, the issue is returned with `start_held` and no work starts. A team's key or name passed as `project` is read as that team. Only when no default exists is the call refused as `project_required`. The tool schema states each action's required fields up front, so the first call succeeds. The project picks its team: with `team` omitted, or naming a team that does not own the project, the one active project of that name in any team this app can see is used and the reply says which team (`Project 'Fleet QA' is in team HF, not KEN`). Several matches (for example a same-named project in another team) are refused as `ambiguous_project` with `Team / Project` choices, and the reply tells the agent not to guess but to ask the user by team name with `clarify` (there is no per-agent home team to break the tie); no match is refused as `project_required` with the accessible teams and their projects (bounded); an unknown team key is refused as `unknown_team` with the accessible team keys. `project: "none"` (with a team) is the explicit opt-out. The team/project directory is one cached request (10 minutes; a miss refetches a directory older than a minute once). |
 | `create_issue` with `start_work: true` | For a longer outcome asked for in chat: also start one native task on this agent's creation board under the same one-owner rule a Linear assignment uses, queue this app as delegate (human assignee unchanged), let Linear status follow the work, and subscribe the asking chat to native notifications for checkpoints and the result. The task's worker does the work. |
 | `work_on` with `issue` | The same for an existing issue. A bound or linked task is reused and its chat subscription added; repeating the request never starts a second task. |
 | `create_issue` or `work_on` with `record_done: true`, `summary`, optional `evidence` links | Link work already finished in chat and close it: the native task is created parked and completed with that evidence in one call, never runnable; verified completion sets Done with the closing summary. Refused when the issue already has native work. |
-| `create_project` with UUIDv4 `id`, `name`, `team` | Create a project. |
-| `link_issue` with `issue`, `related`, `relation` | Relate existing issues. |
 | `update_description` with `issue`, UUIDv4 `id`, `description`, `expected_description` | Queue a description replacement after checking the exact previous text. |
 | `add_comment` with `issue`, UUIDv4 `id`, `body` | Queue a Linear comment. |
 
@@ -52,7 +49,7 @@ Agents name issues and projects with that linked text in every channel. It is th
 `[text](url)` form, which Linear, Telegram and Slack all render as a link; Telegram drops the URL
 of the angle-bracket `[text](<url>)` form. Brackets in a title become parentheses.
 
-Creates read the new issue or project back under its UUID. Linear's editor rewrites Markdown as
+Creates read the new issue back under its UUID. Linear's editor rewrites Markdown as
 it stores it: it backslash-escapes punctuation such as `~`, writes `*` for `-` bullets and drops
 trailing spaces and repeated blank lines. Outside code those count as the same text. A new
 issue's description also comes back with a bare URL or host/path the author wrote autolinked
@@ -200,7 +197,7 @@ are refused as `ambiguous_issue` with choices (key, title, team, state), none as
 `work_on`, `track` and `followup` never act on a completed or canceled match (`alias_closed`,
 shown as a choice with its state; `status` still reads it) or on a search page that was cut off
 (full page or more pages: `ambiguous_issue`). Other mutations (`add_comment`,
-`update_description`, `delegate_self`) name the match (`issue_alias`) but need the exact key.
+`update_description`) name the match (`issue_alias`) but need the exact key.
 Specialist scope never title-searches.
 
 A proven pristine create-and-park stage (a `record_done` task until it is completed) reports
@@ -360,11 +357,9 @@ publication, and earlier request coordinates and receipts remain intact.
 
 To move work from another agent, first coordinate with the current owner so its work is paused, then
 link the existing task or a deliberately created remainder
-on the receiving agent. Read `status` and pass its exact binding revision, delegate ID
-(including null) and issue timestamp to `delegate_self`. Confirm Linear delivery before
-using current native controls to resume the remainder. Assignment echoes see the existing
-binding and cannot start a second task. Delegated children return routing requests to their
-parent. Agent routing metadata neither proves the old worker stopped nor grants execution.
+on the receiving agent, and delegate the issue to that agent in Linear. Confirm Linear shows it
+before using current native controls to resume the remainder. Assignment echoes see the existing
+binding and cannot start a second task. Agent routing metadata neither proves the old worker stopped nor grants execution.
 The plugin uses its own app identity and writes only `delegateId`; it never borrows another
 agent's credentials or changes the human assignee. The timestamp check is optimistic,
 because Linear offers no remote compare-and-swap for this update.
@@ -482,8 +477,8 @@ platform `cron` and session key `cron:<job_id>:<execution_id>`, which queued con
 as provenance.
 
 A scheduled run may use `status`, `list_projects`, `create_issue` (without `start_work` or `record_done`),
-`add_comment`, `update_description` and `link_issue`. Every other action (`work_on`,
-`track`, `followup`, `delegate_self`, `create_project`, or `create_issue` that would start or
+`add_comment` and `update_description`. Every other action (`work_on`,
+`track`, `followup`, or `create_issue` that would start or
 close work) is refused with `cron_scope_refused` before any Linear call; starting or owning
 work needs a person's chat.
 
@@ -887,8 +882,8 @@ Settings: `platforms.linear.allowed_users` with the real Linear user IDs. No gat
 so `platforms.linear.enabled` is not needed and Linear work never opens a chat with the agent.
 
 Delegated issues do not report the tool running in their Kanban worker: the plugin makes no `session.info`
-request. A live worker step, chat reply, project update or plan that an older build left queued is settled
-unsent when the store opens.
+request. A live worker step, chat reply, project update or plan queued by a build from before 24 December 2026
+(a restored backup) is never posted.
 
 A Stop is acknowledged once its outcome is verified, it is durably recorded for work not started yet, or a
 later decision by a person replaced it. An unknown outcome keeps the delivery and its original

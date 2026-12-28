@@ -131,26 +131,6 @@ class OwnIdentityCreateTests(unittest.TestCase):
         with self.assertRaises(LinearError):
             scoped.team_labels("OPS")
 
-    def test_project_create_nulls_lead_and_reads_it_back(self) -> None:
-        seen = []
-
-        def transport(url, body, headers):
-            payload = json.loads(body)
-            query, variables = payload["query"], payload["variables"]
-            if "projectCreate" in query:
-                seen.append(variables["input"])
-                return _ok({"projectCreate": {"success": True}})
-            if "CreatedProject" in query:
-                return _ok({"project": {
-                    "id": CLIENT, "name": "Kept", "url": "https://linear.app/project",
-                    "teams": {"nodes": [{"id": "team-1", "key": "OPS"}]}, "lead": None}})
-            raise AssertionError(query)
-
-        created = LinearAPI(lambda: "synthetic", transport=transport).create_project(CLIENT, "Kept", ["team-1"])
-        self.assertEqual(seen[0]["leadId"], None)
-        self.assertNotIn("assigneeId", seen[0])
-        self.assertEqual(created["name"], "Kept")
-
     def test_bound_create_refuses_foreign_team_before_mutation(self) -> None:
         calls = []
 
@@ -239,25 +219,6 @@ class OwnIdentityCreateTests(unittest.TestCase):
             client.create_issue(CLIENT, "OPS", "Reconcile", parent_id="OTHER-9")
         self.assertFalse(any(query.lstrip().startswith("mutation") for query in calls))
 
-    def test_bound_link_refuses_foreign_issue_before_mutation(self) -> None:
-        calls = []
-
-        def transport(url, body, headers):
-            payload = json.loads(body)
-            query, variables = payload["query"], payload["variables"]
-            calls.append(query)
-            if "IdentityBinding" in query:
-                return _ok({"viewer": {"id": "app-a"}, "organization": {"id": "org-a"}})
-            if "query Issue(" in query:
-                key = "OPS" if variables["id"] == "OPS-1" else "OTHER"
-                return _ok({"issue": {"id": variables["id"], "identifier": variables["id"], "team": {"id": key, "key": key}, "project": None}})
-            raise AssertionError(query)
-
-        client = BoundLinearAPI(lambda: "synthetic", identity={"viewer_id": "app-a", "organization_id": "org-a", "teams": ["OPS"]}, transport=transport)
-        with self.assertRaises(LinearError):
-            client.link_issue("OPS-1", "OTHER-2", "blocks")
-        self.assertFalse(any(query.lstrip().startswith("mutation") for query in calls))
-
     def test_authoritative_agent_session_wrong_app_is_refused_for_all_scopes(self):
         from test_linear_specialist_authorization import Authority, SESSION, SCOPE
         authority = Authority()
@@ -270,8 +231,6 @@ class OwnIdentityCreateTests(unittest.TestCase):
     def test_chat_create_does_not_require_an_existing_issue_or_start_tracking(self) -> None:
         self.assertEqual(chat.SCHEMA["parameters"]["required"], ["action"])
         self.assertIn("create_issue", chat.SCHEMA["parameters"]["properties"]["action"]["enum"])
-        self.assertIn("create_project", chat.SCHEMA["parameters"]["properties"]["action"]["enum"])
-        self.assertIn("link_issue", chat.SCHEMA["parameters"]["properties"]["action"]["enum"])
 
         from hermes_fleet_linear_plugin.transport import NativeContext
         context = NativeContext(home=str(Path.cwd()), profile="alpha", platform="telegram", source="telegram",
