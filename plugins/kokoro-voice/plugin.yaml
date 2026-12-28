@@ -3,6 +3,8 @@ version: 1.2.0
 description: Local Kokoro TTS and faster-whisper sidecar providers, plus opt-in reply audio for app chats.
 author: Hermes Fleet Contributors
 kind: backend
+provides_hooks:
+  - transform_llm_output
 requires_env:
   - name: HERMES_KOKORO_SIDECAR_URL
     description: Internal URL of the Hermes voice sidecar.

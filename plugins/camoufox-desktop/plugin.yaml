@@ -21,6 +21,8 @@ description: >
 author: Hermes Fleet Contributors
 kind: standalone
 provides_tools:
+  - browser_click_at
+  - browser_drag
   - browser_tabs
   - screen_handoff
 provides_hooks:
@@ -30,3 +32,5 @@ provides_hooks:
   - on_session_finalize
   - transform_tool_result
   - post_gateway_admission
+provides_middleware:
+  - tool_execution
