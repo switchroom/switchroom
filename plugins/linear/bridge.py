@@ -1408,15 +1408,39 @@ class Kanban:
     def stop(self, task_id: str, reason: str, *, run_id: int | None = None, issue: dict | None = None) -> bool:
         """A Linear Stop: upstream's plain block, fenced on the current run. Upstream can't block
         work that is already parked (blocked or scheduled, no run) again, so there the Stop is a native
-        comment with that reason: a newer event, so no automatic resume of the park follows any more."""
+        comment with that reason: a newer event, so no automatic resume of the park follows any more.
+
+        A comment does not stop Core's timer, so a timed park is lifted and False returned: the
+        caller's next attempt blocks what that left, or parks it here if it landed in ``todo``."""
         if self.block(task_id, reason, run_id=run_id, issue=issue):
             self.adopt_unassigned(task_id)
             return True
         task = self.require_task(task_id)
+        if task.status == "scheduled" and task.scheduled_until is not None:
+            self._unpark(task_id, reason)
+            return False
+        if task.status == "todo" and self._unparks(self.history(task_id, 0), reason):
+            with self.conn() as conn:
+                return bool(self.kb.schedule_task(conn, task_id, reason=reason))
         if task.status not in ("blocked", "triage", "scheduled") or task.current_run_id is not None:
             return False
         self.comment(task_id, reason, marker=reason)
         return True
+
+    def _unpark(self, task_id: str, reason: str) -> None:
+        """Lift a scheduled park so this Stop can park it for good. The comment just before the
+        unblock is how the unblock is told apart from a person's resume (``_unparks``)."""
+        marker = f"{reason}: lifting the scheduled wait"
+        self.comment(task_id, marker, marker=marker)
+        with self.conn() as conn:
+            self.unblock(conn, task_id)
+
+    def _unparks(self, events: list, reason: str) -> set[int]:
+        """The ids of this Stop's own unblocks (``_unpark``)."""
+        author = comment_author(f"{reason}: lifting the scheduled wait")
+        return {event.id for before, event in zip(events, events[1:])
+                if event.kind == "unblocked" and before.kind == "commented"
+                and (before.payload or {}).get("author") == author}
 
     def archive(self, task_id: str) -> bool:
         """Core's archive_task: the task ends without a completion. True when this call archived it."""
@@ -1424,10 +1448,13 @@ class Kanban:
             return bool(self.kb.archive_task(conn, task_id))
 
     def stop_recorded(self, task_id: str, reason: str, events: list) -> bool:
-        """This Stop's own native record is in history: its block, or its comment on parked work."""
-        return (any(event.kind in ("blocked", "block_loop_detected") and (event.payload or {}).get("reason") == reason
-                    for event in events)
-                or (any(event.kind == "commented" for event in events) and bool(self.find_comment(task_id, reason, reason))))
+        """This Stop's own native record is in history: its park, or its comment on parked work.
+        Once it lifted a scheduled wait only the park counts."""
+        if any(event.kind in ("blocked", "block_loop_detected", "scheduled") and
+               (event.payload or {}).get("reason") == reason for event in events):
+            return True
+        return (not self._unparks(events, reason) and any(event.kind == "commented" for event in events)
+                and bool(self.find_comment(task_id, reason, reason)))
 
     def stop_started(self, task_id: str, reason: str, *, after: float) -> tuple[list[str], list[str]]:
         """Apply the same Stop to unfinished tasks this task started, transitively: (stopped, not yet stopped).
@@ -1441,7 +1468,7 @@ class Kanban:
         Only this board is visible; tasks started on another board are not.
         """
         stopped, left, seen, pending = [], [], {task_id}, [task_id]
-        if self._resumed_since(self.history(task_id, 0), reason, after, kinds=("unblocked",)):
+        if any(event.kind == "unblocked" for event in self.resumes(self.history(task_id, 0), reason, after)):
             return stopped, left
         while pending:
             creator = pending.pop(0)
@@ -1461,7 +1488,7 @@ class Kanban:
                     events, task = self.history(child, 0), self.get(child)
                     if (task is None or task.status in ("blocked", "triage", "done", "archived") or
                             any((event.payload or {}).get("reason") == reason for event in events) or
-                            self._resumed_since(events, reason, after)):
+                            self.resumes(events, reason, after)):
                         break
                     if self._park_started(task, reason):
                         stopped.append(child)
@@ -1470,15 +1497,12 @@ class Kanban:
                     left.append(child)
         return stopped, left
 
-    def _resumed_since(self, events: list, reason: str, after: float, *, kinds: tuple = STOP_SUPERSEDERS) -> bool:
-        """A resume or completion after the click supersedes a Stop. Not one: a park's own timer
-        waking it, or this Stop's unpark of scheduled work (it follows the Stop's comment)."""
-        author = comment_author(reason)
-        return any(event.kind in kinds and event.created_at > after
-                   and not (event.payload or {}).get("automatic")
-                   and not (index and events[index - 1].kind == "commented"
-                            and (events[index - 1].payload or {}).get("author") == author)
-                   for index, event in enumerate(events))
+    def resumes(self, events: list, reason: str, after: float) -> list:
+        """The resumes and completions after ``after``, which supersede a Stop. Not one: a park's own
+        timer waking it, or this Stop lifting a scheduled wait."""
+        own = self._unparks(events, reason)
+        return [event for event in events if event.kind in STOP_SUPERSEDERS and event.created_at > after
+                and not (event.payload or {}).get("automatic") and event.id not in own]
 
     def _park_started(self, task, reason: str) -> bool:
         """One step towards stopping a started task with upstream calls; True once it cannot run.
@@ -1491,7 +1515,8 @@ class Kanban:
             return self.kb.block_task(conn, task.id, reason=reason, kind="needs_input", expected_run_id=run_id)
 
         if task.status == "scheduled":
-            self.comment(task.id, reason, marker=reason)  # marks the unblock below as this Stop's own
+            self._unpark(task.id, reason)
+            return False
         with self.conn() as conn:
             if task.status in ("running", "ready"):
                 return block(conn, task.current_run_id if task.status == "running" else None)
@@ -1500,8 +1525,6 @@ class Kanban:
             if task.status == "review":
                 claimed = self.kb.claim_review_task(conn, task.id)
                 return bool(claimed) and block(conn, claimed.current_run_id)
-            if task.status == "scheduled":
-                self.unblock(conn, task.id)
         return False
 
     def comment(self, task_id: str, body: str, *, marker: str = "", issue: dict | None = None,
@@ -3400,7 +3423,7 @@ class Bridge:
                 break
             # The dispatcher claiming/starting work and the worker's own
             # transitions are not a human decision about this Stop.
-            controls = [event for event in events if event.kind in STOP_SUPERSEDERS]
+            controls = adapter.resumes(events, reason, float("-inf"))
             # For initial admission, the signed Stop is causally newer than its
             # assignment even when native second-resolution timestamps coincide.
             # A subsequent explicit native control removes that inference.

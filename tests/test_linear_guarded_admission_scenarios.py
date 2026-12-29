@@ -5,6 +5,7 @@ the admission checks; Stop is upstream's plain block. Nothing here needs the for
 block/unblock controls."""
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -646,6 +647,62 @@ class GuardedAdmissionScenarios(unittest.TestCase):
             gate = scenarios.kb.create_task(conn, title="a dependency", assignee="default")
             self.assertTrue(scenarios.kb.link_tasks(conn, gate, task_id))
         self.check_stop_on_a_waiting_task(task_id, stamp, "todo", "waiting for another task", finish=gate)
+
+    def stop_on_a_timed_task(self):
+        """The stopped task is itself in a worker's timed wait."""
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        gate, queued = self.queued_tasks(task_id)
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.schedule_task(conn, task_id, reason="later", until="2999-01-01T00:00:00Z"))
+        return task_id, gate, queued, self.fixture.event("prompted", signal="stop", stamp=stamp + 5)
+
+    def assert_timed_task_stopped(self, task_id, queued, status):
+        """No timer can start it any more, and what it started is stopped."""
+        from hermes_cli.kanban_db_schedule import wake_due_scheduled
+        with self.board.conn() as conn, scenarios.kb.write_txn(conn):
+            wake_due_scheduled(conn, 40_000_000_000)
+        self.assertEqual(self.board.get(task_id).status, status)
+        self.assertEqual({name: self.board.get(tid).status for name, tid in queued.items()}, self.PARKED)
+        body = self.pending_contents()[-1]["body"]
+        self.assertIn("Also stopped 6 task(s)", body)
+        self.assertNotIn("Not stopped yet", body)
+
+    def test_linear_stop_removes_the_timer_of_a_scheduled_task(self):
+        task_id, _, queued, event = self.stop_on_a_timed_task()
+        with self.stock_block():
+            self.assertTrue(self.bridge.handle_webhook(event))
+        self.assert_timed_task_stopped(task_id, queued, "blocked")
+
+    def check_interrupted_timed_stop(self, died_after_unblock):
+        kanban = type(self.bridge.kanban)
+        unblock = kanban.unblock
+
+        def die(adapter, conn, tid):
+            if died_after_unblock:
+                unblock(adapter, conn, tid)
+            raise RuntimeError("process died")
+        task_id, _, queued, event = self.stop_on_a_timed_task()
+        with self.stock_block(), patch.object(kanban, "unblock", die), contextlib.suppress(RuntimeError):
+            self.assertFalse(self.bridge.handle_webhook(event))
+        self.assertEqual(self.board.get(task_id).status, "ready" if died_after_unblock else "scheduled")
+        with self.stock_block():
+            self.assertTrue(self.fixture.make_bridge().handle_webhook(event))
+        self.assert_timed_task_stopped(task_id, queued, "blocked")
+
+    def test_linear_stop_interrupted_before_lifting_a_timer_is_finished_on_retry(self):
+        self.check_interrupted_timed_stop(died_after_unblock=False)
+
+    def test_linear_stop_interrupted_after_lifting_a_timer_is_finished_on_retry(self):
+        self.check_interrupted_timed_stop(died_after_unblock=True)
+
+    def test_linear_stop_on_a_scheduled_task_with_an_unfinished_parent(self):
+        task_id, gate, queued, event = self.stop_on_a_timed_task()
+        with self.board.conn() as conn:
+            scenarios.kb.link_tasks(conn, gate, task_id)
+        with self.stock_block():
+            self.assertTrue(self.bridge.handle_webhook(event))
+        self.assert_timed_task_stopped(task_id, queued, "scheduled")
 
     def test_pending_stop_leaves_started_tasks_alone_once_the_stopped_task_resumed(self):
         stamp = int(time.time()) - 20 + 0.1
