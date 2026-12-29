@@ -1436,11 +1436,12 @@ class Kanban:
         Core has no Stop-descendants call, so each one is parked with upstream calls
         (``_park_started``). Idempotent: a task already carrying this Stop, or one a
         human explicitly resumed or finished after ``after``, is left alone, and
-        nothing is swept once the stopped task itself was resumed.
+        nothing is swept once a person resumed the stopped task itself (its completion
+        does not end the sweep: what it started can still run).
         Only this board is visible; tasks started on another board are not.
         """
         stopped, left, seen, pending = [], [], {task_id}, [task_id]
-        if self._resumed_since(self.history(task_id, 0), reason, after):
+        if self._resumed_since(self.history(task_id, 0), reason, after, kinds=("unblocked",)):
             return stopped, left
         while pending:
             creator = pending.pop(0)
@@ -1469,11 +1470,11 @@ class Kanban:
                     left.append(child)
         return stopped, left
 
-    def _resumed_since(self, events: list, reason: str, after: float) -> bool:
+    def _resumed_since(self, events: list, reason: str, after: float, *, kinds: tuple = STOP_SUPERSEDERS) -> bool:
         """A resume or completion after the click supersedes a Stop. Not one: a park's own timer
         waking it, or this Stop's unpark of scheduled work (it follows the Stop's comment)."""
         author = comment_author(reason)
-        return any(event.kind in STOP_SUPERSEDERS and event.created_at > after
+        return any(event.kind in kinds and event.created_at > after
                    and not (event.payload or {}).get("automatic")
                    and not (index and events[index - 1].kind == "commented"
                             and (events[index - 1].payload or {}).get("author") == author)
@@ -3429,22 +3430,23 @@ class Bridge:
                 raise
             if stopped:
                 break
-        if not stopped:
-            self.store.native_intent_settle(key, {"state": "reconcile", "stopped": False})
-            waiting = STOP_REFUSED_WHILE.get(adapter.require_task(task.id).status)
-            self._decline(issue_id, session_id, (
-                f"Not stopped yet: this work is {waiting}, and it can't be stopped while it waits. "
-                "Stop is tried again for up to a day, and stops it once it can." if waiting else
-                "Stop is not confirmed yet: the work kept changing. It will be retried."), activity_id=activity_id)
-            return diag.because("unverified")
+        # What this task started is stopped even while the task itself can't be yet.
         started, left = adapter.stop_started(task.id, reason, after=stamp / 1000)
         started = list((prior or {}).get("started_stopped") or []) + started
-        self.store.native_intent_settle(key, {"state": "reconcile" if left else "applied", "stopped": True,
-                                             "started_stopped": started})
+        self.store.native_intent_settle(key, {"state": "applied" if stopped and not left else "reconcile",
+                                             "stopped": stopped, "started_stopped": started})
         extra = f" Also stopped {len(started)} task(s) it had started." if started else ""
         if left:
             extra += (f" Not stopped yet: {', '.join(self._task_name(adapter, item) for item in left)}. "
                       "Stop is tried again for up to a day.")
+        if not stopped:
+            waiting = STOP_REFUSED_WHILE.get(adapter.require_task(task.id).status)
+            self._decline(issue_id, session_id, (
+                f"Not stopped yet: this work is {waiting}, and it can't be stopped while it waits. "
+                "Stop is tried again for up to a day, and stops it once it can." if waiting else
+                "Stop is not confirmed yet: the work kept changing. It will be retried.") + extra,
+                activity_id=activity_id)
+            return diag.because("unverified")
         self._decline(issue_id, session_id, STOPPED_NOTICE + extra, activity_id=activity_id)
         return diag.because("unverified") if left else diag.because("-", True)
 

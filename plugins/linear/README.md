@@ -15,7 +15,9 @@ API is required.
 A Stop also reaches the unfinished tasks the stopped task started. Running and ready ones are
 blocked; `todo` ones are parked with `schedule_task` (no deadline, so only an unblock runs them);
 ones waiting for review are claimed and blocked, so an unblock returns them to review. Any that
-cannot be stopped yet is named in the notice, and the Stop is retried for up to a day. The plugin is off in the bare image; the starter overlay
+cannot be stopped yet is named in the notice, and the Stop is retried for up to a day.
+
+The plugin is off in the bare image; the starter overlay
 (`examples/overlay-repo/`) turns it on when the agent's Linear token file is set.
 
 ## Tools

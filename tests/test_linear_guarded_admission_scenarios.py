@@ -596,6 +596,57 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         self.assertEqual(self.board.get(queued["todo"]).status, "scheduled")
         self.assertNotIn("Not stopped yet", self.pending_contents()[-1]["body"])
 
+    PARKED = {"ready": "blocked", "todo": "scheduled", "scheduled": "blocked",
+              "timed": "blocked", "waiting": "scheduled", "review": "blocked"}
+
+    def test_linear_stop_sweeps_started_tasks_when_the_stopped_task_completed_after_the_click(self):
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        _, queued = self.queued_tasks(task_id)
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.complete_task(conn, task_id, result="done"))
+        with self.stock_block():
+            self.assertTrue(self.bridge.handle_webhook(self.fixture.event("prompted", signal="stop", stamp=stamp + 5)))
+        self.assertEqual({name: self.board.get(tid).status for name, tid in queued.items()}, self.PARKED)
+        self.assertIn("Also stopped 6 task(s)", self.pending_contents()[-1]["body"])
+
+    def check_stop_on_a_waiting_task(self, task_id, stamp, status, words, finish):
+        """The task itself can't be stopped yet; what it started is, and the retry reports it once it can."""
+        _, queued = self.queued_tasks(task_id)
+        event = self.fixture.event("prompted", signal="stop", stamp=stamp + 5)
+        with self.stock_block():
+            self.assertFalse(self.bridge.handle_webhook(event))
+        self.assertEqual(self.board.get(task_id).status, status)
+        self.assertEqual({name: self.board.get(tid).status for name, tid in queued.items()}, self.PARKED)
+        body = self.pending_contents()[-1]["body"]
+        self.assertIn(f"Not stopped yet: this work is {words}", body)
+        self.assertIn("Also stopped 6 task(s)", body)
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.complete_task(conn, finish, result="done"))
+        with self.stock_block():
+            self.assertTrue(self.fixture.make_bridge().handle_webhook(event))
+        body = self.pending_contents()[-1]["body"]
+        self.assertIn("Also stopped 6 task(s)", body)
+        self.assertNotIn("Not stopped yet", body)
+        self.assertIn(self.board.get(task_id).status, ("blocked", "done"))
+
+    def test_linear_stop_on_a_task_in_review_stops_what_it_started(self):
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.request_review(conn, task_id, summary="check it", reviewer="default"))
+        self.check_stop_on_a_waiting_task(task_id, stamp, "review", "waiting for review", finish=task_id)
+
+    def test_linear_stop_on_a_todo_task_stops_what_it_started(self):
+        stamp = int(time.time()) - 20 + 0.1
+        with patch("time.time", return_value=stamp + 0.5):
+            self.bridge.handle_webhook(self.fixture.event(stamp=stamp))
+        task_id = self.store.get(scenarios.ISSUE)["task_id"]
+        with self.board.conn() as conn:
+            gate = scenarios.kb.create_task(conn, title="a dependency", assignee="default")
+            self.assertTrue(scenarios.kb.link_tasks(conn, gate, task_id))
+        self.check_stop_on_a_waiting_task(task_id, stamp, "todo", "waiting for another task", finish=gate)
+
     def test_pending_stop_leaves_started_tasks_alone_once_the_stopped_task_resumed(self):
         stamp = int(time.time()) - 20 + 0.1
         task_id = self.claimed_assignment(stamp)
