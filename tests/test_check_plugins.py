@@ -44,6 +44,18 @@ class ListTests(unittest.TestCase):
                      lists(new=["x.one"]), lists(copied=["plugins/a"])):
             self.assertEqual(len(check.growth(base, head)), 1, head)
 
+    def test_sdk_gap_allows_only_the_named_hook(self):
+        base = lists(old=["plugins/a"])
+        self.assertEqual(len(check.growth(base, {**base, "sdk_gap": {"plugins/a": "why"}})), 1)
+        with tempfile.TemporaryDirectory() as root:
+            def problems(body):
+                Path(root, "__init__.py").write_text("def register(ctx):\n" + body)
+                return check.sdk_gap_problems(Path(root))
+            self.assertEqual(problems("    ctx.register_platform_handler('slack', print)\n"), [])
+            for body in ("    ctx.register_hook('on_session_start', print)\n", "    helper(ctx)\n",
+                         "    ctx.register_platform_handler('slack', print)\n    other = ctx\n"):
+                self.assertEqual(len(problems(body)), 1, body)
+
     def test_base_revision_is_compared(self):
         with tempfile.TemporaryDirectory() as root:
             def git(*args):
@@ -67,6 +79,7 @@ class ListTests(unittest.TestCase):
 
     def test_every_listed_folder_has_a_reason(self):
         ours = json.loads((ROOT / check.LISTS).read_text())
+        self.assertTrue(all(ours["sdk_gap"].values()))
         self.assertTrue(all(ours["old_style"].values()) and all(e["why"] for e in ours["imports"].values()))
         self.assertTrue(all(source.startswith("https://") for source in ours["copied"].values()))
 

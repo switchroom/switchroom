@@ -216,6 +216,7 @@ Coding agents should start at [`AGENTS.md`](AGENTS.md). Product scope is [`refer
 - [`recipes/`](recipes/) — opt-in Compose recipes: gated A2A, reviewed artifact publishing ([acceptance run](docs/opt-in-recipes-acceptance.md))
 - [`plugins/kanban-worker-priority/`](plugins/kanban-worker-priority/) — optional renice of Kanban workers via `on_kanban_worker_spawned`
 - [`plugins/readonly-source/`](plugins/readonly-source/) — optional allowlisted read-only snapshot tools
+- [`plugins/slack-thread-root/`](plugins/slack-thread-root/README.md) — optional: do not answer an old Slack thread again after a restart
 - [`plugins/onepassword-connect/`](plugins/onepassword-connect/) — optional headless browser-vault login source for profiles whose 1Password is a Connect server
 - [`scripts/tooling-policy-hook`](scripts/tooling-policy-hook) — optional overlay install-policy hook
 - [`SECURITY.md`](SECURITY.md) — vulnerability reporting and public boundary

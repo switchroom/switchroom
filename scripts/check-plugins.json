@@ -9,6 +9,9 @@
     "plugins/linear": "Stays on the native plugin API.",
     "plugins/onepassword-connect": "hermes_sdk has no login-backend route, so it stays on the native plugin API."
   },
+  "sdk_gap": {
+    "plugins/slack-thread-root": "hermes_sdk has no hook that sees Slack's events before Hermes handles them."
+  },
   "imports": {
     "plugins/camoufox-desktop": {
       "why": "hermes_sdk has no equivalent; see pull request 796.",

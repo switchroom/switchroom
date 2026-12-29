@@ -11,12 +11,15 @@ checkout, never an installed Hermes: there a mounted plugin counts as shipped wi
 check-plugins.json:
   copied     other people's code, with its source. Not checked here.
   old_style  our plugins that may still use register(ctx). A converted plugin still named passes.
+  sdk_gap    our plugins that need a Hermes hook hermes_sdk does not offer. Their register(ctx) may
+             use only the calls in SDK_GAP_CALLS, so the list cannot carry anything else.
   imports    Hermes names a plugin may use although Hermes does not promise to keep them
              (or, on the SDK, although they are not in hermes_sdk). Unused names never fail.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -27,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LISTS = "scripts/check-plugins.json"
+SDK_GAP_CALLS = frozenset({"register_platform_handler"})
 NOT_SDK = re.compile(r"\S+:\d+ (\S+): only public hermes_sdk imports are allowed")
 
 
@@ -46,12 +50,29 @@ def growth(base: dict, head: dict) -> list[str]:
                 for name in sorted(set(head["old_style"]) - set(base["old_style"]))]
     problems += [f"{name}: is our own plugin, so it cannot move to copied"
                  for name in sorted(set(head["copied"]) & set(base["old_style"]))]
+    problems += [f"{name}: is in old_style, so it cannot move to sdk_gap"
+                 for name in sorted(set(head.get("sdk_gap", {})) & set(base["old_style"]))]
     for name, entry in sorted(head["imports"].items()):
         # A count, so that a name Hermes moves can be replaced by its new one.
         before = len(base["imports"].get(name, {"names": []})["names"])
         if len(entry["names"]) > before:
             problems.append(f"{name}: imports may only shrink, {before} -> {len(entry['names'])}")
     return problems
+
+
+def sdk_gap_problems(directory: Path) -> list[str]:
+    """``register(ctx)`` of an sdk_gap plugin: only ``ctx.<call in SDK_GAP_CALLS>(...)``, ctx never passed on."""
+    tree = ast.parse((directory / "__init__.py").read_text(encoding="utf-8"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "register"]
+    if len(functions) != 1 or len(functions[0].args.args) != 1:
+        return ["an sdk_gap plugin needs one top-level register(ctx)"]
+    ctx = functions[0].args.args[0].arg
+    allowed = {id(n.func.value) for n in ast.walk(functions[0])
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in SDK_GAP_CALLS}
+    other = [n.lineno for n in ast.walk(functions[0])
+             if isinstance(n, ast.Name) and n.id == ctx and id(n) not in allowed]
+    return [f"__init__.py:{line} an sdk_gap register(ctx) may only call {', '.join(sorted(SDK_GAP_CALLS))}"
+            for line in other]
 
 
 def inspect(directory: str) -> None:
@@ -97,7 +118,7 @@ def run_child(directory: Path, agent: Path) -> dict:
 def judge(name: str, found: dict, lists: dict) -> list[str]:
     allowed = set(lists["imports"].get(name, {"names": []})["names"])
     problems = list(found["errors"])
-    if not found["sdk"] and name not in lists["old_style"]:
+    if not found["sdk"] and name not in lists["old_style"] and name not in lists.get("sdk_gap", {}):
         problems.append("a new plugin must be built on hermes_sdk (export plugin = Plugin(), no register(ctx))")
     problems += [f"new Hermes import outside {'hermes_sdk' if found['sdk'] else 'its public plugin API'}: {target}"
                  for target in found["names"] if target not in allowed]
@@ -133,6 +154,8 @@ def main() -> int:
             results = list(pool.map(lambda name: run_child(args.root.resolve() / name, agent), names))
         for name, found in zip(names, results):
             problems = judge(name, found, lists)
+            if name in lists.get("sdk_gap", {}):
+                problems += sdk_gap_problems(args.root / name)
             failed |= bool(problems)
             kept = f", {len(found['names'])} kept Hermes import(s): {', '.join(found['names'])}" if found["names"] else ""
             print(f"{'FAIL' if problems else 'ok  '}  {name} ({'hermes_sdk' if found['sdk'] else 'old style'}{kept})")
