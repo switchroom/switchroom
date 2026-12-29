@@ -245,8 +245,8 @@ RUN test -f /opt/hermes/plugins/web/perplexity/provider.py
 ARG CLAUDE_CODE_VERSION=2.1.357
 ARG CLAUDE_AGENT_ACP_VERSION=0.120.1
 ARG CODEX_VERSION=0.180.0
-ARG GROK_VERSION=1.0.116
-# Grok 1.0.116+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
+ARG GROK_VERSION=1.0.122
+# Grok 1.0.122+ fills $GROK_HOME/bin only for a global install, so its postinstall is told it is one.
 COPY package.json package-lock.json /opt/coding-clis/
 RUN npm ci --omit=dev --prefix /opt/coding-clis --ignore-scripts --no-audit --no-fund \
     && node /opt/coding-clis/node_modules/@anthropic-ai/claude-code/install.cjs \
