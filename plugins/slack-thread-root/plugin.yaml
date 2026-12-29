@@ -1,0 +1,6 @@
+name: slack-thread-root
+kind: standalone
+version: 0.1.0
+description: "Do not answer an old Slack thread again when Slack re-sends its first message after a restart. A real edit of that message is still answered."
+author: Hermes Fleet Contributors
+requires_hermes: ">=1.1.0"
