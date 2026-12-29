@@ -89,6 +89,32 @@ class ScopeEffectScenarios(unittest.TestCase):
         self.assertEqual(self.board.get(task_id).status, "ready")
         self.assertEqual([(event.id, event.kind) for event in self.board.history(task_id, 0)], before)
 
+    def check_refused_stop(self, status, words):
+        _, task_id = self.fixture.existing()
+        self.fixture.assign()
+        with self.board.conn() as conn, native.kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))
+        # Upstream's block_task answers False for work that is queued behind something.
+        with patch.object(self.board, "stop", return_value=False), \
+                patch.object(self.bridge.store, "enqueue", wraps=self.bridge.store.enqueue) as sent:
+            self.bridge.handle_webhook(self.fixture.fixture.event("prompted", signal="stop", stamp=time.time() + 5))
+        said = " ".join(call.args[1]["content"]["body"] for call in sent.call_args_list if call.args[0] == "activity")
+        self.assertIn(words, said)
+        self.assertEqual("kept changing" in said, status == "ready")
+        self.assertEqual(self.board.get(task_id).status, status)
+
+    def test_refused_stop_of_work_waiting_for_another_says_so(self):
+        self.check_refused_stop("todo", "waiting for another task")
+
+    def test_refused_stop_of_work_waiting_for_review_says_so(self):
+        self.check_refused_stop("review", "waiting for review")
+
+    def test_refused_stop_of_scheduled_work_says_so(self):
+        self.check_refused_stop("scheduled", "waiting to be resumed")
+
+    def test_refused_stop_of_changing_work_keeps_its_message(self):
+        self.check_refused_stop("ready", "kept changing")
+
     def test_final_native_subscription_read_holds_repurposed_task_without_erasing_binding(self):
         _, task_id = self.fixture.existing()
         subscribe = self.board.subscribe

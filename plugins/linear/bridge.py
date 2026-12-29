@@ -139,6 +139,9 @@ def ingress_due(gap: int, step: int = 900) -> str:
 DELIVERY_ERROR_TRIES = 3
 # Only an explicit human resume or a finish after a Stop click supersedes it.
 STOP_SUPERSEDERS = ("unblocked", "completed", "archived")
+# Statuses Hermes can refuse to block, in the words a person reads.
+STOP_REFUSED_WHILE = {"todo": "waiting for another task", "review": "waiting for review",
+                      "scheduled": "waiting to be resumed"}
 OWN = "linear:"  # reason prefix on blocks this plugin makes, so their events are not echoed back
 def stable_uuid4(*parts: str) -> str:
     """A repeatable client ID in the UUIDv4 form Linear requires (it rejects v5)."""
@@ -3391,7 +3394,11 @@ class Bridge:
                 break
         if not stopped:
             self.store.native_intent_settle(key, {"state": "reconcile", "stopped": False})
-            self._decline(issue_id, session_id, "Stop is not confirmed yet: the work kept changing. It will be retried.", activity_id=activity_id)
+            waiting = STOP_REFUSED_WHILE.get(adapter.require_task(task.id).status)
+            self._decline(issue_id, session_id, (
+                f"Not stopped yet: this work is {waiting}, and it can't be stopped while it waits. "
+                "Stop is tried again for up to a day, and stops it once it can." if waiting else
+                "Stop is not confirmed yet: the work kept changing. It will be retried."), activity_id=activity_id)
             return diag.because("unverified")
         started = adapter.stop_started(task.id, reason, after=stamp / 1000)
         self.store.native_intent_settle(key, {"state": "applied", "stopped": True, "started_stopped": started})
