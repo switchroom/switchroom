@@ -10,7 +10,12 @@ Assignments, chat starts, Stop and wait resumes use only upstream Kanban calls
 (`create_task(idempotency_key=...)`, `block_task(expected_run_id=...)`, plain `unblock_task`),
 so a pure-upstream core starts work instead of parking it. No fork-only control keyword is used.
 No fork-specific invocation context, lifecycle controller, approval reservation or chat recovery
-API is required. The plugin is off in the bare image; the starter overlay
+API is required.
+
+A Stop also reaches the unfinished tasks the stopped task started. Running and ready ones are
+blocked; `todo` ones are parked with `schedule_task` (no deadline, so only an unblock runs them);
+ones waiting for review are claimed and blocked, so an unblock returns them to review. Any that
+cannot be stopped yet is named in the notice, and the Stop is retried for up to a day. The plugin is off in the bare image; the starter overlay
 (`examples/overlay-repo/`) turns it on when the agent's Linear token file is set.
 
 ## Tools

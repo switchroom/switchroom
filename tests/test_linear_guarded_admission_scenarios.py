@@ -527,5 +527,87 @@ class GuardedAdmissionScenarios(unittest.TestCase):
         self.assertEqual([self.board.get(tid).status for tid in (task_id, child, grandchild)], ["blocked"] * 3)
 
 
+    def stock_block(self):
+        """Upstream's ``block_task``: it takes running and ready work only (and a blocked card in place)."""
+        block = scenarios.kb.block_task
+
+        def stock(conn, task_id, **kwargs):
+            task = scenarios.kb.get_task(conn, task_id)
+            if task and task.status in ("todo", "scheduled", "review"):
+                return False
+            return block(conn, task_id, **kwargs)
+        return patch.object(scenarios.kb, "block_task", side_effect=stock)
+
+    def queued_tasks(self, task_id):
+        """Tasks the stopped one started that are not running yet, in every state work can queue in."""
+        kb = scenarios.kb
+        with self.board.conn() as conn:
+            gate = kb.create_task(conn, title="someone else's task", assignee="default")
+            def started(title, **kwargs):
+                return kb.create_task(conn, title=title, assignee="default", creator_task_id=task_id, **kwargs)
+            queued = {"ready": started("ready"), "todo": started("todo", parents=(gate,)),
+                      "scheduled": started("scheduled"), "timed": started("timed"),
+                      "waiting": started("waiting"), "review": started("review")}
+            self.assertTrue(kb.schedule_task(conn, queued["scheduled"], reason="later"))
+            self.assertTrue(kb.schedule_task(conn, queued["timed"], reason="later", until="2999-01-01T00:00:00Z"))
+            self.assertTrue(kb.schedule_task(conn, queued["waiting"], reason="later", until="2999-01-01T00:00:00Z"))
+            kb.link_tasks(conn, gate, queued["waiting"])
+            self.assertTrue(kb.request_review(conn, queued["review"], summary="check it", reviewer="default"))
+        return gate, queued
+
+    def test_linear_stop_reaches_queued_started_tasks_with_stock_block(self):
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        gate, queued = self.queued_tasks(task_id)
+        event = self.fixture.event("prompted", signal="stop", stamp=stamp + 5)
+        status = lambda name: self.board.get(queued[name]).status
+        with self.stock_block():
+            self.assertTrue(self.bridge.handle_webhook(event))
+        self.assertEqual({name: status(name) for name in queued},
+                         {"ready": "blocked", "todo": "scheduled", "scheduled": "blocked",
+                          "timed": "blocked", "waiting": "scheduled", "review": "blocked"})
+        self.assertIn("Also stopped 6 task(s)", self.pending_contents()[-1]["body"])
+        # Nothing the board does by itself lets any of them run.
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.complete_task(conn, gate, result="done"))
+            scenarios.kb.recompute_ready(conn)
+        self.assertNotIn("ready", {status(name) for name in queued})
+        # An unblock resumes each, a review back into review, and redelivery never re-stops it.
+        with self.board.conn() as conn:
+            for name in queued:
+                self.assertTrue(scenarios.kb.unblock_task(conn, queued[name]), name)
+        with self.stock_block():
+            self.assertTrue(self.fixture.make_bridge().handle_webhook(event))
+        self.assertEqual({name: status(name) for name in queued},
+                         {name: "review" if name == "review" else "ready" for name in queued})
+
+    def test_linear_stop_names_a_started_task_it_could_not_stop_and_retries(self):
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        gate, queued = self.queued_tasks(task_id)
+        event = self.fixture.event("prompted", signal="stop", stamp=stamp + 5)
+        with self.stock_block(), patch.object(scenarios.kb, "schedule_task", return_value=False):
+            self.assertFalse(self.bridge.handle_webhook(event))
+        body = self.pending_contents()[-1]["body"]
+        self.assertIn(f"Not stopped yet: \u201ctodo\u201d ({queued['todo']})", body)
+        self.assertEqual(self.board.get(queued["todo"]).status, "todo")
+        with self.stock_block():
+            self.assertTrue(self.fixture.make_bridge().handle_webhook(event))
+        self.assertEqual(self.board.get(queued["todo"]).status, "scheduled")
+        self.assertNotIn("Not stopped yet", self.pending_contents()[-1]["body"])
+
+    def test_pending_stop_leaves_started_tasks_alone_once_the_stopped_task_resumed(self):
+        stamp = int(time.time()) - 20 + 0.1
+        task_id = self.claimed_assignment(stamp)
+        _, queued = self.queued_tasks(task_id)
+        event = self.fixture.event("prompted", signal="stop", stamp=stamp + 5)
+        with self.stock_block(), patch.object(scenarios.kb, "schedule_task", return_value=False):
+            self.assertFalse(self.bridge.handle_webhook(event))
+        with self.board.conn() as conn:
+            self.assertTrue(scenarios.kb.unblock_task(conn, task_id))
+        with self.stock_block():
+            self.fixture.make_bridge().handle_webhook(event)
+        self.assertEqual(self.board.get(queued["todo"]).status, "todo")
+
 if __name__ == "__main__":
     unittest.main()

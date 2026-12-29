@@ -1429,16 +1429,19 @@ class Kanban:
                     for event in events)
                 or (any(event.kind == "commented" for event in events) and bool(self.find_comment(task_id, reason, reason))))
 
-    def stop_started(self, task_id: str, reason: str, *, after: float) -> list[str]:
-        """Apply the same native Stop to unfinished tasks this task started, transitively.
+    def stop_started(self, task_id: str, reason: str, *, after: float) -> tuple[list[str], list[str]]:
+        """Apply the same Stop to unfinished tasks this task started, transitively: (stopped, not yet stopped).
 
         Native create records ``creator_task_id`` on the task's ``created`` event;
-        Core has no Stop-descendants call, so each one gets the ordinary
-        upstream ``block_task``. Idempotent: a task already carrying this Stop, or one a
-        human explicitly resumed or finished after ``after``, is left alone.
+        Core has no Stop-descendants call, so each one is parked with upstream calls
+        (``_park_started``). Idempotent: a task already carrying this Stop, or one a
+        human explicitly resumed or finished after ``after``, is left alone, and
+        nothing is swept once the stopped task itself was resumed.
         Only this board is visible; tasks started on another board are not.
         """
-        stopped, seen, pending = [], {task_id}, [task_id]
+        stopped, left, seen, pending = [], [], {task_id}, [task_id]
+        if self._resumed_since(self.history(task_id, 0), reason, after):
+            return stopped, left
         while pending:
             creator = pending.pop(0)
             with self.read_conn() as conn:
@@ -1453,18 +1456,52 @@ class Kanban:
             for child in children:
                 seen.add(child)
                 pending.append(child)
-                for _ in range(3):
+                for _ in range(5):  # a scheduled or just-changed task takes a second step
                     events, task = self.history(child, 0), self.get(child)
                     if (task is None or task.status in ("blocked", "triage", "done", "archived") or
-                            any((event.payload or {}).get("reason") == reason or
-                                (event.kind in STOP_SUPERSEDERS and event.created_at > after) for event in events)):
+                            any((event.payload or {}).get("reason") == reason for event in events) or
+                            self._resumed_since(events, reason, after)):
                         break
-                    with self.conn() as conn:
-                        if self.kb.block_task(conn, child, reason=reason, kind="needs_input",
-                                              expected_run_id=task.current_run_id if task.status == "running" else None):
-                            stopped.append(child)
-                            break
-        return stopped
+                    if self._park_started(task, reason):
+                        stopped.append(child)
+                        break
+                else:
+                    left.append(child)
+        return stopped, left
+
+    def _resumed_since(self, events: list, reason: str, after: float) -> bool:
+        """A resume or completion after the click supersedes a Stop. Not one: a park's own timer
+        waking it, or this Stop's unpark of scheduled work (it follows the Stop's comment)."""
+        author = comment_author(reason)
+        return any(event.kind in STOP_SUPERSEDERS and event.created_at > after
+                   and not (event.payload or {}).get("automatic")
+                   and not (index and events[index - 1].kind == "commented"
+                            and (events[index - 1].payload or {}).get("author") == author)
+                   for index, event in enumerate(events))
+
+    def _park_started(self, task, reason: str) -> bool:
+        """One step towards stopping a started task with upstream calls; True once it cannot run.
+
+        ``block_task`` only takes running and ready work. Waiting work (``todo``) is parked in
+        ``scheduled`` with no deadline, which only an unblock ends. Waiting for review is claimed
+        and blocked in that run, so an unblock returns it to review. A scheduled park is lifted
+        first (it may carry a timer); the next step parks what that left."""
+        def block(conn, run_id):
+            return self.kb.block_task(conn, task.id, reason=reason, kind="needs_input", expected_run_id=run_id)
+
+        if task.status == "scheduled":
+            self.comment(task.id, reason, marker=reason)  # marks the unblock below as this Stop's own
+        with self.conn() as conn:
+            if task.status in ("running", "ready"):
+                return block(conn, task.current_run_id if task.status == "running" else None)
+            if task.status == "todo":
+                return self.kb.schedule_task(conn, task.id, reason=reason)
+            if task.status == "review":
+                claimed = self.kb.claim_review_task(conn, task.id)
+                return bool(claimed) and block(conn, claimed.current_run_id)
+            if task.status == "scheduled":
+                self.unblock(conn, task.id)
+        return False
 
     def comment(self, task_id: str, body: str, *, marker: str = "", issue: dict | None = None,
                 paused_event_id: int | None = None, author: str = "") -> int:
@@ -3400,11 +3437,21 @@ class Bridge:
                 "Stop is tried again for up to a day, and stops it once it can." if waiting else
                 "Stop is not confirmed yet: the work kept changing. It will be retried."), activity_id=activity_id)
             return diag.because("unverified")
-        started = adapter.stop_started(task.id, reason, after=stamp / 1000)
-        self.store.native_intent_settle(key, {"state": "applied", "stopped": True, "started_stopped": started})
+        started, left = adapter.stop_started(task.id, reason, after=stamp / 1000)
+        started = list((prior or {}).get("started_stopped") or []) + started
+        self.store.native_intent_settle(key, {"state": "reconcile" if left else "applied", "stopped": True,
+                                             "started_stopped": started})
         extra = f" Also stopped {len(started)} task(s) it had started." if started else ""
+        if left:
+            extra += (f" Not stopped yet: {', '.join(self._task_name(adapter, item) for item in left)}. "
+                      "Stop is tried again for up to a day.")
         self._decline(issue_id, session_id, STOPPED_NOTICE + extra, activity_id=activity_id)
-        return diag.because("-", True)
+        return diag.because("unverified") if left else diag.because("-", True)
+
+    def _task_name(self, adapter, task_id: str) -> str:
+        """A started task as a person knows it. A title that would get the whole notice withheld is left out."""
+        title = " ".join((adapter.require_task(task_id).title or "").split())[:80]
+        return task_id if not title or _INTERNAL_WORDS.search(title) else f"\u201c{title}\u201d ({task_id})"
     def _pump_quiescent(self, row: dict, boards: dict) -> bool:
         """A finished, fully reported binding with no newer native event has nothing to pump.
 
