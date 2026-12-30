@@ -40,7 +40,7 @@
       {
         "id": "checkpoint-timeout",
         "file": "release/camofox-browser/checkpoint-timeout.patch",
-        "description": "Set the persistence plugin's checkpointTimeoutMs to 10 s. camofox-browser 1.20.0 limits a login save itself, but its 30 s default is the whole tab-create budget.",
+        "description": "Set the persistence plugin's checkpointTimeoutMs to 10 s. camofox-browser 1.20.0 limits a login save itself, but its 30 s default is the whole tab-create budget. Set the session teardown hook limit to 15 s for the same reason (35 s upstream): saves queue per user, and a tab create waits for the teardown.",
         "upstream_issue": "https://github.com/jo-inc/camofox-browser/issues/15584"
       }
     ]

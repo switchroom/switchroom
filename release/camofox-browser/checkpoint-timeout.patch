@@ -10,3 +10,15 @@ diff --git a/camofox.config.json b/camofox.config.json
      "vnc": { "enabled": false, "resolution": "1920x1080" },
      "evaluate-jobs": { "enabled": false }
    }
+diff --git a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -682,7 +682,7 @@ const PAGE_FORCE_CLOSE_TIMEOUT_MS = 1000;
+ // awaits any in-flight teardown for a user, so an unbounded close could wedge
+ // every future request for that user. 10s comfortably exceeds a healthy close.
+ const CONTEXT_CLOSE_TIMEOUT_MS = 10000;
+-const SESSION_DESTROYING_TIMEOUT_MS = 35000;
++const SESSION_DESTROYING_TIMEOUT_MS = 15000;
+ const NAVIGATE_TIMEOUT_MS = CONFIG.navigateTimeoutMs;
+ const BUILDREFS_TIMEOUT_MS = CONFIG.buildrefsTimeoutMs;
+ const NATIVE_MEM_RESTART_THRESHOLD_MB = CONFIG.nativeMemRestartThresholdMb;

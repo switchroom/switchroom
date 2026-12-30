@@ -84,7 +84,10 @@ on a test profile the old stack then read the same file again and was still sign
   below. A `kill -9`, an out-of-memory kill or a Bot Desktop stop (the browser dies with its
   display) loses changes since the last checkpoint.
 - A save that stalls is abandoned after 10 s (`checkpoint-timeout.patch` sets camofox-browser's own
-  limit, 30 s by default): the last good file stays, and the next request gets a fresh session from it. Changes made since that file are lost. Playwright
+  limit, 30 s by default), and the hooks that run when a session closes after 15 s (35 s by default):
+  the last good file stays, and the next request gets a fresh session from it. Changes made since
+  that file are lost. A saved site whose local storage cannot be restored is dropped from the session
+  (its cookies stay), so the next save no longer has that site's local storage. Playwright
   below 1.64 can stall like this on a site with a service worker
   ([jo-inc/camofox-browser#15584](https://github.com/jo-inc/camofox-browser/issues/15584)), and the
   `camoucat` package holds it below 1.63, so such a site can keep a session's later logins unsaved.

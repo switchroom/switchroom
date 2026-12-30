@@ -52,6 +52,9 @@ class LockTests(unittest.TestCase):
         added = [line for line in text.splitlines() if line.startswith("+") and not line.startswith("+++")]
         values = re.findall(r'"checkpointTimeoutMs": (\d+)', "\n".join(added))
         self.assertEqual(values, ["10000"])
+        # A tab create waits for an in-flight teardown, and queued saves add up, so the hooks are capped too.
+        teardown = re.findall(r"SESSION_DESTROYING_TIMEOUT_MS = (\d+)", "\n".join(added))
+        self.assertEqual(teardown, ["15000"])
 
     def test_no_fingerprint_model_is_fetched(self):
         self.assertNotIn("fingerprint_model", LOCK["camofox_browser"])
