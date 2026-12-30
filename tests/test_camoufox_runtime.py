@@ -26,7 +26,7 @@ REAL_NODE = shutil.which("node")
 class LockTests(unittest.TestCase):
     def test_camoufox_is_the_attested_latest_stable_build(self):
         c = LOCK["camoufox"]
-        self.assertEqual((c["version"], c["build"]), ("159.0", "beta.48"))
+        self.assertEqual((c["version"], c["build"]), ("159.0", "beta.54"))
         self.assertEqual(c["tag"], f"v{c['version']}-{c['build']}")
         self.assertEqual(c["asset"], f"camoucat-{c['version']}-{c['build']}-lin.x86_64.zip")
         self.assertRegex(c["sha256"], r"^[0-9a-f]{64}$")
@@ -38,46 +38,47 @@ class LockTests(unittest.TestCase):
 
     def test_camofox_browser_is_the_integrity_pinned_npm_tarball(self):
         s = LOCK["camofox_browser"]
-        self.assertEqual((s["package"], s["version"]), ("@askjo/camofox-browser", "1.19.0"))
+        self.assertEqual((s["package"], s["version"]), ("@askjo/camofox-browser", "1.20.0"))
         self.assertTrue(s["tarball"].startswith("https://registry.npmjs.org/@askjo/camofox-browser/-/"))
         self.assertRegex(s["integrity"], r"^sha512-[A-Za-z0-9+/]{86}==$")
-        patch, stable, bounded = s["patches"]
-        self.assertEqual(patch["id"], "official-camoufox")
-        self.assertEqual(stable["id"], "stable-fingerprint")
-        self.assertTrue((ROOT / stable["file"]).is_file())
-        self.assertEqual(bounded["id"], "bounded-checkpoint")
-        self.assertTrue((ROOT / bounded["file"]).is_file())
-        self.assertTrue((ROOT / patch["file"]).is_file())
-        # The same change, offered upstream (docs/camoufox.md): drop the patch once a release has it.
-        self.assertEqual(patch["upstream"], "https://github.com/jo-inc/camofox-browser/pull/15715")
+        patch, stable, checkpoint = s["patches"]
+        self.assertEqual([p["id"] for p in s["patches"]], ["official-camoufox", "stable-fingerprint", "checkpoint-timeout"])
+        for entry in (patch, stable, checkpoint):
+            self.assertTrue((ROOT / entry["file"]).is_file())
         self.assertEqual(patch["upstream_issue"], "https://github.com/jo-inc/camofox-browser/issues/15333")
 
-    def test_fingerprint_model_is_baked_from_the_fpgen_pin(self):
-        m = LOCK["camofox_browser"]["fingerprint_model"]
+    def test_checkpoint_timeout_stays_under_the_tab_create_budget(self):
+        text = (ROOT / "release" / "camofox-browser" / "checkpoint-timeout.patch").read_text(encoding="utf-8")
+        added = [line for line in text.splitlines() if line.startswith("+") and not line.startswith("+++")]
+        values = re.findall(r'"checkpointTimeoutMs": (\d+)', "\n".join(added))
+        self.assertEqual(values, ["10000"])
+
+    def test_no_fingerprint_model_is_fetched(self):
+        self.assertNotIn("fingerprint_model", LOCK["camofox_browser"])
         lock = json.loads((ROOT / LOCK["camofox_browser"]["npm_lock"]).read_text(encoding="utf-8"))
-        self.assertEqual(lock["packages"]["node_modules/fpgen-js"]["version"], m["package_version"])
-        self.assertRegex(m["sha256"], r"^[0-9a-f]{64}$")
-        self.assertTrue(m["url"].startswith("https://github.com/scrapfly/fingerprint-generator/releases/download/"))
-        self.assertEqual(m["install_dir"], "/opt/camofox-browser/fpgen")
-        for token in ("m.MODEL_PIN.sha256 !== sha", "await m.ensureModel({ dir: process.env.CAMOUFOX_FPGEN_DATA })",
-                      "CAMOUFOX_FPGEN_DATA=/opt/camofox-browser/fpgen"):
-            with self.subTest(token=token):
-                self.assertIn(token, DOCKERFILE)
-        self.assertIn("export CAMOUFOX_FPGEN_DATA=${CAMOUFOX_FPGEN_DATA:-/opt/camofox-browser/fpgen}", SERVICE)
+        self.assertNotIn("node_modules/fpgen-js", lock["packages"])
+        self.assertIn("node_modules/browserforge-js", lock["packages"])
+        self.assertNotIn("FPGEN", DOCKERFILE)
+        self.assertNotIn("FPGEN", SERVICE)
 
     def test_npm_lock_resolves_the_official_package_only(self):
         lock = json.loads((ROOT / LOCK["camofox_browser"]["npm_lock"]).read_text(encoding="utf-8"))
         packages = lock["packages"]
-        self.assertEqual(packages[""]["version"], "1.19.0")
-        self.assertEqual(packages[""]["dependencies"]["camoucat"], "0.5.12")
+        self.assertEqual(packages[""]["version"], "1.20.0")
+        self.assertEqual(packages[""]["dependencies"]["camoucat"], "0.5.13")
         self.assertNotIn("camoufox-js", packages[""]["dependencies"])
         self.assertNotIn("node_modules/camoufox-js", packages)
         self.assertNotIn("node_modules/camoufox", packages)
-        self.assertEqual(packages["node_modules/camoucat"]["version"], "0.5.12")
-        self.assertEqual(packages["node_modules/camoucore"]["version"], "0.8.3")
+        self.assertEqual(packages["node_modules/camoucat"]["version"], "0.5.13")
+        self.assertEqual(packages["node_modules/camoucore"]["version"], "0.10.0")
         major, minor, _ = (int(p) for p in packages["node_modules/playwright-core"]["version"].split("."))
         self.assertLess((major, minor), (1, 63))
         for name, meta in packages.items():
+            # A dev package's own bundled dependencies (openclaw ships them inside its tarball) carry
+            # no entry of their own: that tarball's integrity covers them, and `npm ci --omit=dev`
+            # never installs them. Anything the image installs must be pinned one by one.
+            if meta.get("inBundle") and meta.get("dev"):
+                continue
             if name and not meta.get("link"):
                 with self.subTest(package=name):
                     self.assertTrue(meta.get("integrity", "").startswith("sha512-"), name)
@@ -87,13 +88,13 @@ class LockTests(unittest.TestCase):
 class PatchTests(unittest.TestCase):
     def test_patch_swaps_camoufox_js_for_the_official_package_and_bumps_the_pin(self):
         files = re.findall(r"^diff -ruN a/(\S+) b/", PATCH, re.M)
-        self.assertEqual(sorted(files), ["lib/camoufox-download.js", "lib/camoufox-executable.js",
-                                         "package.json", "server.js"])
+        self.assertEqual(sorted(files), ["lib/camoufox-download.js", "package.json",
+                                         "postinstall.js", "server.js"])
         added = "\n".join(line for line in PATCH.splitlines() if line.startswith("+") and not line.startswith("+++"))
         self.assertNotIn("camoufox-js", added.replace("camoufox-js@", ""))
         self.assertIn("import { Camoufox, launchOptions, VirtualDisplay } from 'camoucat';", added)
-        self.assertIn("BUNDLED_CAMOUFOX_RELEASE = '159.0-beta.48'", added)
-        self.assertIn('"camoucat": "0.5.12"', added)
+        self.assertIn("BUNDLED_CAMOUFOX_RELEASE = '159.0-beta.54'", added)
+        self.assertIn('"camoucat": "0.5.13"', added)
         self.assertNotRegex(PATCH, r"^(---|\+\+\+) \S+\t", "patch headers must not carry timestamps")
 
 
@@ -244,7 +245,7 @@ class ImageTests(unittest.TestCase):
             "/opt/camoufox/.hermes-fleet-provenance.json", "/usr/share/icons/hicolor/${size}x${size}/apps/camoufox.png",
             "git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch",
             "git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch",
-            "git apply --whitespace=nowarn /tmp/camofox-browser-release/bounded-checkpoint.patch",
+            "git apply --whitespace=nowarn /tmp/camofox-browser-release/checkpoint-timeout.patch",
             "npm ci --omit=dev --ignore-scripts", "test ! -e node_modules/camoufox-js",
             "COPY docker/s6-rc.d/camofox-browser/ /etc/s6-overlay/s6-rc.d/camofox-browser/",
             "COPY docker/s6-rc.d/user/contents.d/camofox-browser",

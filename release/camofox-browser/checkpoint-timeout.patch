@@ -1,0 +1,12 @@
+diff --git a/camofox.config.json b/camofox.config.json
+--- a/camofox.config.json
++++ b/camofox.config.json
+@@ -6,7 +6,7 @@
+   "interactive": { "mode": "off" },
+   "plugins": {
+     "youtube": { "enabled": true },
+-    "persistence": { "enabled": true },
++    "persistence": { "enabled": true, "checkpointTimeoutMs": 10000 },
+     "vnc": { "enabled": false, "resolution": "1920x1080" },
+     "evaluate-jobs": { "enabled": false }
+   }

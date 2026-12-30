@@ -12,17 +12,18 @@ Chromium `browser_exec` stays installed as the backup and for CDP-only work (`cd
 | Piece | Where | Pin |
 | --- | --- | --- |
 | Bot Desktop (Xvnc, Xfce panel and window manager), Chromium, fonts, `en_AU.UTF-8` | apt layer in `Dockerfile` | Debian archive |
-| Camoufox (Camoucat) 159.0-beta.48 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
-| camofox-browser 1.19.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, three downstream patches |
+| Camoufox (Camoucat) 159.0-beta.54 | `/opt/camoufox` | `release/camoufox.lock.json`: asset id, size, sha256; Sigstore build attestation verified at bake time |
+| camofox-browser 1.20.0 | `/opt/camofox-browser` | npm tarball integrity in the lock, `release/camofox-browser/package-lock.json`, three downstream patches |
 | Service `camofox-browser` | s6 longrun, `docker/camofox-browser/service-run` | loopback `127.0.0.1:9377` |
 
-The downstream patch (`release/camofox-browser/official-camoufox.patch`) moves camofox-browser from
-`camoufox-js` (which stops at beta.31) to the maintainers' official `camoucat@0.5.12` npm package (a
-wrapper of `camoucore@0.8.3`) and the browser it is stamped with. The same change lives on the `official-camoufox` branch of the fork
-[mekenthompson/camofox-browser](https://github.com/mekenthompson/camofox-browser) and is offered
-upstream as [jo-inc/camofox-browser#15715](https://github.com/jo-inc/camofox-browser/pull/15715).
-The image installs the published npm release plus this patch (and `stable-fingerprint.patch`, below), not the fork. Once a camofox-browser
-release includes the change, the patch and the Dockerfile steps that apply it go away.
+camofox-browser 1.20.0 uses the maintainers' official `camoufox` npm package, stamped with browser
+158.0.1-beta.41. The downstream patch `release/camofox-browser/official-camoufox.patch` swaps it for
+`camoucat@0.5.13` (the same launcher under its new name, a wrapper of `camoucore@0.10.0`), which is
+stamped with 159.0-beta.54. Once a camofox-browser release uses a 159 launcher, the patch and the
+Dockerfile steps that apply it go away. Our earlier upstream offer
+([jo-inc/camofox-browser#15715](https://github.com/jo-inc/camofox-browser/pull/15715)) was closed
+unmerged. Fingerprints now come from data inside the launcher's dependencies (`browserforge-js`), so
+the image no longer bakes a separate fpgen model.
 
 Debian packages (the desktop, Chromium, fonts, runtime libraries) are not version-pinned: they come
 from the digest-pinned parent's Debian release and are covered by the image scans, like the rest of
@@ -42,6 +43,28 @@ lock file is not enough, because the launcher package changed name. Saved logins
 `browser-fingerprint.json` stay on the profile volume. In a test on a throwaway profile with a local
 site, a profile opened in 159 and then in 158 again was still signed in and had its old identity.
 
+## 159.0-beta.54 and camofox-browser 1.20.0: what changes for a saved identity
+
+The saved `browser-fingerprint.json` is accepted and reused byte for byte, but the new launcher
+(`camoucore` 0.10.0, was 0.8.3) turns it into a different browser. Measured on one 16-core test
+machine with a 1440x900 display, with files written by the old stack:
+
+- Unchanged: user agent, platform, language, time zone, WebGL strings and parameters, audio hash,
+  `navigator.webdriver` false. Cookies and local storage survive.
+- `navigator.hardwareConcurrency`: the old launcher reported the host's cores (16); the new one
+  reports the saved value when that is lower (4 or 8 in the test).
+- Installed-font list: differed for 7 of 8 files.
+- Media device list: differed for some files.
+- Screen and window: the same for saved pixel ratios of 1 and 1.25. A saved ratio of 1.5 or 2 was
+  ignored before and is applied now, so the screen shrinks to 960x600 or 720x450 and the page area
+  to 960x527 or 720x377. In 1,000 fingerprints drawn with the old generator, about 11% had a ratio of
+  1.5 or more. Check an agent with
+  `jq .window.devicePixelRatio <HERMES_HOME>/camofox-browser/browser-fingerprint.json`.
+- The canvas hash differs on every launch, both before and after.
+
+So some sites may ask for a new sign-in. How often is not known. Going back is a revert of this change:
+on a test profile the old stack then read the same file again and was still signed in.
+
 ## The service
 
 - Binds `127.0.0.1` only and requires the per-container access key in
@@ -60,8 +83,8 @@ site, a profile opened in 159 and then in 158 again was still signed in and had 
   (SIGTERM), a session close, the hand-back checkpoint, and the plugin's periodic checkpoint
   below. A `kill -9`, an out-of-memory kill or a Bot Desktop stop (the browser dies with its
   display) loses changes since the last checkpoint.
-- A save that stalls is abandoned after 10 s (`bounded-checkpoint.patch`): the last good file stays,
-  and the next request gets a fresh session from it. Changes made since that file are lost. Playwright
+- A save that stalls is abandoned after 10 s (`checkpoint-timeout.patch` sets camofox-browser's own
+  limit, 30 s by default): the last good file stays, and the next request gets a fresh session from it. Changes made since that file are lost. Playwright
   below 1.64 can stall like this on a site with a service worker
   ([jo-inc/camofox-browser#15584](https://github.com/jo-inc/camofox-browser/issues/15584)), and the
   `camoucat` package holds it below 1.63, so such a site can keep a session's later logins unsaved.
