@@ -2,7 +2,7 @@ diff --git a/lib/stable-fingerprint.js b/lib/stable-fingerprint.js
 new file mode 100644
 --- /dev/null
 +++ b/lib/stable-fingerprint.js
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,253 @@
 +import crypto from 'node:crypto';
 +import fs from 'node:fs';
 +import path from 'node:path';
@@ -186,20 +186,34 @@ new file mode 100644
 +  return chunks.length ? JSON.parse(chunks.join('')) : undefined;
 +}
 +
++// The saved values, and whether this launch may write the file. Only a missing file, or one saved
++// for another fingerprint, is written over. A file that cannot be read or understood is left alone:
++// it may hold the only copy of what an older launcher resolved to.
 +function readResolved(file, fingerprint, log) {
++  const keep = (message, code) => {
++    log('warn', message, { file, code });
++    return { saved: {}, writable: false };
++  };
 +  let raw;
 +  try {
 +    raw = fs.readFileSync(file, 'utf8');
 +  } catch (err) {
-+    if (err?.code !== 'ENOENT') log('warn', 'could not read the saved browser identity', { file, code: err?.code });
-+    return {};
++    if (err?.code === 'ENOENT') return { saved: {}, writable: true };
++    return keep('could not read the saved browser identity; leaving it as it is', err?.code);
 +  }
++  let parsed;
 +  try {
-+    const saved = JSON.parse(raw);
-+    if (saved?.version === RESOLVED_VERSION && saved.fingerprint === digest(fingerprint)) return pickIdentity(saved.config);
++    parsed = JSON.parse(raw);
 +  } catch { /* reported below, without the file's contents */ }
-+  log('warn', 'saved browser identity is unusable or belongs to another fingerprint; resolving it again', { file });
-+  return {};
++  if (parsed?.version === RESOLVED_VERSION && typeof parsed.fingerprint === 'string') {
++    if (parsed.fingerprint !== digest(fingerprint)) {
++      log('warn', 'saved browser identity belongs to another fingerprint; resolving it again', { file });
++      return { saved: {}, writable: true };
++    }
++    const saved = pickIdentity(parsed.config);
++    if (Object.keys(saved).length) return { saved, writable: true };
++  }
++  return keep('saved browser identity is unusable; leaving it as it is');
 +}
 +
 +/**
@@ -215,11 +229,13 @@ new file mode 100644
 +export async function launchOptionsWithIdentity({ file, fingerprint, launch, log = () => {} }) {
 +  if (!file || !fingerprint) return launch({});
 +  const target = resolvedFile(file);
-+  const saved = readResolved(target, fingerprint, log);
++  const { saved, writable } = readResolved(target, fingerprint, log);
 +  let options;
 +  if (Object.keys(saved).length) {
 +    try {
-+      options = await launch({ config: { ...saved } });
++      // A GPU named in config makes the launcher cover the canvas, so every pixel read returns random
++      // data. The saved GPU is the one this browser already showed: canvas_noise false keeps it bare.
++      options = await launch({ config: { ...saved }, ...(saved['webGl:vendor'] ? { canvas_noise: false } : {}) });
 +    } catch (err) {
 +      // For instance a screen that shrank below the saved window. Keep the file for next time.
 +      log('warn', 'the saved browser identity was refused; launching without it', { file: target, error: err?.name });
@@ -228,6 +244,7 @@ new file mode 100644
 +  } else {
 +    options = await launch({});
 +  }
++  if (!writable) return options;
 +  try {
 +    const config = { ...pickIdentity(launchedConfig(options)), ...saved };
 +    if (Object.keys(config).length && JSON.stringify(config) !== JSON.stringify(saved)) {

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import unittest
@@ -622,22 +623,61 @@ console.log(JSON.stringify({ calls, logs, launched: JSON.parse(Object.values(opt
         self.assertEqual(later["launched"], {**self.drawn(1), "navigator.userAgent": "Firefox/2"})
         self.assertNotIn("navigator.userAgent", json.loads(self.resolved.read_text())["config"])
 
-    def test_a_missing_corrupt_partial_or_foreign_file_never_stops_a_launch(self):
+    def test_only_a_missing_or_foreign_file_is_written_over(self):
         self.launch(self.drawn(1))
         good = json.loads(self.resolved.read_text())
-        for label, content in (("corrupt", "{ not json"), ("null", "null"), ("empty", "{}"),
-                               ("other fingerprint", json.dumps({**good, "fingerprint": "0" * 64}))):
+        self.resolved.write_text(json.dumps({**good, "fingerprint": "0" * 64}))
+        result = self.launch(self.drawn(3))
+        self.assertEqual(result["calls"], [{}])
+        self.assertTrue(any(level == "warn" for level, _ in result["logs"]))
+        self.assertEqual(json.loads(self.resolved.read_text())["config"]["fonts"], ["Font 3"])
+        self.resolved.unlink()
+        self.launch(self.drawn(4))
+        self.assertEqual(json.loads(self.resolved.read_text())["config"]["fonts"], ["Font 4"])
+
+    def test_an_unparseable_or_unusable_file_is_left_alone(self):
+        self.launch(self.drawn(1))
+        good = json.loads(self.resolved.read_text())
+        for label, content in (("truncated", json.dumps(good)[:40]), ("null", "null"), ("empty", "{}"),
+                               ("another version", json.dumps({**good, "version": 2})),
+                               ("nothing usable", json.dumps({**good, "config": {"screen.width": 5}}))):
             with self.subTest(label):
                 self.resolved.write_text(content, encoding="utf-8")
                 result = self.launch(self.drawn(3))
                 self.assertEqual(result["calls"], [{}])
+                self.assertEqual(result["launched"]["fonts"], ["Font 3"])
                 self.assertTrue(any(level == "warn" for level, _ in result["logs"]))
-                self.assertEqual(json.loads(self.resolved.read_text())["config"]["fonts"], ["Font 3"])
-        # Half a group (a screen without its window) is not handed to the launcher.
+                self.assertEqual(self.resolved.read_text(encoding="utf-8"), content)
+
+    def test_an_unreadable_file_is_left_alone(self):
+        self.launch(self.drawn(1))
+        before = self.resolved.read_bytes()
+        self.resolved.chmod(0)
+        if os.access(self.resolved, os.R_OK):
+            self.skipTest("this user reads any file")
+        result = self.launch(self.drawn(3))
+        self.assertEqual(result["calls"], [{}])
+        self.assertTrue(any(level == "warn" for level, _ in result["logs"]))
+        self.resolved.chmod(0o600)
+        self.assertEqual(self.resolved.read_bytes(), before)
+
+    def test_half_a_group_is_not_handed_to_the_launcher(self):
+        self.launch(self.drawn(1))
+        good = json.loads(self.resolved.read_text())
         self.resolved.write_text(json.dumps({**good, "config": {"fonts": ["Kept"], "screen.width": 5}}))
         result = self.launch(self.drawn(4))
         self.assertEqual(result["calls"], [{"config": {"fonts": ["Kept"]}}])
         self.assertEqual(result["launched"]["screen.width"], 1004)
+
+    def test_a_replayed_gpu_keeps_the_canvas_bare(self):
+        gpu = {"webGl:vendor": "Vendor", "webGl:renderer": "Renderer"}
+        for prefix in ("webGl", "webGl2"):
+            gpu.update({f"{prefix}:parameters": {}, f"{prefix}:shaderPrecisionFormats": {},
+                        f"{prefix}:supportedExtensions": []})
+        self.assertEqual(self.launch({**self.drawn(1), **gpu})["calls"], [{}])
+        call, = self.launch(self.drawn(2))["calls"]
+        self.assertIs(call["canvas_noise"], False)
+        self.assertEqual(call["config"]["webGl:renderer"], "Renderer")
 
     def test_saved_values_the_launcher_refuses_are_skipped_and_kept(self):
         self.launch(self.drawn(1))

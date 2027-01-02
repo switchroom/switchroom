@@ -5,7 +5,8 @@
 // (camofox-browser 1.19.0, camoucore 0.8.3, beta.48) resolved from it, and what a page saw in that
 // browser. This launches the installed stack with those saved values and fails on any pinned signal
 // that differs, so a launcher or browser bump that would sign agents out shows up in the image smoke.
-// Not compared: user agent and build (they follow the engine) and canvas (random on every launch).
+// It also reads back drawn pixels (2D and WebGL), which must be what was drawn: a launcher that covers
+// the canvas returns random data. Not compared: user agent and build (they follow the engine).
 //
 // Needs an X display (1440x900). `--record` writes expected.json from the installed stack instead.
 import crypto from 'node:crypto';
@@ -78,6 +79,28 @@ const probe = async (cands) => {
     r[`${type}.renderer`] = gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
     r[`${type}.extensions`] = await hash(gl.getSupportedExtensions().sort());
   }
+  // Pixel readback, checked against what was drawn rather than recorded.
+  const square = document.createElement('canvas');
+  square.width = 16; square.height = 16;
+  const paint = square.getContext('2d');
+  paint.fillStyle = 'rgb(51, 102, 153)';
+  paint.fillRect(0, 0, 16, 16);
+  paint.fillStyle = 'rgb(204, 51, 0)';
+  paint.fillRect(0, 0, 8, 8);
+  r['canvas.sameTwice'] = square.toDataURL() === square.toDataURL();
+  const pixel = (x, y) => Array.from(paint.getImageData(x, y, 1, 1).data).join();
+  r['canvas.pixels'] = [pixel(2, 2), pixel(12, 12)];
+  for (const type of ['webgl', 'webgl2']) {
+    const target = document.createElement('canvas');
+    target.width = 4; target.height = 4;
+    const gl = target.getContext(type);
+    if (!gl) { r[`${type}.readPixels`] = null; continue; }
+    gl.clearColor(0.2, 0.4, 0.6, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const out = new Uint8Array(4 * 4 * 4);
+    gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    r[`${type}.readPixels`] = [...new Set(Array.from({ length: 16 }, (_, i) => out.slice(i * 4, i * 4 + 4).join()))];
+  }
   const offline = new OfflineAudioContext(1, 44100, 44100);
   const oscillator = offline.createOscillator();
   oscillator.type = 'triangle';
@@ -131,11 +154,19 @@ try {
 if (seen.error) throw new Error(seen.error);
 
 if (record) {
+  for (const key of Object.keys(seen)) if (/^canvas\.|\.readPixels$/.test(key)) delete seen[key];
   fs.writeFileSync(path.join(fixture, 'expected.json'), `${JSON.stringify(seen, null, 1)}\n`);
   console.log(`camofox-identity-check: recorded ${Object.keys(seen).length} signals`);
   process.exit(0);
 }
-const expected = JSON.parse(read('expected.json'));
+const expected = {
+  ...JSON.parse(read('expected.json')),
+  // What was drawn, whatever was recorded.
+  'canvas.sameTwice': true,
+  'canvas.pixels': ['204,51,0,255', '51,102,153,255'],
+  'webgl.readPixels': ['51,102,153,255'],
+  'webgl2.readPixels': ['51,102,153,255'],
+};
 const differing = [...new Set([...Object.keys(expected), ...Object.keys(seen)])]
   .filter((key) => JSON.stringify(expected[key]) !== JSON.stringify(seen[key]));
 for (const key of differing) {

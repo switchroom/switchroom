@@ -52,9 +52,18 @@ differently: fonts, voices, media devices, cores, and for saved pixel ratios of 
 and window all changed. So the `stable-fingerprint` patch saves what a launch resolved to in
 `browser-fingerprint.resolved.json` (0600) beside it, and hands it back to the launcher on every later
 launch: fonts, voices, media devices, cores, CPU class, screen, window, pixel ratio and WebGL. User
-agent, browser version and everything else tied to the engine are not saved. A missing, partial or
-corrupt file is resolved again and never stops a launch. It is also resolved again if the fingerprint
-file changes; delete it together with that file to draw a new identity.
+agent, browser version and everything else tied to the engine are not saved.
+
+`camoucore` 0.10.0 treats a GPU named in its config as a claim to hide and covers the canvas: every
+`toDataURL`, `getImageData` and WebGL `readPixels` then returns random data. So the saved WebGL values
+are handed back with `canvas_noise: false`.
+
+A resolved file never stops a launch. It is written when it is missing, and resolved again when the
+fingerprint file has changed (delete both to draw a new identity). A file that cannot be read, parsed
+or used is left as it is: the launch goes ahead without it, logs a warning on every start, and what is
+saved in it is not applied until someone repairs it. Only delete it to accept new values: after an
+upgrade the old launcher's values cannot be computed again. A usable file with a damaged group of
+values keeps the other groups and resolves that one again.
 
 ### Before upgrading an existing agent
 
@@ -73,14 +82,13 @@ or cookies. To check: the last line names what was saved.
 
 ### What is not kept
 
-- The canvas hash differs on every launch, before and after.
 - Text measured in the CJK Noto families has a different width: beta.54 ships more CJK font files.
 - A page that quotes a generic family as a font name (`"serif"`, `"monospace"`) no longer finds it.
 - The engine itself is newer, so anything read from it (not from the saved values) may differ.
 
 The image smoke runs `scripts/camofox-identity-check.mjs`: it launches the synthetic identity in
 `release/camofox-browser/identity-fixture` and fails when a signal differs from what the old stack
-showed. On a browser bump, read the named signals; re-record (`--record`) only when the change is
+showed, or when canvas or WebGL pixels do not read back as drawn. On a browser bump, read the named signals; re-record (`--record`) only when the change is
 accepted.
 
 Going back is a revert of this change: the old stack ignores the resolved file and reads the same
@@ -251,8 +259,7 @@ Measured on a live agent after the first rollout:
 - JavaScript dialogs (`alert`, `confirm`, `prompt`) are dismissed at once and never shown, even
   when a human clicks: `confirm()` returns false. A site that needs a confirmation cannot be
   completed in Camoufox; use Chromium `browser_exec` (`browser_dialog`).
-- The canvas hash differs on every browser launch. The window is also a few pixels wider than the
-  reported screen under the Xfce frame.
+- The window is a few pixels wider than the reported screen under the Xfce frame.
 - `navigator.language` stayed `en-US` while `Intl` followed the container locale (`en_AU.UTF-8`)
   and time zone, an incoherence some bot checks look at. Since then `service-run` gives the browser
   the container's own pair, and the bake smoke checks `navigator.language` and the page's `Intl`
