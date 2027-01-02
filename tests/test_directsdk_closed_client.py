@@ -1,22 +1,10 @@
-"""The closed-client, defer-prompt-cache-spec and scrub-module-path downstream patches are retired; the recorded
-patches are vault-auth-env and version-probe-env.
+"""claude-subscription-directsdk is vendored without downstream patches.
 
-Until upstream 0.4.0 a call on a closed ``Client`` raised ``RuntimeError('Claude client is closed')``, which Hermes'
-error classifier filed as an unknown error, so the cached closed client was never evicted. The fleet carried
-``ClaudeClientClosed(ConnectionError, RuntimeError)`` as a recorded patch. Upstream now leaves running requests
-alone on ``Client.close()`` and the client keeps accepting new ones (hermes-official-plugins #378), so the refusal,
-and with it the patch, no longer exists. These tests keep it that way: no recorded patch, no marker, no refusal.
-
-defer-prompt-cache-spec commented out the one line by which the profile tells core which prompt-cache rules this route
-follows (``profile.prompt_cache_spec = 'anthropic_spec'``), because the Agent pinned at the time had no
-``prompt_caching.declared_cache_spec``. The pinned Agent has it now, so ``__init__.py`` is the upstream file again:
-core times this route's cache by Anthropic's rules (a read restarts the 5m or 1h tier the reply proved, and the window
-ends) instead of an assumed 30-minute renewal on a ``process://`` host that never goes cold. The pinned-core side of
-that seam is checked in ``tests/test_plugin_core_imports.py``.
-
-scrub-module-path tried ``terminal_backends.local_env_policy`` before upstream's ``tools.environments.local_env_policy``.
-Core's move shim still serves the old path, so the upstream import is the scrub; ``tests/test_plugin_core_imports.py``
-proves on the pinned Core that it resolves and strips Hermes' credentials.
+The closed-client, defer-prompt-cache-spec, scrub-module-path, vault-auth-env and version-probe-env patches are all
+retired. Upstream leaves running requests alone on ``Client.close()`` and the client keeps accepting new ones
+(hermes-official-plugins #378), declares its prompt cache spec, imports core's spawn policy from its current path, and
+since 0.5.11 drops 1Password's logins and scrubs the ``--version`` probe itself
+(``tests/test_directsdk_vault_auth_env.py`` keeps proving those two on the vendored bytes).
 """
 
 from __future__ import annotations
@@ -24,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -53,16 +40,13 @@ UPSTREAM_CACHE_SPEC = "profile.prompt_cache_spec = 'anthropic_spec'\n"
 
 
 class RetiredPatchTests(unittest.TestCase):
-    """Only the vault-auth-env and version-probe-env patches are recorded; the closed-client, defer-prompt-cache-spec and scrub-module-path patches stay retired."""
+    """No downstream patch is recorded or present."""
 
     def setUp(self) -> None:
         self.upstream = json.loads((PLUGIN / "upstream.json").read_text(encoding="utf-8"))
 
-    def test_only_the_recorded_patches_are_present(self) -> None:
-        patches = self.upstream["patches"]
-        self.assertEqual([p["id"] for p in patches], ["vault-auth-env", "version-probe-env"])
-        for patch in patches:
-            self.assertEqual(patch["files"], ["directsdk_setup.py"])
+    def test_the_vendored_files_are_the_upstream_files(self) -> None:
+        self.assertEqual(self.upstream["patches"], [])
         vendored = {
             str(path.relative_to(PLUGIN)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in PLUGIN.rglob("*")
@@ -72,22 +56,9 @@ class RetiredPatchTests(unittest.TestCase):
         }
         self.assertEqual(vendored, self.upstream["files_sha256"])
         recorded = self.upstream["upstream_files_sha256"]
-        self.assertEqual(set(recorded), set(vendored))
-        self.assertEqual(sorted(n for n in vendored if vendored[n] != recorded[n]), ["directsdk_setup.py"])
+        self.assertEqual(vendored, recorded)
         tree = "".join(f"{name} {digest}\n" for name, digest in sorted(recorded.items()))
         self.assertEqual(hashlib.sha256(tree.encode("utf-8")).hexdigest(), self.upstream["tree_sha256"])
-
-    def test_removing_the_patch_blocks_restores_the_upstream_bytes(self) -> None:
-        text = (PLUGIN / "directsdk_setup.py").read_text(encoding="utf-8")
-        restored = text
-        # Both patches only add lines, so their blocks restore to nothing.
-        for patch, upstream in (("vault-auth-env", ""), ("version-probe-env", "")):
-            block = re.compile(
-                rf"^[^\n]*hermes-fleet patch: {patch}\n.*?^[^\n]*end hermes-fleet patch: {patch}\n", re.S | re.M)
-            restored, count = block.subn(lambda _m, upstream=upstream: upstream, restored, count=1)
-            self.assertEqual(count, 1, patch)
-        self.assertEqual(hashlib.sha256(restored.encode("utf-8")).hexdigest(),
-                         self.upstream["upstream_files_sha256"]["directsdk_setup.py"])
 
     def test_the_profile_declares_its_cache_spec_as_upstream_ships_it(self) -> None:
         text = (PLUGIN / "__init__.py").read_text(encoding="utf-8")
@@ -99,14 +70,9 @@ class RetiredPatchTests(unittest.TestCase):
         self.assertLess(text.index(UPSTREAM_CACHE_SPEC), text.index("register_provider(profile)"))
         self.assertNotIn("defer-prompt-cache-spec", text)
 
-    def test_no_other_fleet_patch_marker_remains(self) -> None:
+    def test_no_fleet_patch_marker_remains(self) -> None:
         for path in PLUGIN.rglob("*.py"):
-            if "tests" in path.parts or path.name == "directsdk_setup.py":
-                continue
             self.assertNotIn("hermes-fleet patch", path.read_text(encoding="utf-8"), path.name)
-        setup = (PLUGIN / "directsdk_setup.py").read_text(encoding="utf-8")
-        self.assertEqual(sorted(set(re.findall(r"(?<!end )hermes-fleet patch: ([\w-]+)", setup))),
-                         ["vault-auth-env", "version-probe-env"])
 
     def test_a_client_keeps_accepting_calls_after_close(self) -> None:
         sdk = _load_directsdk()

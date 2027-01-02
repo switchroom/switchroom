@@ -129,7 +129,7 @@ class Driver:
         given = {p.name: args.get(p.name) for p in params if p.name in args or p.default is p.empty}
         return fn(types.SimpleNamespace(task_id=task_id), **given)
 
-    def run_wrapper(self, tool_name: str, tool: Any, task_id: str = "") -> Any:
+    def run_wrapper(self, tool_name: str, tool: Any, task_id: str = "", args: dict | None = None) -> Any:
         """``tool()`` through the plugin's wrapper: what the model would get."""
         done: list[Forward] = []
         failed: list[Exception] = []
@@ -142,7 +142,7 @@ class Driver:
                 raise DownstreamFailed(type(exc).__name__) from exc
             return done[-1]
 
-        event = types.SimpleNamespace(tool_name=tool_name, task_id=task_id)
+        event = types.SimpleNamespace(tool_name=tool_name, task_id=task_id, args=args or {})
         try:
             answer = self.plugin.plugin.wrappers["tool_execution"](None, event, next_call)
             if answer is not (done[-1] if done else None) and not isinstance(answer, Return):

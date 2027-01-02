@@ -17,7 +17,7 @@ class VendoredHomeAssistantTests(unittest.TestCase):
         self.assertEqual(upstream["repository"], "https://github.com/NousResearch/hermes-official-plugins.git")
         self.assertEqual(upstream["path"], "homeassistant")
         self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
-        self.assertEqual(upstream["version"], "2.0.6")
+        self.assertEqual(upstream["version"], "2.1.0")
         self.assertEqual(upstream["patches"], [])
         self.assertEqual(upstream["license"], "MIT")
         on_disk = sorted(p.name for p in PLUGIN.iterdir() if p.is_file())
@@ -27,7 +27,7 @@ class VendoredHomeAssistantTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(hashlib.sha256((PLUGIN / name).read_bytes()).hexdigest(), digest)
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn("version: 2.0.6", manifest)
+        self.assertIn("version: 2.1.0", manifest)
         # A platform adapter: deployment mounts it under plugins/platforms/ so it loads as built-in
         # code (in-process under plugins.isolation: host) and core scrubs its declared secrets.
         self.assertIn("kind: platform", manifest)

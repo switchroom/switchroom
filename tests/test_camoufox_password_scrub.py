@@ -228,6 +228,13 @@ class PasswordScrubTests(Driver, unittest.TestCase):
         self.assertIn('- textbox "Search" [e1]: shoes', out)
         self.assertIn('- button "Go" [e9]', out)
 
+    def test_a_later_snapshot_page_that_may_start_inside_an_unreadable_frame_is_masked(self):
+        self.camofox.scan["t1"] = {"values": [], "opaque": True}
+        page = '  - textbox "Password" [e7]: framed-secret\n- button "Go" [e9]'
+        out = self.run_wrapper("browser_snapshot", lambda: snapshot_result(page), task_id="t", args={"offset": 900})
+        self.assertNotIn("framed-secret", out)
+        self.assertIn('button', out)
+
     def test_a_scrub_bug_withholds_the_output(self):
         with mock.patch.object(self.scrub, "_walk", side_effect=RuntimeError("bug")):
             out = json.loads(self.run_tool("browser_snapshot", snapshot_result(LOGIN_SNAPSHOT)))

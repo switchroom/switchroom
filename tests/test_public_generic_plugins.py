@@ -124,7 +124,7 @@ class PublicGenericPluginTests(unittest.TestCase):
         import hashlib
         provenance = json.loads((DIRECTSDK / "upstream.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["source_repository"], "https://github.com/NousResearch/hermes-official-plugins")
-        self.assertEqual(provenance["source_revision"], "4ee5f2e99f354acd93753763439c268fa40af808")
+        self.assertEqual(provenance["source_revision"], "d03e252e8e5a3f6d0ab5816e1023a74f5b91f2e5")
         self.assertEqual(provenance["license"], "MIT")
         self.assertTrue((DIRECTSDK / "LICENSE").is_file())
         self.assertEqual(provenance["license_file"], "LICENSE")

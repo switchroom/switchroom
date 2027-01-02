@@ -128,7 +128,8 @@ adds the Bot Desktop behaviour without patching it:
   removes them from the output and from the stored full-snapshot file. It fails closed: if the scan
   cannot run, every textbox value in the snapshot is masked and a `browser_console` result is
   withheld; if the page has a frame of another origin, textbox values inside the snapshot's iframe
-  sections are masked. This runs as `tool_execution` middleware (no hook timeout to fail open on).
+  sections are masked, and on a later snapshot page (`offset`), which can start inside such a section, every
+  textbox value is. This runs as `tool_execution` middleware (no hook timeout to fail open on).
   `scripts/camoufox-password-smoke.py` proves it on a live agent: a throwaway identity, a password
   typed with XTest key events on the Bot Desktop, then the three read tools through the real
   middleware chain (`--plugin-b64` tests a candidate before it is delivered).

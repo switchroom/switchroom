@@ -38,7 +38,7 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal, Optional
+from typing import Annotated, Any, Callable, Literal, Mapping, Optional
 
 from hermes_sdk import HookContext, Plugin, ToolCall
 from hermes_sdk.hooks import (AddContext, Admitted, SessionClosing, ToolBlock, ToolProposed, TurnEnded, TurnInput,
@@ -441,7 +441,8 @@ def _scan(task_id: Optional[str] = None, extra_tabs: tuple[str, ...] = ()) -> pa
     return password_scrub.scan([user_id()])
 
 
-def run_browser_tool(tool_name: str, task_id: str, next_call: Callable[[], Forward]) -> Forward | Return:
+def run_browser_tool(tool_name: str, task_id: str, next_call: Callable[[], Forward],
+                     continued: bool = False) -> Forward | Return:
     """Run one tool: popup follow and the empty-snapshot wait for the camofox tools, then the password
     scrub on the page-reading ones. It wraps the dispatch itself, so unlike a result hook it has no
     callback timeout to fail open on and no other plugin's result can win over it."""
@@ -451,7 +452,7 @@ def run_browser_tool(tool_name: str, task_id: str, next_call: Callable[[], Forwa
     if not (_is_camofox_tool(tool_name) and _camofox_live()):
         return next_call()
     if tool_name in password_scrub.PAGE_READ_TOOLS:
-        return _read_page(tool_name, task_id, next_call)
+        return _read_page(tool_name, task_id, next_call, continued)
     answer, _ = _drive(tool_name, task_id, next_call)
     return answer
 
@@ -477,7 +478,7 @@ def _drive(tool_name: str, task_id: str, next_call: Callable[[], Forward]) -> tu
     return answer, str((before or {}).get("tab_id") or "")
 
 
-def _read_page(tool_name: str, task_id: str, next_call: Callable[[], Forward]) -> Return:
+def _read_page(tool_name: str, task_id: str, next_call: Callable[[], Forward], continued: bool = False) -> Return:
     """A page-reading tool, scrubbed. Hermes hands the model the tool's raw result when a wrapper raises
     after the tool ran, so whatever goes wrong here, the page is withheld instead. Only the tool's own
     failure passes through."""
@@ -485,8 +486,15 @@ def _read_page(tool_name: str, task_id: str, next_call: Callable[[], Forward]) -
         answer, opener = _drive(tool_name, task_id, next_call)
         if isinstance(answer.value, Unavailable):
             return Return(password_scrub.withheld(tool_name))
-        cleaned = password_scrub.scrub_tool_output(tool_name, answer.value,
-                                                   lambda: _scan(task_id, (opener,) if opener else ()))
+        def scanner() -> password_scrub.Scan:
+            found = _scan(task_id, (opener,) if opener else ())
+            # A later snapshot page can start inside an iframe section whose header was on an earlier one,
+            # so with an unreadable frame every textbox value on it is masked.
+            if continued and found.opaque:
+                return password_scrub.Scan(found.values, opaque=True, failed=True)
+            return found
+
+        cleaned = password_scrub.scrub_tool_output(tool_name, answer.value, scanner)
         return Return(cleaned)
     except DownstreamFailed:
         raise
@@ -669,7 +677,9 @@ def message_admitted(ctx: HookContext, event: Admitted) -> None:
 
 @plugin.middleware(tool_execution)
 def wrap_tool(ctx: MiddlewareContext, event: ToolExecution, next_call: Next) -> Forward | Return:
-    return run_browser_tool(event.tool_name, event.task_id or "", next_call)
+    args = getattr(event, "args", None)
+    continued = event.tool_name == "browser_snapshot" and bool(isinstance(args, Mapping) and args.get("offset"))
+    return run_browser_tool(event.tool_name, event.task_id or "", next_call, continued)
 
 
 plugin.system_prompt_section("camoufox-desktop.browsers", STEERING)

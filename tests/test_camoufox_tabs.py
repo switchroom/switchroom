@@ -116,7 +116,7 @@ def fake_camofox_plugin(sessions: dict, fetch=None):
     client.get_session = lambda task_id: sessions.setdefault(
         ("home", task_id or "default"), {"user_id": USER, "tab_id": None, "session_key": f"task_{task_id}"})
     tools = types.ModuleType("plugins.camofox.camofox_tools")
-    tools._fetch_snapshot = fetch or (lambda session: ("", 0))
+    tools._fetch_snapshot = fetch or (lambda session: {"snapshot": "", "element_count": 0})
     return {"plugins.camofox.camofox_client": client, "plugins.camofox.camofox_tools": tools}
 
 
@@ -155,7 +155,8 @@ class TabTests(Driver, unittest.TestCase):
         self.camofox.close()
 
     def _fetch(self, session):
-        return self.snapshots.pop(0) if self.snapshots else ("", 0)
+        text, count, *following = self.snapshots.pop(0) if self.snapshots else ("", 0)
+        return {"snapshot": text, "element_count": count, **({"next_offset": following[0]} if following else {})}
 
     def run_tool(self, tool_name, result, effect=None, task_id=TASK):
         calls = []
@@ -241,7 +242,7 @@ class TabTests(Driver, unittest.TestCase):
     # ---- empty first snapshot ----
 
     def test_an_empty_first_snapshot_is_reread_until_the_page_renders(self):
-        self.snapshots = [("", 0), ('- button "Book" [e1]', 1)]
+        self.snapshots = [("", 0), ('- button "Book" [e1]', 1, 900)]
         with mock.patch.object(self.tabs, "SNAPSHOT_POLL_SECONDS", 0.01):
             out = self.run_tool("browser_navigate", json.dumps(
                 {"success": True, "url": "https://x.test/lwc", "title": "", "snapshot": "", "element_count": 0}))
@@ -249,6 +250,7 @@ class TabTests(Driver, unittest.TestCase):
         self.assertEqual(data["element_count"], 1)
         self.assertIn("Book", data["snapshot"])
         self.assertIn("snapshot_wait_ms", data)
+        self.assertEqual(data["next_offset"], 900, "a long page keeps its continuation")
 
     def test_the_wait_is_bounded_and_a_settled_text_page_stops_early(self):
         with mock.patch.object(self.tabs, "SNAPSHOT_POLL_SECONDS", 0.01):
