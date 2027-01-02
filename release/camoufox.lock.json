@@ -2,13 +2,13 @@
   "schema_version": 1,
   "camoufox": {
     "repository": "daijro/camoucat",
-    "tag": "v159.0-beta.48",
+    "tag": "v159.0-beta.54",
     "version": "159.0",
-    "build": "beta.48",
-    "asset": "camoucat-159.0-beta.48-lin.x86_64.zip",
-    "asset_id": 879347026,
-    "size": 1339237509,
-    "sha256": "712e6b1c7485e040ac12b37444730c59623b79276260b99bb7c77295ac6d170b",
+    "build": "beta.54",
+    "asset": "camoucat-159.0-beta.54-lin.x86_64.zip",
+    "asset_id": 955868166,
+    "size": 1736981392,
+    "sha256": "120c0be0073fb6918fd4af8b0c643cc43454146e39546c59b9b2ae41881e4336",
     "interface": 1,
     "attestation": {
       "required": true,
@@ -20,17 +20,16 @@
   },
   "camofox_browser": {
     "package": "@askjo/camofox-browser",
-    "version": "1.19.0",
-    "tarball": "https://registry.npmjs.org/@askjo/camofox-browser/-/camofox-browser-1.19.0.tgz",
-    "integrity": "sha512-r+Tez2I20S4jdWdr1nienCUMDi9IqQ+gDA+PiYnwr0eSmq3lRzqxWZgo5riKFrBRHIG43qgbVNhJXRRt4Fp3Yg==",
+    "version": "1.20.0",
+    "tarball": "https://registry.npmjs.org/@askjo/camofox-browser/-/camofox-browser-1.20.0.tgz",
+    "integrity": "sha512-j2M6qyyoUzx5QR7rUuyUSuABIpal9fshsEzin1WqZ0qpXs1NeF90pYa0sGKUyuEqxoVRMOeWia6ixxB7vCslGw==",
     "install_dir": "/opt/camofox-browser",
     "npm_lock": "release/camofox-browser/package-lock.json",
     "patches": [
       {
         "id": "official-camoufox",
         "file": "release/camofox-browser/official-camoufox.patch",
-        "description": "Drive Camoufox through the maintainers' official camoucat@0.5.12 npm package (Camoufox under its new name, a wrapper of camoucore@0.8.3) instead of camoufox-js@0.11.5 (which stops at beta.31), pin the browser to 159.0-beta.48, keep playwright-core below 1.63 as camoucat requires, and launch an external executable in place so the official package finds its addons and application.ini. Drop this patch when camofox-browser ships the same change.",
-        "upstream": "https://github.com/jo-inc/camofox-browser/pull/15715",
+        "description": "camofox-browser 1.20.0 uses the official camoufox@0.5.9 npm package, stamped with browser 158.0.1-beta.41. Swap it for camoucat@0.5.13 (Camoufox under its new name, a wrapper of camoucore@0.10.0), which is stamped with 159.0-beta.54, and drop the fpgen model download that launcher no longer uses. Drop this patch when camofox-browser ships a 159 launcher.",
         "upstream_issue": "https://github.com/jo-inc/camofox-browser/issues/15333"
       },
       {
@@ -39,23 +38,12 @@
         "description": "Launch Camoufox with the browser fingerprint saved in CAMOFOX_FINGERPRINT_FILE, drawing and saving one (atomic, 0600) when the file is missing or unusable, so a restarted browser presents the identity its restored logins were made with. camofox-browser draws a new random fingerprint on every launch, which makes Google reject a restored session. Applies after official-camoufox."
       },
       {
-        "id": "bounded-checkpoint",
-        "file": "release/camofox-browser/bounded-checkpoint.patch",
-        "description": "Time-limit the login save (10 s) and the session teardown hooks (15 s), so a storageState() call that never settles costs that one save and not the identity; the last good saved logins file is left alone. Backport of camofox-browser 1.20.0 with shorter limits, because 30 s is the whole tab-create budget. Applies after stable-fingerprint. Drop it when the pin reaches 1.20.0, keeping checkpointTimeoutMs under the tab-create budget.",
-        "upstream": "https://github.com/jo-inc/camofox-browser/commit/d4c73e50e73c25ddbb8334a4452f19a48fa487e3",
+        "id": "checkpoint-timeout",
+        "file": "release/camofox-browser/checkpoint-timeout.patch",
+        "description": "Set the persistence plugin's checkpointTimeoutMs to 10 s. camofox-browser 1.20.0 limits a login save itself, but its 30 s default is the whole tab-create budget. Set the session teardown hook limit to 15 s for the same reason (35 s upstream): saves queue per user, and a tab create waits for the teardown.",
         "upstream_issue": "https://github.com/jo-inc/camofox-browser/issues/15584"
       }
-    ],
-    "fingerprint_model": {
-      "package": "fpgen-js",
-      "package_version": "1.3.0",
-      "tag": "model-2/2026",
-      "asset": "model-release.zip",
-      "url": "https://github.com/scrapfly/fingerprint-generator/releases/download/model-2/2026/model-release.zip",
-      "size": 1564571,
-      "sha256": "6530b8322cdaa4ec042921c8d9a0369a0e6e0269ba636c01a7203e4a2f109936",
-      "install_dir": "/opt/camofox-browser/fpgen"
-    }
+    ]
   },
   "service": {
     "bind": "127.0.0.1",

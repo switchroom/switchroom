@@ -176,8 +176,7 @@ RUN --mount=type=secret,id=github_token,required=false set -eu; \
 # tarball (no repository fork) plus the registered downstream patches (release/camoufox.lock.json),
 # installed from a committed lock with no install scripts. Telemetry and the default-addon download
 # are disabled by the service, which also points it at /opt/camoufox. The official camoucat package
-# generates fingerprints from fpgen's model, which it would download on first launch; it is baked
-# here, sha256-checked against the pin fpgen-js ships and the lock, so a launch needs no network.
+# generates fingerprints from data inside its own dependencies, so a launch needs no network.
 COPY release/camofox-browser/ /tmp/camofox-browser-release/
 RUN set -eu; \
     lock=/opt/hermes-fleet/release/camoufox.lock.json; \
@@ -190,22 +189,17 @@ RUN set -eu; \
     cd /opt/camofox-browser; \
     git apply --whitespace=nowarn /tmp/camofox-browser-release/official-camoufox.patch; \
     git apply --whitespace=nowarn /tmp/camofox-browser-release/stable-fingerprint.patch; \
-    git apply --whitespace=nowarn /tmp/camofox-browser-release/bounded-checkpoint.patch; \
+    git apply --whitespace=nowarn /tmp/camofox-browser-release/checkpoint-timeout.patch; \
     cp /tmp/camofox-browser-release/package-lock.json package-lock.json; \
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
     test "$(node -p 'require("./package.json").version')" = "$(field version)"; \
-    test "$(node -p 'require("./node_modules/camoucat/package.json").version')" = "0.5.12"; \
-    test "$(node -p 'require("./node_modules/camoucore/package.json").version')" = "0.8.3"; \
+    test "$(node -p 'require("./node_modules/camoucat/package.json").version')" = "0.5.13"; \
+    test "$(node -p 'require("./node_modules/camoucore/package.json").version')" = "0.10.0"; \
     test ! -e node_modules/camoufox-js; \
     test ! -e node_modules/camoufox; \
+    test ! -e node_modules/fpgen-js; \
     node --check server.js; \
     node --check lib/stable-fingerprint.js; \
-    model() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["camofox_browser"]["fingerprint_model"][sys.argv[2]])' "$lock" "$1"; }; \
-    test "$(node -p 'require("./node_modules/fpgen-js/package.json").version')" = "$(model package_version)"; \
-    CAMOUFOX_FPGEN_DATA="$(model install_dir)" node --input-type=module -e 'const m = await import("fpgen-js"); const [sha, size, url] = process.argv.slice(1); if (m.MODEL_PIN.sha256 !== sha || m.MODEL_PIN.size !== Number(size) || m.MODEL_PIN.url !== url) throw new Error("fpgen-js model pin differs from the lock"); await m.ensureModel({ dir: process.env.CAMOUFOX_FPGEN_DATA });' "$(model sha256)" "$(model size)" "$(model url)"; \
-    test "$(cat "$(model install_dir)/.pinned-model")" = "$(model sha256)"; \
-    test -s "$(model install_dir)/values.dat"; \
-    rm -rf "$(model install_dir)/.install.lock"; \
     rm -rf "$tarball" /tmp/camofox-browser-release /root/.npm; \
     chmod -R a+rX,go-w /opt/camofox-browser
 COPY --chmod=0755 docker/camofox-browser/service-run /usr/local/lib/camofox-browser/service-run
@@ -217,7 +211,6 @@ RUN chmod 0755 /etc/s6-overlay/s6-rc.d/camofox-browser/run
 # key is per container and lives in <HERMES_HOME>/camofox-browser/access-key. s6 waits up to 50 s at
 # container stop (default 3 s) so the browser server can checkpoint its logins.
 ENV CAMOFOX_URL=http://127.0.0.1:9377 \
-    CAMOUFOX_FPGEN_DATA=/opt/camofox-browser/fpgen \
     S6_SERVICES_GRACETIME=50000
 
 # Fleet plugins are mounted read-only by deployment, never baked into the image.
