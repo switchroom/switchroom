@@ -1,16 +1,16 @@
 {
-  "commit": "f8af18119e300bcc4bc6afaa49058ece21fc52d2",
+  "commit": "d03e252e8e5a3f6d0ab5816e1023a74f5b91f2e5",
   "files_sha256": {
     "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
     "README.md": "50ff9e811079f4b04f655c5149d30e1c159df2ecd7a070c5488a8acacd5fd89d",
     "__init__.py": "5cca7414c569535c227ead728ba6f3435141f0ba68d4c3b6f68bf4da88bf75d3",
     "camofox_cli.py": "5d23649d617836dfba0d5ef65472a8d877a22a588f71384b58d6f0c8ddb6e5e0",
-    "camofox_client.py": "0a6743e323a64364af1bfbf655de0c7b59fb75b1aa9e312a794c955865a99a29",
+    "camofox_client.py": "6d352d7370a472003c5bd6e2a44f57850e3530a67315eb56809ad79cdc24c78c",
     "camofox_policy.py": "5c11bca31db8f4da880a7bf710b997aaba9d40450b2e42442cad0c7766a82bc3",
-    "camofox_schemas.py": "b929fd2d15a505bdd9eb630f280199b99096410ec6400020be87fc44f75b2562",
-    "camofox_tools.py": "722edd2499a69fe33ec2ceb48908ddbc729ebfaf6a19b3eb46fbf4270fab9342",
+    "camofox_schemas.py": "e7da62f092b29782fa79f545a8f092ecf02396f9d0b1e136fcc527237813e2da",
+    "camofox_tools.py": "55fdbc52f0002855a8ac054510d863aad4f6a484041e0c99a8897f41d7144acb",
     "camofox_vault.py": "0ceea73ac7d98c4583a55be7a74efba16de67200d3574b2f6c3d2fe3a8a58527",
-    "plugin.yaml": "b8e8e461c0cc452a2783ef5b31c4738ecefc0112c660ba25a04d5611d85a48aa"
+    "plugin.yaml": "ded1083a2fb80e35c3539c7c169b7d92b4af957497cdb32a9acb811b4d5ca9a4"
   },
   "license": "MIT",
   "license_file": "LICENSE",
@@ -22,18 +22,18 @@
   "patches": [],
   "path": "camofox",
   "repository": "https://github.com/NousResearch/hermes-official-plugins.git",
-  "tree": "87bbbf28a87fa1215f8501dd3b50e131661c3b02",
+  "tree": "261d8f61a07655aa203e58960a0634fc68b88be7",
   "upstream_files_sha256": {
     "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
     "README.md": "50ff9e811079f4b04f655c5149d30e1c159df2ecd7a070c5488a8acacd5fd89d",
     "__init__.py": "5cca7414c569535c227ead728ba6f3435141f0ba68d4c3b6f68bf4da88bf75d3",
     "camofox_cli.py": "5d23649d617836dfba0d5ef65472a8d877a22a588f71384b58d6f0c8ddb6e5e0",
-    "camofox_client.py": "0a6743e323a64364af1bfbf655de0c7b59fb75b1aa9e312a794c955865a99a29",
+    "camofox_client.py": "6d352d7370a472003c5bd6e2a44f57850e3530a67315eb56809ad79cdc24c78c",
     "camofox_policy.py": "5c11bca31db8f4da880a7bf710b997aaba9d40450b2e42442cad0c7766a82bc3",
-    "camofox_schemas.py": "b929fd2d15a505bdd9eb630f280199b99096410ec6400020be87fc44f75b2562",
-    "camofox_tools.py": "722edd2499a69fe33ec2ceb48908ddbc729ebfaf6a19b3eb46fbf4270fab9342",
+    "camofox_schemas.py": "e7da62f092b29782fa79f545a8f092ecf02396f9d0b1e136fcc527237813e2da",
+    "camofox_tools.py": "55fdbc52f0002855a8ac054510d863aad4f6a484041e0c99a8897f41d7144acb",
     "camofox_vault.py": "0ceea73ac7d98c4583a55be7a74efba16de67200d3574b2f6c3d2fe3a8a58527",
-    "plugin.yaml": "b8e8e461c0cc452a2783ef5b31c4738ecefc0112c660ba25a04d5611d85a48aa"
+    "plugin.yaml": "ded1083a2fb80e35c3539c7c169b7d92b4af957497cdb32a9acb811b4d5ca9a4"
   },
-  "version": "1.2.3"
+  "version": "1.2.5"
 }

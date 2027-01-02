@@ -271,7 +271,7 @@ def after_action(tool_name: str, task_id: Optional[str], before: Optional[dict[s
 
 # ---- empty first snapshot ----
 
-def _fetch_snapshot() -> Optional[Callable[[dict], tuple[str, int]]]:
+def _fetch_snapshot() -> Optional[Callable[[dict], dict[str, Any]]]:
     for module in _modules("camofox_tools"):
         fetch = getattr(module, "_fetch_snapshot", None)
         if callable(fetch):
@@ -293,10 +293,13 @@ def settle_snapshot(task_id: Optional[str], result: Any, *, sleep: Callable[[flo
         started = time.monotonic()
         previous, stable = str(data.get("snapshot") or ""), 0
         snapshot, count = previous, 0
+        following = data.get("next_offset")
         while time.monotonic() - started < budget:
             sleep(SNAPSHOT_POLL_SECONDS)
             try:
-                snapshot, count = fetch(session)
+                page = fetch(session)
+                snapshot, count = page["snapshot"], page.get("element_count", 0)
+                following = page.get("next_offset")
             except Exception as exc:  # noqa: BLE001 - the tab went away or the server is busy
                 logger.debug("camoufox-desktop: snapshot poll stopped: %s", exc)
                 break
@@ -309,6 +312,9 @@ def settle_snapshot(task_id: Optional[str], result: Any, *, sleep: Callable[[flo
         if snapshot == data.get("snapshot") and count == (data.get("element_count") or 0):
             return result
         data["snapshot"], data["element_count"] = snapshot, count
+        data.pop("next_offset", None)  # the one from the empty read belongs to another tree
+        if following is not None:
+            data["next_offset"] = following
         data["snapshot_wait_ms"] = int((time.monotonic() - started) * 1000)
         return _dump(data)
     except Exception as exc:  # noqa: BLE001

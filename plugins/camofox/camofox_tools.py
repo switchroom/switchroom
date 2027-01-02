@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 VISION_TASK = "camofox_vision"
 _SCROLL_REPEAT = 5  # the Camofox REST scroll has a fixed step; five steps ≈ core's half-viewport-plus
+_MAX_IMAGE_SNAPSHOT_PAGES = 50
 _EVAL_UNSUPPORTED = ("JavaScript evaluation is not supported by this Camofox server. "
                      "Use browser_snapshot or browser_vision to inspect page state.")
 
@@ -44,20 +45,41 @@ def _fail(message: str) -> str:
 
 # ---- Session plumbing ----
 
-def _snapshot_data(session: dict[str, Any]) -> dict:
-    return client.get(client.tab_path(session, "snapshot"), params=client.user_params(session))
+def _snapshot_data(session: dict[str, Any], offset: int = 0) -> dict:
+    params = client.user_params(session)
+    if offset:
+        params["offset"] = str(offset)
+    return client.get(client.tab_path(session, "snapshot"), params=params)
 
 
-def _fetch_snapshot(session: dict[str, Any]) -> tuple[str, int]:
-    """``(snapshot_text, refs_count)``, cut at ``browser.snapshot_threshold`` with the full tree stored.
+def _fetch_snapshot(session: dict[str, Any], offset: int = 0) -> dict[str, Any]:
+    """Return one server window, preserving its continuation even if locally truncated.
 
     Camoufox's aria snapshot prints a filled input's value (a typed or vault-filled password included),
     so the text crosses the same redaction boundary as every other browser read."""
-    data = _snapshot_data(session)
-    snapshot, threshold = policy.redact_text(data.get("snapshot", "")), policy.snapshot_threshold()
+    data = _snapshot_data(session, offset)
+    text = data.get("snapshot", "")
+    following = data.get("nextOffset") if data.get("hasMore") else None
+    if data.get("hasMore"):
+        # Drop the server's preview tail and carry the unfinished row into the next
+        # window. JS offsets count UTF-16 code units, not Python characters.
+        window = text.partition("\n[... truncated at char ")[0]
+        text, sep, _ = window.rpartition("\n")
+        if sep and text and following is not None:
+            boundary = int(offset) + len(text.encode("utf-16-le", "surrogatepass")) // 2
+            if int(offset) < boundary < following:
+                following = boundary
+    if offset:
+        # Our continuation starts on the newline. An arbitrary offset can land
+        # inside a row, so never pass its leading fragment to the redactor.
+        text = text.partition("\n")[2]
+    snapshot, threshold = policy.redact_text(text), policy.snapshot_threshold()
     if len(snapshot) > threshold:
         snapshot = policy.truncate_snapshot(snapshot, max_chars=threshold)
-    return snapshot, data.get("refsCount", 0)
+    result = {"snapshot": snapshot, "element_count": data.get("refsCount", 0)}
+    if following is not None:
+        result["next_offset"] = following
+    return result
 
 
 def _navigate_tab(task_id: Optional[str], browser_url: str) -> tuple[dict[str, Any], dict]:
@@ -203,7 +225,7 @@ def browser_navigate(url: str, task_id: Optional[str] = None) -> str:
             result["vnc_hint"] = ("Browser is visible via VNC. "
                                   "Share this link with the user so they can watch the browser live.")
         try:  # a compact snapshot so the model can act immediately
-            result["snapshot"], result["element_count"] = _fetch_snapshot(session)
+            result.update(_fetch_snapshot(session))
         except Exception:
             pass  # navigation succeeded; the snapshot is a bonus
         return _dumps(result)
@@ -215,10 +237,9 @@ def browser_navigate(url: str, task_id: Optional[str] = None) -> str:
         return _fail(str(e))
 
 
-def browser_snapshot(task_id: Optional[str] = None) -> str:
+def browser_snapshot(task_id: Optional[str] = None, offset: int = 0) -> str:
     def body(session):
-        snapshot, refs_count = _fetch_snapshot(session)
-        return _dumps({"success": True, "snapshot": snapshot, "element_count": refs_count})
+        return _dumps({"success": True, **_fetch_snapshot(session, offset)})
     return _with_tab(task_id, body, read_only=True)
 
 
@@ -282,10 +303,44 @@ def _parse_snapshot_images(snapshot: str) -> list[dict[str, str]]:
     return images
 
 
+def _collect_image_snapshot(session: dict[str, Any]) -> tuple[str, bool]:
+    """The whole accessibility tree, and whether it was cut short.
+
+    Camofox serves a long tree in windows and repeats the tree's end after each one: behind a marker line
+    while ``hasMore``, behind a bare newline on the last window, which would list those images twice.
+    Its offsets count UTF-16 code units, hence the bytes."""
+    data = _snapshot_data(session)
+    text, total = data.get("snapshot", ""), data.get("totalChars")
+    if not data.get("hasMore") or not isinstance(total, int) or not isinstance(data.get("nextOffset"), int):
+        return text, bool(data.get("hasMore"))
+    tree, repeated = b"", 0
+    for page in range(1, _MAX_IMAGE_SNAPSHOT_PAGES + 1):
+        raw = data.get("snapshot", "").encode("utf-16-le", "surrogatepass")
+        if data.get("totalChars") != total:
+            break  # the page changed under us: a window of another tree
+        if not data.get("hasMore"):
+            missing, own = 2 * total - len(tree), len(raw) - repeated - 2
+            tree += raw[:missing] if own >= missing else raw[:own] + raw[own - missing:]
+            return tree.decode("utf-16-le", "replace"), False
+        size = 2 * data["nextOffset"] - len(tree)
+        if size <= 0:
+            break  # the server started over
+        tree += raw[:size]
+        after_marker = raw[size + 2:].decode("utf-16-le", "surrogatepass").partition("\n")[2]
+        repeated = len(after_marker.encode("utf-16-le", "surrogatepass"))
+        if page < _MAX_IMAGE_SNAPSHOT_PAGES:
+            data = _snapshot_data(session, data["nextOffset"])
+    return tree.decode("utf-16-le", "replace").rpartition("\n")[0], True  # the last row may be cut
+
+
 def browser_get_images(task_id: Optional[str] = None) -> str:
     def body(session):
-        images = policy.redact_output(_parse_snapshot_images(_snapshot_data(session).get("snapshot", "")))
-        return _dumps({"success": True, "images": images, "count": len(images)})
+        snapshot, truncated = _collect_image_snapshot(session)
+        images = policy.redact_output(_parse_snapshot_images(snapshot))
+        result = {"success": True, "images": images, "count": len(images)}
+        if truncated:
+            result["truncated"] = True
+        return _dumps(result)
     return _with_tab(task_id, body, read_only=True)
 
 
@@ -652,7 +707,7 @@ def handle_navigate(args: dict, **kw: Any) -> str:
 
 
 def handle_snapshot(args: dict, **kw: Any) -> str:
-    return browser_snapshot(task_id=_kw_task(kw))
+    return browser_snapshot(task_id=_kw_task(kw), offset=args.get("offset", 0))
 
 
 def handle_click(args: dict, **kw: Any) -> str:
