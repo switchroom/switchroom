@@ -206,6 +206,9 @@ COPY --chmod=0755 docker/camofox-browser/service-run /usr/local/lib/camofox-brow
 COPY docker/s6-rc.d/camofox-browser/ /etc/s6-overlay/s6-rc.d/camofox-browser/
 COPY docker/s6-rc.d/user/contents.d/camofox-browser /etc/s6-overlay/s6-rc.d/user/contents.d/camofox-browser
 COPY --chmod=0755 scripts/verify-camoufox-runtime.py /opt/hermes-fleet/bin/verify-camoufox-runtime.py
+# The smoke's saved-identity check (HF-1023) and its synthetic fixture.
+COPY --chmod=0755 scripts/camofox-identity-check.mjs /opt/hermes-fleet/bin/camofox-identity-check.mjs
+COPY release/camofox-browser/identity-fixture/ /opt/hermes-fleet/release/camofox-identity/
 RUN chmod 0755 /etc/s6-overlay/s6-rc.d/camofox-browser/run
 # The camofox plugin reads CAMOFOX_URL from the process environment; it is not a secret. The access
 # key is per container and lives in <HERMES_HOME>/camofox-browser/access-key. s6 waits up to 50 s at
