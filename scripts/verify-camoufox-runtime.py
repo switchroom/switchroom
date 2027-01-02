@@ -33,6 +33,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+IDENTITY_CHECK = Path(__file__).with_name("camofox-identity-check.mjs")
+IDENTITY_FIXTURE = Path("/opt/hermes-fleet/release/camofox-identity")
 LOCK = Path("/opt/hermes-fleet/release/camoufox.lock.json")
 SERVICE = "/usr/local/lib/camofox-browser/service-run"
 MARKER = "hermes-fleet-camoufox-smoke"
@@ -198,6 +200,17 @@ def check_hung_save(base: str, key: str, page: str, home: Path, switch: Path) ->
     return {"new_tab_seconds": seconds}
 
 
+def check_identity(server: Path, env: dict) -> dict:
+    """A saved browser identity from the old stack still looks the same to a page (HF-1023)."""
+    if not IDENTITY_FIXTURE.is_dir():
+        fail(f"identity fixture missing: {IDENTITY_FIXTURE}")
+    done = subprocess.run(["node", str(IDENTITY_CHECK), str(IDENTITY_FIXTURE)],
+                          env={**env, "CAMOFOX_SERVER_DIR": str(server)}, capture_output=True, text=True, timeout=180)
+    if done.returncode != 0:
+        fail(f"the saved browser identity changed:\n{done.stderr[-3000:]}")
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
@@ -230,6 +243,8 @@ def main() -> int:
     else:
         fail("Xvnc did not start")
     (home / "bot-desktop" / "env").write_text(f"DISPLAY=:{DISPLAY_NUM}\nXAUTHORITY={xauth}\n")
+    summary["identity"] = check_identity(Path(args.server_dir), {
+        **os.environ, "DISPLAY": f":{DISPLAY_NUM}", "XAUTHORITY": str(xauth), "TZ": SMOKE_TZ})
 
     httpd = socketserver.TCPServer(("127.0.0.1", 0), _Page)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

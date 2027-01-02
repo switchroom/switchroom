@@ -2,7 +2,8 @@ diff --git a/lib/stable-fingerprint.js b/lib/stable-fingerprint.js
 new file mode 100644
 --- /dev/null
 +++ b/lib/stable-fingerprint.js
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,236 @@
++import crypto from 'node:crypto';
 +import fs from 'node:fs';
 +import path from 'node:path';
 +
@@ -117,21 +118,143 @@ new file mode 100644
 +  }
 +  return generateFingerprint({ screen, os });
 +}
++
++// The resolved identity (HF-1023). The fingerprint file is the launcher's INPUT: fonts, voices, media
++// devices, cores and more are drawn from it on every launch, and a new launcher draws them
++// differently. So what a launch resolved to is saved beside it and handed back as `config`, which
++// the launcher keeps as given. Nothing tied to the engine (user agent, browser version) is saved.
++const RESOLVED_VERSION = 1;
++
++const isText = (v) => typeof v === 'string' && v !== '';
++const isCount = (v) => Number.isInteger(v) && v >= 0;
++const isSize = (v) => Number.isInteger(v) && v > 0;
++const isNumber = (v) => Number.isFinite(v);
++const isTexts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
++const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
++
++const MEDIA = [
++  ...['micros', 'speakers', 'webcams'].map((k) => [`mediaDevices:${k}`, isCount]),
++  ...['microphone', 'speaker', 'webcam'].flatMap((k) => ['Labels', 'Groups']
++    .map((s) => [`mediaDevices:${k}${s}`, isTexts])),
++];
++const WEBGL = ['webGl', 'webGl2'].flatMap((k) => [
++  [`${k}:parameters`, isObject], [`${k}:shaderPrecisionFormats`, isObject], [`${k}:supportedExtensions`, Array.isArray],
++]);
++
++// A group is kept whole or not at all: the launcher stops drawing or correcting a whole group as
++// soon as it is given one of its keys, so half a group would leave the rest wrong.
++const GROUPS = [
++  { required: [['fonts', (v) => isTexts(v) && v.length > 0]] },
++  { optional: [['voices', Array.isArray]] },
++  { optional: [['voices:speechd', isObject]] },
++  { required: [['navigator.hardwareConcurrency', isSize]] },
++  { required: MEDIA, optional: [['mediaDevices:enabled', (v) => typeof v === 'boolean']] },
++  {
++    required: ['screen.width', 'screen.height', 'window.outerWidth', 'window.outerHeight'].map((k) => [k, isSize]),
++    optional: ['screen.availWidth', 'screen.availHeight', 'screen.availTop', 'screen.availLeft', 'screen.colorDepth',
++      'screen.pixelDepth', 'window.screenX', 'window.screenY', 'window.devicePixelRatio'].map((k) => [k, isNumber]),
++  },
++  { required: [['webGl:vendor', isText], ['webGl:renderer', isText], ...WEBGL] },
++  { required: [['cpu:arch', isText], ['cpu:manufacturer', isText]] },
++];
++
++/** The identity values of a launcher config; anything malformed or incomplete is left out. */
++export function pickIdentity(config) {
++  const out = {};
++  if (!isObject(config)) return out;
++  for (const { required = [], optional = [] } of GROUPS) {
++    if (!required.every(([key, ok]) => ok(config[key]))) continue;
++    for (const [key, ok] of [...required, ...optional]) {
++      if (ok(config[key])) out[key] = config[key];
++    }
++  }
++  return out;
++}
++
++export function resolvedFile(file) {
++  return `${file.replace(/\.json$/, '')}.resolved.json`;
++}
++
++const digest = (fingerprint) => crypto.createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
++
++/** The launcher config handed to the browser, read back from launchOptions() output. */
++export function launchedConfig(options) {
++  const chunks = Object.keys(options?.env || {})
++    .filter((k) => /^(CAMOU|CAMOUCAT|CAMOUFOX)_CONFIG_\d+$/.test(k))
++    .sort((a, b) => Number(a.split('_').pop()) - Number(b.split('_').pop()))
++    .map((k) => options.env[k]);
++  return chunks.length ? JSON.parse(chunks.join('')) : undefined;
++}
++
++function readResolved(file, fingerprint, log) {
++  let raw;
++  try {
++    raw = fs.readFileSync(file, 'utf8');
++  } catch (err) {
++    if (err?.code !== 'ENOENT') log('warn', 'could not read the saved browser identity', { file, code: err?.code });
++    return {};
++  }
++  try {
++    const saved = JSON.parse(raw);
++    if (saved?.version === RESOLVED_VERSION && saved.fingerprint === digest(fingerprint)) return pickIdentity(saved.config);
++  } catch { /* reported below, without the file's contents */ }
++  log('warn', 'saved browser identity is unusable or belongs to another fingerprint; resolving it again', { file });
++  return {};
++}
++
++/**
++ * launchOptions() for one saved identity. Never makes a launch fail that would have worked
++ * without the saved values.
++ *
++ * @param {object} args
++ * @param {string|undefined} args.file the fingerprint file
++ * @param {object|undefined} args.fingerprint what that file holds; without it nothing is pinned
++ * @param {(extra: object) => Promise<object>} args.launch calls launchOptions() with `extra` added
++ * @param {(level: string, message: string, meta?: object) => void} [args.log]
++ */
++export async function launchOptionsWithIdentity({ file, fingerprint, launch, log = () => {} }) {
++  if (!file || !fingerprint) return launch({});
++  const target = resolvedFile(file);
++  const saved = readResolved(target, fingerprint, log);
++  let options;
++  if (Object.keys(saved).length) {
++    try {
++      options = await launch({ config: { ...saved } });
++    } catch (err) {
++      // For instance a screen that shrank below the saved window. Keep the file for next time.
++      log('warn', 'the saved browser identity was refused; launching without it', { file: target, error: err?.name });
++      return launch({});
++    }
++  } else {
++    options = await launch({});
++  }
++  try {
++    const config = { ...pickIdentity(launchedConfig(options)), ...saved };
++    if (Object.keys(config).length && JSON.stringify(config) !== JSON.stringify(saved)) {
++      writeFingerprint(target, { version: RESOLVED_VERSION, fingerprint: digest(fingerprint), config });
++      log('info', 'saved the resolved browser identity', { file: target });
++    }
++  } catch (err) {
++    log('warn', 'could not save the resolved browser identity', { file: target, error: err?.name });
++  }
++  return options;
++}
 diff --git a/server.js b/server.js
 --- a/server.js
 +++ b/server.js
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ import { hasGoogleOrganicResults } from './lib/google-serp.js';
  import { serpResultBlock, serpSnippet } from './lib/google-serp.js';
  import { loadConfig } from './lib/config.js';
  import { contextIdentityOptions, launchLocale } from './lib/browser-identity.js';
-+import { loadOrCreateFingerprint, generateLaunchFingerprint } from './lib/stable-fingerprint.js';
++import { loadOrCreateFingerprint, generateLaunchFingerprint, launchOptionsWithIdentity } from './lib/stable-fingerprint.js';
  import { normalizePlaywrightProxy, createProxyPool, buildProxyUrl } from './lib/proxy.js';
  import { createFlyHelpers } from './lib/fly.js';
  import { createPluginEvents, loadPlugins, typeEventPayload, createToolRegistry, pluginToolsHandler } from './lib/plugins.js';
-@@ -1377,10 +1378,24 @@
+@@ -1377,10 +1378,31 @@ async function launchBrowserInstance() {
            excludeAddons: ['UBO'],
          });
        }
+-      const options = await buildLaunchOptionsWithGeoipFallback({
 +      const launchHeadless = useVirtualDisplay ? false : !useDesktopWindow;
 +      // The same fingerprint on every launch (CAMOFOX_FINGERPRINT_FILE), so restored logins arrive
 +      // from the browser that made them. Failing to read or draw it falls back to camoufox's own.
@@ -145,7 +268,14 @@ diff --git a/server.js b/server.js
 +      } catch (err) {
 +        log('warn', 'stable browser fingerprint unavailable; launching with a new one', { error: err.message });
 +      }
-       const options = await buildLaunchOptionsWithGeoipFallback({
++      // Also hands back the values the last launch resolved to (fonts, voices, screen, ...): the
++      // launcher redraws those from the fingerprint, differently after an upgrade.
++      const options = await launchOptionsWithIdentity({
++        file: process.env.CAMOFOX_FINGERPRINT_FILE,
++        fingerprint: pinnedFingerprint,
++        log,
++        launch: (identity) => buildLaunchOptionsWithGeoipFallback({
++        ...identity,
          executable_path: externalCamoufox?.executablePath,
 -        headless: useVirtualDisplay ? false : !useDesktopWindow,
 +        headless: launchHeadless,
@@ -154,3 +284,11 @@ diff --git a/server.js b/server.js
          humanize: true,
          enable_cache: true,
          proxy: launchProxy,
+@@ -1399,6 +1421,7 @@ async function launchBrowserInstance() {
+         attempt,
+         proxyServer: launchProxy?.server || null,
+         proxySession: launchProxy?.sessionId || null,
++        }),
+       });
+       options.proxy = normalizePlaywrightProxy(options.proxy);
+       // Playwright's launcher defaults handleSIGTERM/SIGINT/SIGHUP to true,

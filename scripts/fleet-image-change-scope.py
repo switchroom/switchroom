@@ -62,6 +62,7 @@ IMAGE_INPUT_FILES: frozenset[str] = frozenset(
         "scripts/verify-exact-main-ci.py",
         "scripts/verify-inherited-runtime-config.py",
         "scripts/verify-trivy-vex.py",
+        "scripts/camofox-identity-check.mjs",
         "scripts/verify-camoufox-runtime.py",
         "scripts/verify-claude-native-tools.py",
         "scripts/verify-codex-approvals.py",

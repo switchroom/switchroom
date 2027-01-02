@@ -32,9 +32,10 @@ the apt layer. Everything fetched from outside Debian is pinned by digest.
 ## Version 159: the decision and how to go back
 
 Every agent moves to Camoufox 159 (Ken, 28 December 2026, 15:57 Melbourne time), with upstream's stock
-behaviour: on a machine that renders in software, each saved identity now reports `llvmpipe` instead of
-a drawn graphics card. The accepted cost is that some sites may ask for a new sign-in. We do not try to
-keep the old graphics card.
+behaviour: on a machine that renders in software, an identity drawn then reports `llvmpipe` instead of
+a drawn graphics card. The cost accepted on that date was that some sites might ask for a new sign-in.
+Since 2 January 2027 the requirement is to stay up to date without resetting sign-ins where possible
+(see the next section).
 
 To go back to 158.0.1-beta.41, revert the change that introduced 159 (HF-1015) and let the image publish
 and roll out as usual. That restores the browser pin (`release/camoufox.lock.json`), the `camoufox` npm
@@ -43,27 +44,47 @@ lock file is not enough, because the launcher package changed name. Saved logins
 `browser-fingerprint.json` stay on the profile volume. In a test on a throwaway profile with a local
 site, a profile opened in 159 and then in 158 again was still signed in and had its old identity.
 
-## 159.0-beta.54 and camofox-browser 1.20.0: what changes for a saved identity
+## 159.0-beta.54 and camofox-browser 1.20.0: keeping a saved identity
 
-The saved `browser-fingerprint.json` is accepted and reused byte for byte, but the new launcher
-(`camoucore` 0.10.0, was 0.8.3) turns it into a different browser. Measured on one 16-core test
-machine with a 1440x900 display, with files written by the old stack:
+`browser-fingerprint.json` is the launcher's input, not the browser a site sees. Fonts, voices, media
+devices and more are drawn from it on every launch, and `camoucore` 0.10.0 (was 0.8.3) draws them
+differently: fonts, voices, media devices, cores, and for saved pixel ratios of 1.5 or more the screen
+and window all changed. So the `stable-fingerprint` patch saves what a launch resolved to in
+`browser-fingerprint.resolved.json` (0600) beside it, and hands it back to the launcher on every later
+launch: fonts, voices, media devices, cores, CPU class, screen, window, pixel ratio and WebGL. User
+agent, browser version and everything else tied to the engine are not saved. A missing, partial or
+corrupt file is resolved again and never stops a launch. It is also resolved again if the fingerprint
+file changes; delete it together with that file to draw a new identity.
 
-- Unchanged: user agent, platform, language, time zone, WebGL strings and parameters, audio hash,
-  `navigator.webdriver` false. Cookies and local storage survive.
-- `navigator.hardwareConcurrency`: the old launcher reported the host's cores (16); the new one
-  reports the saved value when that is lower (4 or 8 in the test).
-- Installed-font list: differed for 7 of 8 files.
-- Media device list: differed for some files.
-- Screen and window: the same for saved pixel ratios of 1 and 1.25. A saved ratio of 1.5 or 2 was
-  ignored before and is applied now, so the screen shrinks to 960x600 or 720x450 and the page area
-  to 960x527 or 720x377. In 1,000 fingerprints drawn with the old generator, about 11% had a ratio of
-  1.5 or more. Check an agent with
-  `jq .window.devicePixelRatio <HERMES_HOME>/camofox-browser/browser-fingerprint.json`.
-- The canvas hash differs on every launch, both before and after.
+### Before upgrading an existing agent
 
-So some sites may ask for a new sign-in. How often is not known. Going back is a revert of this change:
-on a test profile the old stack then read the same file again and was still signed in.
+Run this once per agent, **while it is still on the old image**. Without it the new image saves the
+new launcher's values on its first launch, and the script then refuses to run.
+
+```sh
+host-root profile <name> -- sh -c 'cd /opt/camofox-browser && node --input-type=module -' \
+  < scripts/camofox-save-identity.mjs
+```
+
+It backs the fingerprint file up to `browser-fingerprint.json.pre-upgrade`, computes the values with the
+old launcher on a private X display the size of the Bot Desktop, writes
+`browser-fingerprint.resolved.json`, and prints no file contents. It does not touch the running service
+or cookies. To check: the last line names what was saved.
+
+### What is not kept
+
+- The canvas hash differs on every launch, before and after.
+- Text measured in the CJK Noto families has a different width: beta.54 ships more CJK font files.
+- A page that quotes a generic family as a font name (`"serif"`, `"monospace"`) no longer finds it.
+- The engine itself is newer, so anything read from it (not from the saved values) may differ.
+
+The image smoke runs `scripts/camofox-identity-check.mjs`: it launches the synthetic identity in
+`release/camofox-browser/identity-fixture` and fails when a signal differs from what the old stack
+showed. On a browser bump, read the named signals; re-record (`--record`) only when the change is
+accepted.
+
+Going back is a revert of this change: the old stack ignores the resolved file and reads the same
+fingerprint file again.
 
 ## The service
 
@@ -98,14 +119,12 @@ on a test profile the old stack then read the same file again and was still sign
   the first launch, saves it to `<HERMES_HOME>/camofox-browser/browser-fingerprint.json` (0600,
   atomic write, beside `profiles/`) and feeds the same one into every later launch. One server drives
   one browser that every camofox user shares, so the identity belongs to the state directory, not to
-  a user id. A missing or unusable file is replaced and logged, never fatal. An existing install
-  draws its fingerprint on its first launch after the upgrade, so a Google login made earlier needs
+  a user id. A missing or unusable file is replaced and logged, never fatal. An install older than
+  this patch draws its fingerprint on its first launch after it, so a Google login made earlier needs
   one more sign-in. `CAMOFOX_FINGERPRINT_FILE` moves the file (or points several profiles at one
   identity); set it empty to get a new random fingerprint on every launch again. Idle-stop stays on.
-  The saved file does not fix everything: the browser version and the graphics card come from the release.
-  From version 159 a machine that renders in software reports `llvmpipe` instead of a drawn card
-  (upstream PR 1006), and the user agent says `Ubuntu`. Saved cookies survive that upgrade, but a site
-  sees changed hardware and can ask for a new sign-in.
+  The resolved values beside it (above) keep what the launcher draws. The browser version comes from
+  the release.
 - The Camofox user id picks the browser profile (cookies, sign-ins). The browser tools take it from
   `CAMOFOX_USER_ID` (env or secret scope), else `browser.camofox.user_id`, else the shared default `hermes-agent`. When the
   default is in use the plugin logs one warning at start, and changes nothing: switching it would start a
@@ -232,9 +251,8 @@ Measured on a live agent after the first rollout:
 - JavaScript dialogs (`alert`, `confirm`, `prompt`) are dismissed at once and never shown, even
   when a human clicks: `confirm()` returns false. A site that needs a confirmation cannot be
   completed in Camoufox; use Chromium `browser_exec` (`browser_dialog`).
-- The fingerprint (screen size, canvas, WebGL renderer) is regenerated on every browser launch,
-  so a site sees a different device after each Bot Desktop restart; cookies persist. The window is
-  also a few pixels wider than the reported screen under the Xfce frame.
+- The canvas hash differs on every browser launch. The window is also a few pixels wider than the
+  reported screen under the Xfce frame.
 - `navigator.language` stayed `en-US` while `Intl` followed the container locale (`en_AU.UTF-8`)
   and time zone, an incoherence some bot checks look at. Since then `service-run` gives the browser
   the container's own pair, and the bake smoke checks `navigator.language` and the page's `Intl`

@@ -557,5 +557,119 @@ class VendoredPluginTests(unittest.TestCase):
                 self.assertNotIn(b"hermes-fleet patch", data)
         self.assertIn("version: 1.2.5", (self.PLUGIN / "plugin.yaml").read_text(encoding="utf-8"))
 
+
+class ResolvedIdentityTests(unittest.TestCase):
+    """What a launch resolved to is saved and handed back, so an upgrade does not redraw it (HF-1023).
+
+    Runs the shipped library bytes with a fake launchOptions(). The real stacks are compared in the
+    image smoke (scripts/camofox-identity-check.mjs) against signals recorded from the old stack.
+    """
+
+    FIXTURE = ROOT / "release/camofox-browser/identity-fixture"
+
+    DRIVER = """
+import { launchOptionsWithIdentity, pickIdentity } from './stable-fingerprint.mjs';
+import fs from 'node:fs';
+const [, , file, drawJson, mode] = process.argv;
+const drawn = JSON.parse(drawJson);
+const calls = [];
+const logs = [];
+const launch = async (extra) => {
+  calls.push(extra);
+  if (mode === 'refuse' && extra.config) throw new Error('too big for this screen');
+  // As camoucore does: what the caller sets wins over what it draws.
+  const config = JSON.stringify({ ...drawn, ...extra.config });
+  return { env: { CAMOU_CONFIG_1: config.slice(0, 40), CAMOU_CONFIG_2: config.slice(40) } };
+};
+const options = await launchOptionsWithIdentity({ file, fingerprint: { seed: 1 }, launch,
+  log: (level, message) => logs.push([level, message]) });
+console.log(JSON.stringify({ calls, logs, launched: JSON.parse(Object.values(options.env).join('')) }));
+"""
+
+    def setUp(self):
+        import tempfile
+        if not REAL_NODE:
+            self.skipTest("the identity library needs node")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        match = re.search(r"^\+\+\+ b/lib/stable-fingerprint\.js\n@@[^\n]*\n(.*?)(?=^diff |\Z)", STABLE_PATCH, re.M | re.S)
+        body = "\n".join(line[1:] for line in match.group(1).splitlines() if line.startswith("+")) + "\n"
+        (self.dir / "stable-fingerprint.mjs").write_text(body, encoding="utf-8")
+        (self.dir / "driver.mjs").write_text(self.DRIVER, encoding="utf-8")
+        self.file = self.dir / "browser-fingerprint.json"
+        self.resolved = self.dir / "browser-fingerprint.resolved.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def launch(self, drawn: dict, mode: str = "") -> dict:
+        import subprocess
+        done = subprocess.run([REAL_NODE, str(self.dir / "driver.mjs"), str(self.file), json.dumps(drawn), mode],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def drawn(self, n: int) -> dict:
+        return {"navigator.userAgent": f"Firefox/{n}", "fonts": [f"Font {n}"], "navigator.hardwareConcurrency": n,
+                "screen.width": 1000 + n, "screen.height": 700, "window.outerWidth": 900, "window.outerHeight": 600}
+
+    def test_the_first_launch_saves_and_later_launches_hand_the_same_values_back(self):
+        first = self.launch(self.drawn(1))
+        self.assertEqual(first["calls"], [{}])
+        self.assertEqual(self.resolved.stat().st_mode & 0o777, 0o600)
+        # A newer launcher draws everything differently; only the engine's values may change.
+        later = self.launch(self.drawn(2))
+        self.assertEqual(later["launched"], {**self.drawn(1), "navigator.userAgent": "Firefox/2"})
+        self.assertNotIn("navigator.userAgent", json.loads(self.resolved.read_text())["config"])
+
+    def test_a_missing_corrupt_partial_or_foreign_file_never_stops_a_launch(self):
+        self.launch(self.drawn(1))
+        good = json.loads(self.resolved.read_text())
+        for label, content in (("corrupt", "{ not json"), ("null", "null"), ("empty", "{}"),
+                               ("other fingerprint", json.dumps({**good, "fingerprint": "0" * 64}))):
+            with self.subTest(label):
+                self.resolved.write_text(content, encoding="utf-8")
+                result = self.launch(self.drawn(3))
+                self.assertEqual(result["calls"], [{}])
+                self.assertTrue(any(level == "warn" for level, _ in result["logs"]))
+                self.assertEqual(json.loads(self.resolved.read_text())["config"]["fonts"], ["Font 3"])
+        # Half a group (a screen without its window) is not handed to the launcher.
+        self.resolved.write_text(json.dumps({**good, "config": {"fonts": ["Kept"], "screen.width": 5}}))
+        result = self.launch(self.drawn(4))
+        self.assertEqual(result["calls"], [{"config": {"fonts": ["Kept"]}}])
+        self.assertEqual(result["launched"]["screen.width"], 1004)
+
+    def test_saved_values_the_launcher_refuses_are_skipped_and_kept(self):
+        self.launch(self.drawn(1))
+        before = self.resolved.read_bytes()
+        result = self.launch(self.drawn(2), "refuse")
+        self.assertEqual(result["launched"]["fonts"], ["Font 2"])
+        self.assertEqual(self.resolved.read_bytes(), before)
+
+    def test_the_recorded_old_stack_identity_is_handed_back_whole(self):
+        import hashlib
+        import subprocess
+        saved = json.loads((self.FIXTURE / "resolved.json").read_text())
+        fingerprint = (self.FIXTURE / "fingerprint.json").read_bytes()
+        self.assertEqual(saved["fingerprint"], hashlib.sha256(fingerprint).hexdigest())
+        expected = json.loads((self.FIXTURE / "expected.json").read_text())
+        for signal in ("fonts", "voices", "navigator.hardwareConcurrency", "screen.width",
+                       "window.devicePixelRatio", "webgl.renderer", "audio"):
+            self.assertIn(signal, expected)
+        code = ("import { pickIdentity } from './stable-fingerprint.mjs';import fs from 'node:fs';"
+                "console.log(JSON.stringify(pickIdentity(JSON.parse(fs.readFileSync(process.argv[1])).config)))")
+        done = subprocess.run([REAL_NODE, "--input-type=module", "-e", code, str(self.FIXTURE / "resolved.json")],
+                              cwd=self.dir, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), saved["config"])
+
+    def test_the_image_smoke_compares_the_installed_stack_with_the_record(self):
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("COPY release/camofox-browser/identity-fixture/ /opt/hermes-fleet/release/camofox-identity/", dockerfile)
+        self.assertIn("scripts/camofox-identity-check.mjs /opt/hermes-fleet/bin/", dockerfile)
+        smoke = (ROOT / "scripts/verify-camoufox-runtime.py").read_text()
+        self.assertIn('summary["identity"] = check_identity(', smoke)
+
+
 if __name__ == "__main__":
     unittest.main()
