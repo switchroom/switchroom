@@ -4,7 +4,7 @@
   "private": true,
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.120.1",
-    "@anthropic-ai/claude-code": "2.1.357",
+    "@anthropic-ai/claude-code": "2.1.358",
     "@openai/codex": "0.180.0",
     "@xai-official/grok": "1.0.122",
     "opencode-ai": "1.19.6"
